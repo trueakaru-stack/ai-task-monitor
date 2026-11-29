@@ -26,7 +26,10 @@ try{
  $namePoint=$name.TranslatePoint([Windows.Point]::new(0,0),$surface);$actionPoint=$action.TranslatePoint([Windows.Point]::new(0,0),$surface)
  Require ([Math]::Abs($namePoint.Y-$actionPoint.Y) -lt 1 -and $actionPoint.X -ge ($namePoint.X+$name.ActualWidth) -and $action.ActualWidth -gt 100) 'The action is not visible on the same line after the name.'
  Require ($name.FontWeight -eq [Windows.FontWeights]::SemiBold -and $name.FontSize -eq 12 -and -not $name.Text.EndsWith(':') -and $action.FontSize -eq 12 -and $action.Margin.Left -eq 3) 'The agent name or its spacing differs from the approved presentation.'
- Require ($name.Foreground.Color -eq (Brush $script:palette.Primary).Color -and $action.Foreground.Color -eq (Brush $script:palette.Activity).Color) 'The light-theme agent name and action colors are incorrect.'
+ Require ($name.Foreground.Color -eq (Brush $script:palette.Primary).Color -and $action.Foreground.Color -eq (Brush $script:palette.Activity).Color) 'The agent name and action colors are incorrect.'
+ $script:resolvedTheme='dark';$script:palette.Primary='#F1F1F1';$script:palette.Activity='#989898';$surface.Children.Clear();Add-RelatedAgentContent $surface $task $false;$window.UpdateLayout()
+ $darkRow=$surface.Children[0].Content.Children[0];$darkName=$darkRow.Children[0];$darkAction=$darkRow.Children[1]
+ Require ($darkName.Foreground.Color -eq (Brush $script:palette.Primary).Color -and $darkAction.Foreground.Color -eq (Brush $script:palette.Activity).Color) 'The dark-theme agent name and action colors are incorrect.'
  Require ($name.TextTrimming -eq [Windows.TextTrimming]::CharacterEllipsis -and $action.TextTrimming -eq [Windows.TextTrimming]::CharacterEllipsis) 'Long labels are not trimmed.'
  Require ($name.ToolTip -is [Windows.Controls.ToolTip] -and [string]$name.ToolTip.Content -ceq $name.Text -and $action.ToolTip -is [Windows.Controls.ToolTip] -and [string]$action.ToolTip.Content -ceq $action.Text) 'A truncated name or action lost its full hint.'
  Require ($action.Text.StartsWith('Last: ',[StringComparison]::Ordinal)) 'Historical work was shown as current.'

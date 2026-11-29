@@ -191,11 +191,19 @@ if($PreviewStartupReadyFile){
  $temporaryRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
  if(-not $probePath.StartsWith($temporaryRoot,[StringComparison]::OrdinalIgnoreCase)){throw "A startup probe must be inside the temporary folder."}
 }
-if($PreviewCompactPendingSourceUiTest){$script:previewStartupClock=[Diagnostics.Stopwatch]::StartNew()}
+if($PreviewCompactPendingSourceUiTest){
+ $script:previewStartupClock=[Diagnostics.Stopwatch]::StartNew()
+ $script:previewStartupLog=[IO.Path]::Combine($PreviewSourceFixtureRoot,'worker-startup-stage.log')
+ try{
+  if(-not [IO.File]::Exists($script:previewStartupLog) -or (([IO.File]::GetAttributes($script:previewStartupLog) -band [IO.FileAttributes]::ReparsePoint) -eq 0)){
+   [IO.File]::AppendAllText($script:previewStartupLog,('first-call-before elapsed-ms='+$script:previewStartupClock.ElapsedMilliseconds+"`n"),[Text.UTF8Encoding]::new($false))
+  }
+ }catch{}
+}
 function Write-PreviewStartupStage([string]$stage){
  if(-not $PreviewCompactPendingSourceUiTest -or -not $PreviewSourceWorker -or -not $PreviewSourceFixtureRoot){return}
  try{
-  $path=Join-Path $PreviewSourceFixtureRoot 'worker-startup-stage.log'
+  $path=$script:previewStartupLog
   if([IO.File]::Exists($path) -and (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){return}
   [IO.File]::AppendAllText($path,($stage+' elapsed-ms='+$script:previewStartupClock.ElapsedMilliseconds+"`n"),[Text.UTF8Encoding]::new($false))
  }catch{}
@@ -4848,7 +4856,7 @@ function Add-RelatedAgentContent($container,$task,[bool]$compact=$false,[bool]$a
   $nameColumn=New-Object Windows.Controls.ColumnDefinition;$nameColumn.Width=[Windows.GridLength]::Auto;$row.ColumnDefinitions.Add($nameColumn)
   $activityColumn=New-Object Windows.Controls.ColumnDefinition;$activityColumn.Width=[Windows.GridLength]::new(1,[Windows.GridUnitType]::Star);$row.ColumnDefinitions.Add($activityColumn)
   $nameText=$name
-  $nameColor=if($script:resolvedTheme -eq 'light'){$script:palette.Primary}else{$script:palette.Activity}
+  $nameColor=$script:palette.Primary
   $nameBlock=Text $nameText 12 $nameColor 'SemiBold';$nameBlock.MaxWidth=140;$nameBlock.TextWrapping='NoWrap';$nameBlock.TextTrimming='CharacterEllipsis';$nameBlock.VerticalAlignment='Center'
   Add-ConditionalHint $nameBlock $nameText 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($nameBlock,'related-agent-name');$row.Children.Add($nameBlock)|Out-Null
   $activityBlock=Text $activity 12 $script:palette.Activity;$activityBlock.Margin=New-Object Windows.Thickness(3,0,0,0);$activityBlock.TextWrapping='NoWrap';$activityBlock.TextTrimming='CharacterEllipsis';$activityBlock.VerticalAlignment='Center'
@@ -6125,7 +6133,7 @@ if($PreviewStartupReadyFile){
 function Write-PreviewWorkerStage([string]$stage) {
  if(-not $PreviewCompactPendingSourceUiTest -or -not $PreviewSourceWorker -or -not $PreviewSourceFixtureRoot){return}
  try{
-  $path=Join-Path $PreviewSourceFixtureRoot 'worker-stage.log'
+  $path=[IO.Path]::Combine($PreviewSourceFixtureRoot,'worker-stage.log')
   if([IO.File]::Exists($path) -and (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){return}
   [IO.File]::AppendAllText($path,($stage+"`n"),[Text.UTF8Encoding]::new($false))
  }catch{}
@@ -6236,9 +6244,10 @@ if ($SnapshotFile) {
    $agentName=Find-PlanPreviewElement $tasksPanel 'related-agent-name'
    $agentAction=Find-PlanPreviewElement $tasksPanel 'related-agent-action'
    if($null -eq $agentName -or $null -eq $agentAction -or [Math]::Abs($agentName.TranslatePoint([Windows.Point]::new(0,0),$tasksPanel).X-$stepLeft) -gt 0.5){throw 'The agent name is not aligned with the plan title.'}
-   $expectedColor=if($script:resolvedTheme -eq 'light'){$script:palette.Primary}else{$script:palette.Activity}
+   $expectedColor=$script:palette.Primary
    if($agentName.FontWeight -ne [Windows.FontWeights]::SemiBold -or $agentName.Text.EndsWith(':') -or $agentName.Foreground.Color -ne (Brush $expectedColor).Color -or $agentAction.Foreground.Color -ne (Brush $script:palette.Activity).Color){throw 'The agent name or secondary action style changed.'}
    if(-not $PreviewPlanNoActiveStep){
+    if($agentName.Foreground.Color -ne $labels[1].Foreground.Color){throw 'The agent name does not match the active plan title color.'}
     $agentScroll=Find-PlanPreviewElement $tasksPanel 'related-agent-actions'
     if($null -eq $agentScroll -or $agentScroll.Content.Children.Count -eq 0){throw 'The expanded plan agent list is missing.'}
     $agentRows=$agentScroll.Content.Children;$firstName=$agentRows[0].Children[0];$lastName=$agentRows[$agentRows.Count-1].Children[0]

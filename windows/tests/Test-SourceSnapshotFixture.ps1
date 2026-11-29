@@ -11,23 +11,61 @@ if(-not $FixtureRoot){
  $env:USERPROFILE=Join-Path $fixture 'profile';$env:LOCALAPPDATA=Join-Path $fixture 'local';$env:APPDATA=Join-Path $fixture 'roaming';$env:TEMP=$fixture;$env:TMP=$fixture;$env:PSModuleAnalysisCachePath=Join-Path $fixture 'module-analysis.cache'
  foreach($folder in @($env:USERPROFILE,$env:LOCALAPPDATA,$env:APPDATA)){[void][IO.Directory]::CreateDirectory($folder)}
  $powershell=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
- & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $PSCommandPath -FixtureRoot $fixture -FixtureToken $token
- exit $LASTEXITCODE
+ # Only the verified synthetic child is stopped if initialization or a worker
+ # cannot finish. Preserve its stage markers before the CI's outer timeout.
+ foreach($argument in @($PSCommandPath,$fixture,$token)){if($argument.Contains('"') -or $argument.EndsWith('\')){throw 'Unsupported synthetic argument.'}}
+ $childInfo=[Diagnostics.ProcessStartInfo]::new()
+ $childInfo.FileName=$powershell
+ $childInfo.Arguments=(@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-FixtureRoot',$fixture,'-FixtureToken',$token) | ForEach-Object {'"'+$_+'"'}) -join ' '
+ $childInfo.UseShellExecute=$false;$childInfo.CreateNoWindow=$true
+ $childInfo.RedirectStandardOutput=$true;$childInfo.RedirectStandardError=$true
+ $child=[Diagnostics.Process]::Start($childInfo)
+ try{
+  $childOutput=$child.StandardOutput.ReadToEndAsync();$childError=$child.StandardError.ReadToEndAsync()
+  $exited=$child.WaitForExit(120000)
+  if(-not $exited){
+   try{if(-not $child.HasExited){$child.Kill()}}catch{if(-not $child.HasExited){throw}}
+   [void]$child.WaitForExit(5000)
+  }
+  $stages=foreach($name in @('fixture-stage.log','worker-collector-stage.log')){
+   $path=[IO.Path]::Combine($fixture,$name)
+   if([IO.File]::Exists($path)){[IO.File]::ReadAllText($path)}
+  }
+  if(-not $exited){throw ('The synthetic fixture child timed out. Stages: '+($stages -join ' | '))}
+  # A descendant may retain an inherited pipe even after the direct child
+  # exits. A blocked drain must fail rather than hang the surrounding CI job.
+  $outputClosed=$childOutput.Wait(2000);$errorClosed=$childError.Wait(2000)
+  if(-not $outputClosed -or -not $errorClosed){throw ('The synthetic fixture output did not close. Stages: '+($stages -join ' | '))}
+  if($child.ExitCode -ne 0){
+   throw ('The synthetic fixture child failed with exit code '+$child.ExitCode+'. Stages: '+($stages -join ' | '))
+  }
+  Write-Output 'Synthetic Codex and Claude files: collected on the background owner and transferred to the UI snapshot.'
+ }finally{$child.Dispose()}
+ exit 0
 }
 $fixture=[IO.Path]::GetFullPath($FixtureRoot)
 if(-not $fixture.StartsWith($build+'\synthetic-snapshot-',[StringComparison]::OrdinalIgnoreCase) -or $FixtureToken -cnotmatch '^[0-9a-f]{32}$' -or
    -not [IO.File]::Exists((Join-Path $fixture '.snapshot-fixture')) -or [IO.File]::ReadAllText((Join-Path $fixture '.snapshot-fixture')) -cne $FixtureToken){throw 'Unverified synthetic fixture.'}
 if((([IO.File]::GetAttributes($fixture)) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or (([IO.File]::GetAttributes((Join-Path $fixture '.snapshot-fixture'))) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Synthetic fixture is redirected.'}
 for($item=[IO.DirectoryInfo]::new($build);$null -ne $item;$item=$item.Parent){if($item.Exists -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)){throw 'Synthetic fixture parent is redirected.'}}
+$fixtureClock=[Diagnostics.Stopwatch]::StartNew()
+function Write-FixtureStage([string]$name){
+ $line=$name+' elapsed-ms='+$fixtureClock.ElapsedMilliseconds
+ [IO.File]::AppendAllText([IO.Path]::Combine($fixture,'fixture-stage.log'),($line+"`n"),[Text.UTF8Encoding]::new($false))
+}
+Write-FixtureStage 'verified'
 $env:USERPROFILE=Join-Path $fixture 'profile';$env:LOCALAPPDATA=Join-Path $fixture 'local';$env:APPDATA=Join-Path $fixture 'roaming';$env:TEMP=$fixture;$env:TMP=$fixture;$env:PSModuleAnalysisCachePath=Join-Path $fixture 'module-analysis.cache'
 $env:DSH_HOME=Join-Path $fixture 'dsh';$env:HERMES_HOME=Join-Path $fixture 'hermes';$env:KIMI_CODE_HOME=Join-Path $fixture 'kimi'
 $env:PATH=[Environment]::GetFolderPath('System')
 foreach($folder in @($env:USERPROFILE,$env:LOCALAPPDATA,$env:APPDATA)){[void][IO.Directory]::CreateDirectory($folder)}
 $appRoot=Join-Path $workspace 'windows\app';$source=Join-Path $appRoot 'CodexProgress.ps1'
+Write-FixtureStage 'add-type-start'
 Add-Type -Path (Join-Path $appRoot 'SnapshotMailbox.cs') -ErrorAction Stop
+Write-FixtureStage 'add-type-end'
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Application source did not parse.'}
 $definitions=foreach($node in $ast.EndBlock.Statements){if($node -is [Management.Automation.Language.FunctionDefinitionAst]){$node.Extent.Text.Replace('$PSScriptRoot','$script:workerAppRoot')}}
+Write-FixtureStage 'definitions-ready'
 function Require([bool]$condition,[string]$message){if(-not $condition){throw $message}}
 $codexRoot=Join-Path $fixture 'codex';$sessions=Join-Path $codexRoot 'sessions';$locks=Join-Path $codexRoot 'thread-writer-locks';$today=[DateTime]::UtcNow
 $dated=Join-Path (Join-Path (Join-Path $sessions $today.ToString('yyyy')) $today.ToString('MM')) $today.ToString('dd')
@@ -68,10 +106,12 @@ $initial.sourceFixtureEnabled=$true
 $workerStages=[Collections.Concurrent.ConcurrentQueue[string]]::new()
 $initial.workerFixtureStages=$workerStages;$initial.workerFixtureStageFile=Join-Path $fixture 'worker-collector-stage.log'
 $initial.diagnosticRuntime=New-DiagnosticRuntime -Directory $initial.diagnosticDirectory -Since ([DateTimeOffset]$today.AddSeconds(-2)) -Now ([DateTimeOffset]$today)
+Write-FixtureStage 'runtime-ready'
 $mailbox=[AITaskMonitor.Snapshots.SnapshotMailbox]::new();$runspace=[RunspaceFactory]::CreateRunspace();$runspace.Open()
 $worker=[PowerShell]::Create();$worker.Runspace=$runspace
 [void]$worker.AddCommand((Join-Path $appRoot 'SourceSnapshotWorker.ps1')).AddParameter('Mailbox',$mailbox).AddParameter('Initial',$initial).AddParameter('Definitions',($definitions -join "`n")).AddParameter('ApplicationRoot',$appRoot)
 $async=$worker.BeginInvoke()
+Write-FixtureStage 'worker-started'
 try{
  [void]$mailbox.RequestRefresh(0);$clock=[Diagnostics.Stopwatch]::StartNew();$result=$null
  do{$result=$mailbox.Consume();if($null -ne $result -or $async.IsCompleted){break};[Threading.Thread]::Yield()|Out-Null}while($clock.ElapsedMilliseconds -lt 15000)
@@ -80,6 +120,7 @@ try{
   $errorTypes=@($worker.Streams.Error|ForEach-Object {$_.Exception.GetType().Name}) -join ','
   throw ('The source worker did not publish the synthetic snapshot; completed='+$async.IsCompleted+'; errors='+$errorTypes+'; stages='+(@($workerStages.ToArray()) -join ' | '))
  }
+ Write-FixtureStage 'first-snapshot-received'
  $decoded=[Management.Automation.PSSerializer]::Deserialize($result.Payload)
  Require (-not $decoded.Error -and $null -ne $decoded.Snapshot) 'The source worker failed to collect synthetic sources.'
  $tasks=@($decoded.Snapshot.Tasks)
@@ -94,14 +135,18 @@ try{
  Require ($null -ne $changed -and $changed.Generation -eq $generation) 'The diagnostic settings command was not applied.'
  $settingsResult=[Management.Automation.PSSerializer]::Deserialize($changed.Payload)
  Require (-not $settingsResult.Error -and -not $settingsResult.Views.DiagnosticError -and $settingsResult.Views.Diagnostics.Settings.LoopThreshold -eq 7) 'The diagnostic settings change did not reach the source owner.'
+ Write-FixtureStage 'settings-applied'
  $generation=$mailbox.Enqueue('diagnostic-clear','','',0);$clock.Restart();$cleared=$null
  do{$cleared=$mailbox.Consume();if($null -ne $cleared){break};[Threading.Thread]::Yield()|Out-Null}while($clock.ElapsedMilliseconds -lt 10000)
  Require ($null -ne $cleared -and $cleared.Generation -eq $generation) 'The diagnostic clear command was not applied.'
  $clearResult=[Management.Automation.PSSerializer]::Deserialize($cleared.Payload)
  Require (-not $clearResult.Error -and -not $clearResult.Views.DiagnosticError) 'The diagnostic clear failed.'
-}finally{$mailbox.Close()}
+ Write-FixtureStage 'clear-applied'
+}finally{Write-FixtureStage 'closing';$mailbox.Close()}
 Require ($mailbox.WaitForStop(10000)) 'The synthetic source worker did not stop.'
+Write-FixtureStage 'worker-stopped'
 $clock.Restart();while(-not $async.IsCompleted -and $clock.ElapsedMilliseconds -lt 3000){[Threading.Thread]::Yield()|Out-Null}
 Require $async.IsCompleted 'The synthetic source runspace did not finish.'
 $worker.EndInvoke($async)|Out-Null;$worker.Dispose();$runspace.Dispose()
+Write-FixtureStage 'complete'
 Write-Output 'Synthetic Codex and Claude files: collected on the background owner and transferred to the UI snapshot.'
