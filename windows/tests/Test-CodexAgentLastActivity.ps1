@@ -1,21 +1,28 @@
 $ErrorActionPreference='Stop'
 $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
+Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -ErrorAction Stop
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Application source could not be parsed.'}
-$definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Codex-ParseLastAgentActivity','Localized-TaskActivity','Localized-CompactTaskActivity','Related-AgentActivity','Related-AgentFingerprint','Unconfirmed-Tasks')){
+$definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Localized-TaskActivity','Localized-CompactTaskActivity','Related-AgentActivity','Task-VisualActive','Get-LoopWarning','Related-AgentFingerprint','Unconfirmed-Tasks')){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
 }
 $checks=@'
 function Require([bool]$value,[string]$message){if(-not $value){throw $message}}
 function Tr([string]$value){return 'Last: '}
+$PreviewActiveTasks=-1;$script:diagnosticRuntime=$null
 $start=@{type='event_msg';payload=@{type='task_started';turn_id='turn-one'}}|ConvertTo-Json -Compress -Depth 8
 $record=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='Reasoning';summary_text=@('**Examining event-label wording**');raw_content=@('PRIVATE')}}}|ConvertTo-Json -Compress -Depth 8
 $wrongThread=@{type='event_msg';payload=@{type='item_completed';thread_id='other-agent';turn_id='turn-one';item=@{type='Reasoning';summary_text=@('OTHER')}}}|ConvertTo-Json -Compress -Depth 8
 $wrongTurn=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='other-turn';item=@{type='Reasoning';summary_text=@('OTHER')}}}|ConvertTo-Json -Compress -Depth 8
 $laterStart=@{type='event_msg';payload=@{type='task_started';turn_id='later-turn'}}|ConvertTo-Json -Compress -Depth 8
 $comment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';content=@(@{type='output_text';text='Checking the visible result'})}}|ConvertTo-Json -Compress -Depth 8
+$legacy=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='**Examining the latest evidence**'});content=@(@{text='PRIVATE_REASONING'});encrypted_content='PRIVATE_ENCRYPTED'}}|ConvertTo-Json -Compress -Depth 8
+$legacyForeign=@{type='response_item';payload=@{type='reasoning';turn_id='other-turn';summary=@(@{type='summary_text';text='**OTHER_TURN**'})}}|ConvertTo-Json -Compress -Depth 8
+$legacySecret=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='**api_key=PRIVATE_SECRET**'});content=@(@{text='PRIVATE_REASONING'})}}|ConvertTo-Json -Compress -Depth 8
+$legacyNoHeading=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='PRIVATE_REASONING'});content=@(@{text='PRIVATE_REASONING'})}}|ConvertTo-Json -Compress -Depth 8
+$legacyDuplicate='{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"**Duplicate first**","text":"**Duplicate second**"}]}}'
 $foreignComment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';turn_id='other-turn';content=@(@{type='output_text';text='OTHER_TURN'})}}|ConvertTo-Json -Compress -Depth 8
 $terminal=@{type='event_msg';payload=@{type='task_complete';turn_id='turn-one'}}|ConvertTo-Json -Compress -Depth 8
 $figma=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='McpToolCall';id='figma-one';server='codex_apps';tool='figma.use_figma';status='completed';arguments=@{description='Checking Figma components';code='PRIVATE_SOURCE_CODE'};result=@{isError=$false;content='PRIVATE_TOOL_OUTPUT'}}}}|ConvertTo-Json -Compress -Depth 12
@@ -23,6 +30,11 @@ $sensitive=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-o
 $unlabelledReasoning=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='Reasoning';summary_text=@('PRIVATE_THOUGHT');raw_content=@('PRIVATE_THOUGHT')}}}|ConvertTo-Json -Compress -Depth 8
 Require ((Codex-ParseLastAgentActivity @($start,$record,$wrongThread,$wrongTurn) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'The matching synthetic last record was not isolated.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$comment) 'agent-one' 'turn-one') -ceq 'Checking the visible result') 'The visible commentary was not recovered from the matching file and turn.'
+Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacy) 'agent-one' 'turn-one') -ceq 'Examining the latest evidence') 'The newer legacy reasoning heading did not replace older commentary.'
+Require ((Codex-ParseLastAgentActivity @($start,$legacy,$legacyForeign) 'agent-one' 'turn-one') -ceq 'Examining the latest evidence') 'A legacy summary for another turn was attributed to this task.'
+Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacySecret) 'agent-one' 'turn-one') -ceq '') 'A sensitive summary or an older commentary was exposed.'
+Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacyNoHeading) 'agent-one' 'turn-one') -ceq '') 'A private unlabelled summary or an older commentary was exposed.'
+Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacyDuplicate) 'agent-one' 'turn-one') -ceq '') 'An ambiguous legacy summary or an older commentary was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$foreignComment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'Commentary from another turn was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$terminal,$comment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'A record after the turn completed was attributed to it.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$figma) 'agent-one' 'turn-one') -ceq 'Checking Figma components') 'A completed Figma action lost its safe description.'
@@ -44,6 +56,55 @@ $group=[PSCustomObject]@{RelatedAgents=@($agent)};$before=Related-AgentFingerpri
 Require ((Related-AgentFingerprint $group) -cne $before) 'A new last record did not trigger a UI refresh.'
 $agent.AgentLastActivity='';$agent|Add-Member NoteProperty ActivityIsLast $true;$agent.Active=$true;$agent.Activity='Past operation'
 Require ((Related-AgentActivity $agent $false) -ceq '') 'A past operation was displayed as current.'
-Write-Output 'Synthetic assistant activity: thread and turn isolation, historical label, compact privacy and refresh passed.'
+
+# The source reader must recover a current turn whose start is outside the
+# normal tail, while never assigning a previous turn's summary to a new one.
+$fixture=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('aitm-summary-'+[guid]::NewGuid().ToString('N'))))
+$prefix=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
+if(-not $fixture.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or [IO.Directory]::Exists($fixture)){throw 'Unsafe synthetic fixture.'}
+[void][IO.Directory]::CreateDirectory($fixture)
+$path=Join-Path $fixture 'session.jsonl'
+function Session-File([string]$id){if($id -ceq 'agent-one'){return $path};return ''}
+$utf8=[Text.UTF8Encoding]::new($false)
+try{
+ $meta=@{type='session_meta';payload=@{id='agent-one'}}|ConvertTo-Json -Compress
+ $padding=@{type='response_item';payload=@{type='function_call_output';output=('x'*524288)}}|ConvertTo-Json -Compress -Depth 4
+ [IO.File]::WriteAllText($path,($meta+"`n"+$start+"`n"+$comment+"`n"),$utf8)
+ $identity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,'agent-one')
+ Require ([bool]$identity) 'The synthetic source identity was not captured.'
+ $file=Get-Item -LiteralPath $path
+ $version=[PSCustomObject]@{FileLength=[long]$file.Length;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks}
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $version) -ceq 'Checking the visible result') 'The synthetic cached commentary was not loaded.'
+ $middle=[int][Math]::Floor($legacy.Length/2)
+ [IO.File]::AppendAllText($path,$legacy.Substring(0,$middle),$utf8)
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $version) -ceq '') 'A short incomplete record reused an older cached commentary.'
+ [IO.File]::AppendAllText($path,($legacy.Substring($middle)+"`n"),$utf8)
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $version) -ceq 'Examining the latest evidence') 'A stale observer version hid the newer complete heading.'
+ [IO.File]::WriteAllText($path,($meta+"`n"+$start+"`n"+$comment+"`n"),$utf8)
+ for($i=0;$i -lt 5;$i++){[IO.File]::AppendAllText($path,($padding+"`n"),$utf8)}
+ [IO.File]::AppendAllText($path,($legacy+"`n"),$utf8)
+ $identity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,'agent-one')
+ Require ([bool]$identity) 'The synthetic source identity was not captured.'
+ $hash=[Security.Cryptography.SHA256]::Create()
+ try{$before=[Convert]::ToBase64String($hash.ComputeHash([IO.File]::ReadAllBytes($path)))}finally{$hash.Dispose()}
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $null) -ceq 'Examining the latest evidence') 'The current summary was lost beyond the normal two MiB tail.'
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:other-turn' $path $identity $null) -ceq '') 'A long turn was attributed to a different turn.'
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path 'wrong-identity' $null) -ceq '') 'A different source identity was trusted.'
+ $hash=[Security.Cryptography.SHA256]::Create()
+ try{$after=[Convert]::ToBase64String($hash.ComputeHash([IO.File]::ReadAllBytes($path)))}finally{$hash.Dispose()}
+ Require ($before -ceq $after) 'Reading activity modified the synthetic journal.'
+ [IO.File]::AppendAllText($path,'{"type":"event_msg","payload":',$utf8)
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $null) -ceq '') 'An incomplete final record allowed an old turn to be presented.'
+ [IO.File]::AppendAllText($path,('{"type":"task_started","turn_id":"turn-two"}}'+"`n"+$legacy+"`n"),$utf8)
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $null) -ceq '') 'A previous turn was exposed after a new turn began.'
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null) -ceq 'Examining the latest evidence') 'The new turn did not expose its own safe heading.'
+ for($i=0;$i -lt 17;$i++){[IO.File]::AppendAllText($path,($padding+"`n"),$utf8)}
+ [IO.File]::AppendAllText($path,($legacy+"`n"),$utf8)
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null) -ceq '') 'A summary was exposed without a verified turn boundary inside the bounded scan.'
+}finally{
+ if([IO.File]::Exists($path)){[IO.File]::Delete($path)}
+ if([IO.Directory]::Exists($fixture)){[IO.Directory]::Delete($fixture)}
+}
+Write-Output 'Synthetic assistant activity: legacy and long-turn headings, turn/source isolation, history label and compact privacy passed.'
 '@
 & ([scriptblock]::Create(($definitions -join "`n")+"`n"+$checks))

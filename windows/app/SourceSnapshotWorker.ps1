@@ -158,13 +158,18 @@ try {
 }finally{
  Write-WorkerFixtureStage 'worker-stopping'
  try{$cursor=Get-Variable -Scope Script -Name unindexedCursor -ErrorAction SilentlyContinue;if($null -ne $cursor -and $null -ne $cursor.Value -and $null -ne $cursor.Value.Enumerator){$cursor.Value.Enumerator.Dispose()}}catch{}
+ Write-WorkerFixtureStage 'worker-cursor-stopped'
  try{if($null -ne $script:externalProviderController){Stop-ExternalProviderController $script:externalProviderController}}catch{}
  try{if($script:kimiModulesAvailable -and $null -ne $script:kimiController){Stop-KimiMonitorController $script:kimiController}}catch{}
  try{if($script:deepSeekModulesAvailable -and $null -ne $script:deepSeekController){Stop-DeepSeekMonitorController $script:deepSeekController}}catch{}
  try{if($script:hermesModulesAvailable -and $null -ne $script:hermesController){Stop-HermesMonitorController $script:hermesController}}catch{}
  try{if($script:codexCloudModulesAvailable -and $null -ne $script:codexCloudController){Set-CodexCloudControllerEnabled $script:codexCloudController $false}}catch{}
+ Write-WorkerFixtureStage 'worker-providers-stopped'
  foreach($name in @('codexTitleReader','codexRolloutReader','codexRecentEventObserver','codexRootEvidenceReader')){
   try{$reader=Get-Variable -Scope Script -Name $name -ErrorAction SilentlyContinue;if($null -ne $reader -and $null -ne $reader.Value){$reader.Value.Dispose()}}catch{}
+  Write-WorkerFixtureStage ('worker-reader-stopped '+$name)
  }
+ Write-WorkerFixtureStage 'worker-signaling-stopped'
  $Mailbox.MarkStopped()
+ Write-WorkerFixtureStage 'worker-stopped'
 }

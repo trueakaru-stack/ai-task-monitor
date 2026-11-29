@@ -211,6 +211,10 @@ try{
    $stages=Join-Path $failureEvidence $name
    if([IO.File]::Exists($stages)){Write-Output ('Store synthetic stages: '+$name);Get-Content -LiteralPath $stages}
   }
+  $hostStages=Join-Path $failureEvidence 'worker.stderr.log'
+  if([IO.File]::Exists($hostStages)){
+   foreach($stage in @([IO.File]::ReadAllLines($hostStages)|Where-Object {$_ -cmatch '^Synthetic Store host: (invoking worker preview|preview invocation returned|PowerShell disposed|runspace disposed)\.$'})){Write-Output $stage}
+  }
   Write-Output ('Packaged worker probe: exited='+$exited+' fresh-claude='+$freshClaudeWritten+' ready='+[IO.File]::Exists($workerReady)+' startup-result='+[IO.File]::Exists($workerReady+'.result.json')+' before='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-before.png'))+' after='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-after.png'))+' snapshot='+[IO.File]::Exists($fixtureSnapshot))
   if(-not $freshClaudeWritten){throw 'The packaged worker did not reach its synthetic Claude baseline.'}
   if(-not $exited){
@@ -220,6 +224,9 @@ try{
   throw ('The packaged worker did not complete its pending-source click check: '+$workerProcess.ExitCode)
  }
 }finally{$workerProcess.Dispose();$stdoutFile.Dispose();$stderrFile.Dispose()}
+foreach($stage in @('Synthetic Store host: invoking worker preview.','Synthetic Store host: preview invocation returned.','Synthetic Store host: PowerShell disposed.','Synthetic Store host: runspace disposed.')){
+ if(-not [IO.File]::ReadAllText($workerStderr).Contains($stage)){throw 'The synthetic Store host did not complete its monitored shutdown stages.'}
+}
 Write-Output ('MSIX host synthetic startup observed after '+$readyObservedMilliseconds+' ms; first snapshot after '+$baselineObservedMilliseconds+' ms.')
 Write-Output 'MSIX host: packaged background collection, synthetic tasks and compact click during a blocked refresh passed.'
 if(-not $SignToolPath -or -not (Test-Path -LiteralPath $SignToolPath -PathType Leaf)){throw 'SignTool is required for the isolated install test.'}

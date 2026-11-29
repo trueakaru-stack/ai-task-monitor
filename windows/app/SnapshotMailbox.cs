@@ -23,6 +23,47 @@ namespace AITaskMonitor.Snapshots
         public long SelectionRevision { get; internal set; }
     }
 
+    // A source read can outlive the bounded UI close wait. Keep its owning
+    // PowerShell and runspace alive until the invocation is actually complete,
+    // then dispose both without making the UI wait for a blocked source.
+    public static class DeferredWorkerCleanup
+    {
+        private sealed class PendingCleanup
+        {
+            internal IDisposable Worker, Runspace;
+            internal IAsyncResult Handle;
+            internal System.Reflection.MethodInfo EndInvoke;
+            internal RegisteredWaitHandle Registration;
+        }
+
+        private static readonly object cleanupGate = new object();
+        private static readonly HashSet<PendingCleanup> pending = new HashSet<PendingCleanup>();
+
+        public static void ReleaseWhenCompleted(IDisposable worker, IDisposable runspace, IAsyncResult handle)
+        {
+            if (worker == null || runspace == null || handle == null) throw new ArgumentNullException("worker, runspace or handle");
+            var endInvoke = worker.GetType().GetMethod("EndInvoke", new Type[] { typeof(IAsyncResult) });
+            if (endInvoke == null) throw new ArgumentException("The source worker cannot finish its invocation.");
+            var cleanup = new PendingCleanup { Worker = worker, Runspace = runspace, Handle = handle, EndInvoke = endInvoke };
+            lock (cleanupGate) pending.Add(cleanup);
+            try {
+                cleanup.Registration = ThreadPool.RegisterWaitForSingleObject(handle.AsyncWaitHandle, Release, cleanup, Timeout.Infinite, true);
+            } catch {
+                lock (cleanupGate) pending.Remove(cleanup);
+                throw;
+            }
+        }
+
+        private static void Release(object state, bool timedOut)
+        {
+            var cleanup = (PendingCleanup)state;
+            try { cleanup.EndInvoke.Invoke(cleanup.Worker, new object[] { cleanup.Handle }); } catch { }
+            try { cleanup.Worker.Dispose(); } catch { }
+            try { cleanup.Runspace.Dispose(); } catch { }
+            lock (cleanupGate) pending.Remove(cleanup);
+        }
+    }
+
     public sealed class SnapshotMailbox
     {
         private readonly object gate = new object();

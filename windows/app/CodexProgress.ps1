@@ -3117,13 +3117,14 @@ function Codex-Activity([string]$id) {
  return ''
 }
 
-function Read-ObservedCodexTail([string]$path,[string]$id) {
+function Read-ObservedCodexTail([string]$path,[string]$id,[int]$maxBytes=2097152,[bool]$requireComplete=$false) {
+ if($maxBytes -lt 1 -or $maxBytes -gt 8388608){return ''}
  $sharing=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
  $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,$sharing)
  try{
   $length=[long]$stream.Length
   $headCount=[int][Math]::Min([long]65536,$length)
-  $offset=[Math]::Max([long]0,$length-[long]2097152)
+  $offset=[Math]::Max([long]0,$length-[long]$maxBytes)
   $tailStart=if($offset -gt 0){$offset-1}else{[long]0}
   $tailCount=[int]($length-$tailStart)
   $readRange={param([long]$position,[int]$count)
@@ -3133,7 +3134,7 @@ function Read-ObservedCodexTail([string]$path,[string]$id) {
   }
   $head=& $readRange 0 $headCount;$tail=& $readRange $tailStart $tailCount
   $headAgain=& $readRange 0 $headCount;$tailAgain=& $readRange $tailStart $tailCount
-  if($stream.Length -lt $length){throw 'Codex journal was truncated.'}
+  if($stream.Length -lt $length -or ($requireComplete -and $stream.Length -ne $length)){throw 'Codex journal changed while reading.'}
   $hash=[Security.Cryptography.SHA256]::Create()
   try{
    if([Convert]::ToBase64String($hash.ComputeHash($head)) -cne [Convert]::ToBase64String($hash.ComputeHash($headAgain)) -or
@@ -3152,6 +3153,7 @@ function Read-ObservedCodexTail([string]$path,[string]$id) {
   if($tail[0] -ne 10){while($start -lt $tail.Length -and $tail[$start] -ne 10){$start++};if($start -lt $tail.Length){$start++}}
  }
  $end=$tail.Length
+ if($requireComplete -and $end -gt 0 -and $tail[$end-1] -ne 10){return ''}
  if($end -gt $start -and $tail[$end-1] -ne 10){while($end -gt $start -and $tail[$end-1] -ne 10){$end--}}
  if($end -le $start){return ''}
  return $encoding.GetString($tail,$start,$end-$start)
@@ -3191,15 +3193,23 @@ function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn
   }
   for($index=$end-1;$index -gt $start;$index--){
    $line=$lines[$index]
-   if($line.Length -gt 1048576 -or $line -notmatch '"(item_completed|agent_message|message)"'){continue}
+   if($line.Length -gt 1048576 -or $line -notmatch '"(item_completed|agent_message|message|reasoning)"'){continue}
    try{$record=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{continue}
    $payload=Prop $record 'payload'
    $recordType=[string](Prop $record 'type' '');$kind=[string](Prop $payload 'type' '');$text='';$headingOnly=$false
    if($recordType -ceq 'response_item'){
-    if($kind -cne 'message' -or [string](Prop $payload 'role' '') -cne 'assistant' -or [string](Prop $payload 'phase' '') -cne 'commentary'){continue}
     $responseThread=[string](Prop $payload 'thread_id' '');$responseTurn=[string](Prop $payload 'turn_id' '')
     if(($responseThread -and $responseThread -cne $id) -or ($responseTurn -and $responseTurn -cne $turn)){continue}
-    foreach($part in @(Prop $payload 'content' @())){if([string](Prop $part 'type' '') -ceq 'output_text'){$text=[string](Prop $part 'text' '')}}
+    if($kind -ceq 'reasoning'){
+     # Legacy rollouts persist only the user-facing summary here. Never read
+     # raw reasoning, content, encrypted data, or an ambiguous JSON record.
+     $reader='AITaskMonitor.CodexObservation.CodexRecentEventObserver' -as [type]
+     if($null -eq $reader -or -not $reader::IsUnambiguousJsonObject($line)){return ''}
+     $headingOnly=$true
+     foreach($part in @(Prop $payload 'summary' @())){if([string](Prop $part 'type' '') -ceq 'summary_text'){$text=Prop $part 'text' ''}}
+    }elseif($kind -ceq 'message' -and [string](Prop $payload 'role' '') -ceq 'assistant' -and [string](Prop $payload 'phase' '') -ceq 'commentary'){
+     foreach($part in @(Prop $payload 'content' @())){if([string](Prop $part 'type' '') -ceq 'output_text'){$text=[string](Prop $part 'text' '')}}
+    }else{continue}
    }elseif($recordType -cne 'event_msg' -or
       [string](Prop $payload 'thread_id' '') -cne $id -or [string](Prop $payload 'turn_id' '') -cne $turn){continue}
    elseif($kind -ceq 'item_completed'){
@@ -3213,6 +3223,8 @@ function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn
     }
    }elseif($kind -ceq 'agent_message' -and [string](Prop $payload 'phase' '') -ceq 'commentary'){$text=[string](Prop $payload 'message' '')}
    $safe=Codex-SafeLastText $text $headingOnly;if($safe){return $safe}
+   # A newer unreadable summary must not make an older message look fresh.
+   if($headingOnly){return ''}
   }
  }catch{}
  return ''
@@ -3227,14 +3239,28 @@ function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expected
   if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return ''}
   if($null -eq (Get-Variable -Scope Script -Name codexLastAgentCache -ErrorAction SilentlyContinue)){$script:codexLastAgentCache=@{}}
   $length=[long](Prop $version 'FileLength' -1);$written=[long](Prop $version 'LastWriteUtcTicks' 0)
+  $before=Get-Item -LiteralPath $path -ErrorAction Stop
   $cached=$script:codexLastAgentCache[$id]
   if($null -ne $cached -and $length -ge 0 -and $written -gt 0 -and $cached.StartKey -ceq $startKey -and
-     $cached.Path -ceq $path -and $cached.Identity -ceq $identity -and $cached.Length -eq $length -and $cached.Written -eq $written){return [string]$cached.Value}
-  $lines=(Read-ObservedCodexTail $path $id) -split "`r?`n"
+     $cached.Path -ceq $path -and $cached.Identity -ceq $identity -and $cached.Length -eq $length -and $cached.Written -eq $written -and
+     [long]$before.Length -eq $length -and $before.LastWriteTimeUtc.Ticks -eq $written){return [string]$cached.Value}
+  $tail=Read-ObservedCodexTail $path $id 2097152 $true
+  if(-not $tail){return ''}
+  $lines=$tail -split "`r?`n"
+  if((Codex-TurnStartIndex $lines $turn) -lt 0){
+   # A long turn can place its start before the ordinary two MiB window.
+   # Retry within the same eight MiB bound as lifecycle recovery; never use
+   # a summary unless its own turn boundary is present in the verified read.
+   $tail=Read-ObservedCodexTail $path $id 8388608 $true
+   if(-not $tail){return ''}
+   $lines=$tail -split "`r?`n"
+  }
   $last=Codex-ParseLastAgentActivity $lines $id $turn
+  $after=Get-Item -LiteralPath $path -ErrorAction Stop
+  if([long]$before.Length -ne [long]$after.Length -or $before.LastWriteTimeUtc.Ticks -ne $after.LastWriteTimeUtc.Ticks){return ''}
   if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return ''}
   if($script:codexLastAgentCache.Count -ge 256){$script:codexLastAgentCache.Clear()}
-  if($length -ge 0 -and $written -gt 0){$script:codexLastAgentCache[$id]=[PSCustomObject]@{Path=$path;Identity=$identity;StartKey=$startKey;Length=$length;Written=$written;Value=$last}}
+  if($length -ge 0 -and $written -gt 0 -and [long]$after.Length -eq $length -and $after.LastWriteTimeUtc.Ticks -eq $written){$script:codexLastAgentCache[$id]=[PSCustomObject]@{Path=$path;Identity=$identity;StartKey=$startKey;Length=$length;Written=$written;Value=$last}}
   return $last
  }catch{return ''}
 }
@@ -4321,6 +4347,8 @@ function Stop-SourceWorker {
  if($script:sourceMailbox.WaitForStop(1500) -and $script:sourceHandle.IsCompleted){
   try{$script:sourcePowerShell.EndInvoke($script:sourceHandle)|Out-Null}catch{}
   $script:sourcePowerShell.Dispose();$script:sourceRunspace.Dispose()
+ }else{
+  [AITaskMonitor.Snapshots.DeferredWorkerCleanup]::ReleaseWhenCompleted($script:sourcePowerShell,$script:sourceRunspace,$script:sourceHandle)
  }
  $script:sourceWorkerActive=$false
 }

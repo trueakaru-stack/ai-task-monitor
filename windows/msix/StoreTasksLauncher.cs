@@ -14,6 +14,8 @@ internal static class StoreTasksLauncher
     [STAThread]
     private static int Main(string[] args)
     {
+        bool syntheticWorkerProbe = Array.Exists(args, argument =>
+            String.Equals(argument, "-PreviewCompactPendingSourceUiTest", StringComparison.OrdinalIgnoreCase));
         try
         {
             string directory = AppDomain.CurrentDomain.BaseDirectory;
@@ -58,7 +60,9 @@ internal static class StoreTasksLauncher
                     shell.AddScript("param($MonitorPath, $MonitorParameters) . $MonitorPath @MonitorParameters", false);
                     shell.AddParameter("MonitorPath", script);
                     shell.AddParameter("MonitorParameters", forwarded);
+                    if (syntheticWorkerProbe) Console.Error.WriteLine("Synthetic Store host: invoking worker preview.");
                     shell.Invoke();
+                    if (syntheticWorkerProbe) Console.Error.WriteLine("Synthetic Store host: preview invocation returned.");
                     // Handled PowerShell errors can set HadErrors even when the error stream is empty.
                     if (shell.Streams.Error.Count != 0)
                     {
@@ -66,7 +70,9 @@ internal static class StoreTasksLauncher
                         return 1;
                     }
                 }
+                if (syntheticWorkerProbe) Console.Error.WriteLine("Synthetic Store host: PowerShell disposed.");
             }
+            if (syntheticWorkerProbe) Console.Error.WriteLine("Synthetic Store host: runspace disposed.");
             return 0;
         }
         catch (Exception error)

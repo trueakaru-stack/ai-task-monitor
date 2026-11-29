@@ -11,10 +11,15 @@ function Wait-Discovery($discovery){
  if($null -eq $result){throw 'Synthetic provider discovery did not finish.'}
  return $result
 }
-function Wait-KimiDiscovery($controller){
+function Wait-KimiDiscovery($controller,[string]$stage){
  $watch=[Diagnostics.Stopwatch]::StartNew()
  while($null -ne $controller.Discovery -and $watch.ElapsedMilliseconds -lt 15000){Update-KimiMonitorController $controller;[Threading.Thread]::Sleep(20)}
- if($null -ne $controller.Discovery){throw 'Synthetic Kimi discovery did not finish.'}
+ if($null -ne $controller.Discovery){
+  $discovery=$controller.Discovery;$exited='unavailable'
+  try{$exited=[string]$discovery.Process.HasExited}catch{}
+  throw ('Synthetic Kimi discovery did not finish at '+$stage+' after '+$watch.ElapsedMilliseconds+' ms; exited='+$exited+' output='+$discovery.Output.IsCompleted+' errors='+$discovery.Errors.IsCompleted+'.')
+ }
+ Write-Output ('Synthetic Kimi discovery '+$stage+': '+$watch.ElapsedMilliseconds+' ms.')
 }
 function Wait-ControllerDiscovery($controller,[scriptblock]$update){
  $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -32,7 +37,7 @@ $controller=New-KimiMonitorController -AppRoot $appRoot
 try{
  Update-KimiMonitorController $controller
  Require ($null -ne $controller.Discovery) 'An absent installation was not checked in the background.'
- Wait-KimiDiscovery $controller
+ Wait-KimiDiscovery $controller 'absent'
  Require ($controller.LastError -ceq 'installation-unconfirmed' -and $null -eq $controller.Request) 'An absent installation was treated as connected.'
  $kimiPackage=Join-Path $bin 'node_modules\@moonshot-ai\kimi-code';$dshPackage=Join-Path $bin 'node_modules\@deepseek-ai\dsh';$pnpmBin=Join-Path $bin 'node_modules\pnpm\bin'
  foreach($dir in @($kimiPackage,$dshPackage,$pnpmBin)){[void][IO.Directory]::CreateDirectory($dir)}
@@ -53,7 +58,7 @@ try{
  # bridge is replaced only in this isolated process; no fake executable runs.
  function Start-KimiRuntimeRequest {param($Context) return [PSCustomObject]@{Fixture=$true}}
  $controller.NextScan=[DateTimeOffset]::MinValue
- Update-KimiMonitorController $controller;Wait-KimiDiscovery $controller
+ Update-KimiMonitorController $controller;Wait-KimiDiscovery $controller 'installed'
  Require ($null -ne $controller.Request -and $controller.Context.Anchor -ceq (Join-Path $kimiPackage 'package.json')) 'A newly installed Kimi was not rediscovered.'
  $controller.Request=$null
  $gate=New-DiscoveryGate
@@ -64,9 +69,9 @@ try{
  $connected.Discovery.Started=[DateTimeOffset]::UtcNow.AddSeconds(-31)
  Update-KimiMonitorController $connected
  Require ((Get-KimiMonitorConnectionState $connected) -ceq 'error' -and @(Get-KimiUncertainScopes $connected).Count -eq 1) 'A delayed reconnect silently discarded the known scope.'
- Wait-KimiDiscovery $connected
+ Wait-KimiDiscovery $connected 'timed-out'
  $connected.FixtureDiscoveryGate=$null;$connected.NextScan=[DateTimeOffset]::MinValue
- Update-KimiMonitorController $connected;Wait-KimiDiscovery $connected
+ Update-KimiMonitorController $connected;Wait-KimiDiscovery $connected 'recovered'
  Require ($null -ne $connected.Request) 'A delayed source did not resume after discovery.'
  $connected.Request=$null;Stop-KimiMonitorController $connected
  [void]$gate.Release.Set();$gate.Entered.Dispose();$gate.Release.Dispose()
