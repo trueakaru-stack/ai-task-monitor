@@ -368,3 +368,60 @@ jobs:
           test "$(count_assets "$old_backup_name")" = 0
           test "$(count_assets "$new_staging_name")" = 0
           jq -e --arg digest "sha256:$corrected_sha" '[.assets[] | select(.name == "SHA256SUMS-macOS.txt" and .digest == $digest)] | length == 1' "$release_json" >/dev/null
+
+  warn-windows-installer-0-2-13:
+    if: contains(github.event.head_commit.message, '[warn-windows-installer-0.2.13]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Warn about reported Defender detection
+        env:
+          GH_TOKEN: GH_TOKEN_EXPRESSION
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'trueakaru-stack/ai-task-monitor'
+          release='repos/trueakaru-stack/ai-task-monitor/releases/455820194'
+          before="$RUNNER_TEMP/release-before.json"
+          gh api "$release" > "$before"
+          test "$(jq -r '.id' "$before")" = 455820194
+          test "$(jq -r '.tag_name' "$before")" = v0.2.13
+          jq -e '.body | type == "string"' "$before" >/dev/null
+          jq -e '[.assets[] | select(.name == "AITaskMonitorSetup.exe" and .digest == "sha256:3057f06b552c36cb5ba54a4e95df69b1e0c4a285e896e137e9bc9b4d80c8d575")] | length == 1' "$before" >/dev/null
+          jq -S '[.assets[] | {id,name,digest}] | sort_by(.id)' "$before" > "$RUNNER_TEMP/assets-before.json"
+          jq -j '.body' "$before" > "$RUNNER_TEMP/notes-before.md"
+          cat > "$RUNNER_TEMP/warning.md" <<'WARNING'
+          ## Предупреждение для Windows 0.2.13
+
+          На одном компьютере Microsoft Defender обнаружил `Trojan:Win32/Wacatac.B!ml` при загрузке установщика этого релиза. Причина и безопасность файла выясняются. До окончания проверки не запускайте установщик и не отключайте защиту.
+
+          ## Windows 0.2.13 warning
+
+          On one computer Microsoft Defender detected `Trojan:Win32/Wacatac.B!ml` when downloading this release's installer. The cause and safety of the file are under investigation. Until the investigation is complete, do not run this installer or disable protection.
+
+          WARNING
+          if grep -Fq 'Trojan:Win32/Wacatac.B!ml' "$RUNNER_TEMP/notes-before.md"; then
+            echo 'A warning already exists; refusing to overwrite it.' >&2; exit 1
+          fi
+          test "$(grep -Fc 'Скачайте установщик и проверьте SHA-256.' "$RUNNER_TEMP/notes-before.md")" = 1
+          test "$(grep -Fc 'Verify the SHA-256 checksum before installing.' "$RUNNER_TEMP/notes-before.md")" = 1
+          jq -n -j --rawfile warn "$RUNNER_TEMP/warning.md" --rawfile old "$RUNNER_TEMP/notes-before.md" \
+            '$warn + ($old | gsub("Скачайте установщик и проверьте SHA-256\\."; "После завершения проверки сверяйте SHA-256 установщика перед установкой.") | gsub("Verify the SHA-256 checksum before installing\\."; "After the investigation, verify the SHA-256 checksum before installing."))' \
+            > "$RUNNER_TEMP/notes-after.md"
+          gh api "$release" > "$RUNNER_TEMP/release-current.json"
+          jq -j '.body' "$RUNNER_TEMP/release-current.json" > "$RUNNER_TEMP/notes-current.md"
+          jq -S '[.assets[] | {id,name,digest}] | sort_by(.id)' "$RUNNER_TEMP/release-current.json" > "$RUNNER_TEMP/assets-current.json"
+          cmp "$RUNNER_TEMP/notes-before.md" "$RUNNER_TEMP/notes-current.md"
+          cmp "$RUNNER_TEMP/assets-before.json" "$RUNNER_TEMP/assets-current.json"
+          test "$(jq -r '.tag_name' "$RUNNER_TEMP/release-current.json")" = v0.2.13
+          jq -Rs '{body: .}' < "$RUNNER_TEMP/notes-after.md" > "$RUNNER_TEMP/body-patch.json"
+          gh api --method PATCH "$release" --input "$RUNNER_TEMP/body-patch.json" >/dev/null
+          gh api "$release" > "$RUNNER_TEMP/release-after.json"
+          test "$(jq -r '.id' "$RUNNER_TEMP/release-after.json")" = 455820194
+          test "$(jq -r '.tag_name' "$RUNNER_TEMP/release-after.json")" = v0.2.13
+          jq -j '.body' "$RUNNER_TEMP/release-after.json" > "$RUNNER_TEMP/notes-result.md"
+          jq -S '[.assets[] | {id,name,digest}] | sort_by(.id)' "$RUNNER_TEMP/release-after.json" > "$RUNNER_TEMP/assets-after.json"
+          cmp "$RUNNER_TEMP/notes-after.md" "$RUNNER_TEMP/notes-result.md"
+          cmp "$RUNNER_TEMP/assets-before.json" "$RUNNER_TEMP/assets-after.json"
