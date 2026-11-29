@@ -378,7 +378,7 @@ jobs:
     steps:
       - name: Warn about reported Defender detection
         env:
-          GH_TOKEN: GH_TOKEN_EXPRESSION
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
