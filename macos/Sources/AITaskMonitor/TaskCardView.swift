@@ -316,7 +316,8 @@ struct CodexAgentList: View {
                     .frame(height: Self.expandedHeight(for: agents) - 12)
                 }
             }
-            .padding(.top, 12)
+            .padding(.top, embeddedInPlan ? 9 : 12)
+            .padding(.bottom, embeddedInPlan ? 3 : 0)
         }
     }
 

@@ -211,6 +211,31 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertEqual(shortFrames.title.midY, shortFrames.disclosure.midY, accuracy: 2)
         XCTAssertEqual(shortFrames.disclosure.maxX, frames.disclosure.maxX, accuracy: 1,
                        "The disclosure stays at the right edge even for a short step")
+
+        store.toggleCodexGroup(task.id)
+        for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            hosting.layoutSubtreeIfNeeded()
+            let active = try XCTUnwrap(findField("Short step", in: hosting))
+            let assistant = try XCTUnwrap(findField("Assistant", in: hosting))
+            let next = try XCTUnwrap(findField("Pending step", in: hosting))
+            let activeFrame = active.convert(active.bounds, to: hosting)
+            let assistantFrame = assistant.convert(assistant.bounds, to: hosting)
+            let nextFrame = next.convert(next.bounds, to: hosting)
+            let before: CGFloat
+            let after: CGFloat
+            if hosting.isFlipped {
+                before = assistantFrame.minY - activeFrame.maxY
+                after = nextFrame.minY - assistantFrame.maxY
+            } else {
+                before = activeFrame.minY - assistantFrame.maxY
+                after = assistantFrame.minY - nextFrame.maxY
+            }
+            XCTAssertEqual(before, 9, accuracy: 2, "Agents stay close to their active step")
+            XCTAssertEqual(after, 12, accuracy: 2, "The next step has the larger separation")
+            XCTAssertGreaterThan(after, before)
+        }
     }
 
     @MainActor

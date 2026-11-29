@@ -669,13 +669,13 @@ final class CodexAgentReaderProofTests: XCTestCase {
         XCTAssertEqual(store.testRetainedAgentCount(root: rootID), 1, "A missing child is not proof of its exit")
         XCTAssertTrue(store.compactTasks.isEmpty, "The retained child must not become a separate compact task")
         XCTAssertEqual(store.compactEmptyMessage,
-                       tr("Нет отображаемых задач", "No tasks to display"))
+                       tr("Активных задач нет", "No active tasks"))
         store.refresh(); waitForCodexRead(store); waitForClaudeRead(store)
         XCTAssertFalse(store.tasks.contains { $0.id == rootID || $0.id == "codex-retained:" + rootID })
         XCTAssertEqual(store.testRetainedAgentCount(root: rootID), 1)
         XCTAssertTrue(store.compactTasks.isEmpty)
         XCTAssertEqual(store.compactEmptyMessage,
-                       tr("Нет отображаемых задач", "No tasks to display"))
+                       tr("Активных задач нет", "No active tasks"))
     }
 
     func testColdRootTerminalPreventsPhantomAndNewTurnAppears() throws {

@@ -28,7 +28,7 @@ final class ClaudeReaderIndependentTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         func write(_ records: [[String: Any]], to url: URL) throws {
             let lines = try records.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
-            try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+            try (lines.joined(separator: "\n") + "\n").writeSyntheticAtomically(to: url)
         }
         let currentFile = directory.appendingPathComponent("current.jsonl")
         let legacyFile = directory.appendingPathComponent("legacy.jsonl")
