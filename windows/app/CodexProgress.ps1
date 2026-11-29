@@ -4207,6 +4207,8 @@ function Start-SourceWorker {
  if($PreviewCompactPendingSourceUiTest){
   $script:sourceFixtureEntered=[Threading.ManualResetEventSlim]::new($false);$script:sourceFixtureRelease=[Threading.ManualResetEventSlim]::new($false)
   $initial['sourceFixtureEntered']=$script:sourceFixtureEntered;$initial['sourceFixtureRelease']=$script:sourceFixtureRelease;$initial['sourceFixtureEnabled']=$true;$initial['sourceFixtureBlock']=$false
+  $initial['workerFixtureStages']=[Collections.Concurrent.ConcurrentQueue[string]]::new()
+  $initial['workerFixtureStageFile']=Join-Path $PreviewSourceFixtureRoot 'worker-collector-stage.log'
  }
  $mailbox=[AITaskMonitor.Snapshots.SnapshotMailbox]::new()
  $runspace=[RunspaceFactory]::CreateRunspace();$runspace.ThreadOptions='ReuseThread';$runspace.Open()

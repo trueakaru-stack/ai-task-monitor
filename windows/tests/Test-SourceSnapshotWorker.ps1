@@ -14,7 +14,8 @@ function Source-Snapshot {
 }
 '@
 $entered=[Threading.ManualResetEventSlim]::new($false);$release=[Threading.ManualResetEventSlim]::new($false)
-$initial=@{fixtureEntered=$entered;fixtureRelease=$release;resolvedLanguage='ru';externalProviderModulesAvailable=$false;kimiModulesAvailable=$false;deepSeekModulesAvailable=$false;hermesModulesAvailable=$false;codexCloudModulesAvailable=$false;externalProviderController=$null;kimiController=$null;deepSeekController=$null;hermesController=$null;codexCloudController=$null}
+$stages=[Collections.Concurrent.ConcurrentQueue[string]]::new()
+$initial=@{fixtureEntered=$entered;fixtureRelease=$release;workerFixtureStages=$stages;workerFixtureStageFile=(Join-Path $fixture 'worker-collector-stage.log');resolvedLanguage='ru';externalProviderModulesAvailable=$false;kimiModulesAvailable=$false;deepSeekModulesAvailable=$false;hermesModulesAvailable=$false;codexCloudModulesAvailable=$false;externalProviderController=$null;kimiController=$null;deepSeekController=$null;hermesController=$null;codexCloudController=$null}
 $mailbox=[AITaskMonitor.Snapshots.SnapshotMailbox]::new();$runspace=[RunspaceFactory]::CreateRunspace();$runspace.Open()
 $worker=[PowerShell]::Create();$worker.Runspace=$runspace
 [void]$worker.AddCommand((Join-Path $appRoot 'SourceSnapshotWorker.ps1')).AddParameter('Mailbox',$mailbox).AddParameter('Initial',$initial).AddParameter('Definitions',$definitions).AddParameter('ApplicationRoot',$appRoot)
@@ -24,7 +25,13 @@ $button=New-Object Windows.Controls.Button;$button.Content='Task B';$window.Cont
 $button.Add_Click({$script:syntheticSelected='task-b';$script:selectionRevision++})
 try{
  $window.Show();$window.UpdateLayout()
- Require ($mailbox.RequestRefresh($script:selectionRevision) -and $entered.Wait(10000)) 'The isolated source worker did not begin.'
+ Require ($mailbox.RequestRefresh($script:selectionRevision)) 'The isolated source request was rejected.'
+ $startDeadline=[Diagnostics.Stopwatch]::StartNew()
+ while(-not $entered.IsSet -and -not $async.IsCompleted -and $startDeadline.ElapsedMilliseconds -lt 10000){[void]$entered.Wait(50)}
+ if(-not $entered.IsSet){
+  $errorTypes=@($worker.Streams.Error|ForEach-Object {$_.Exception.GetType().Name}) -join ','
+  throw ('The isolated source worker did not begin; completed='+$async.IsCompleted+'; errors='+$errorTypes+'; stages='+(@($stages.ToArray()) -join ' | '))
+ }
  [void]$mailbox.RequestRefresh($script:selectionRevision)
  $watch=[Diagnostics.Stopwatch]::StartNew();$button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$watch.Stop()
  Require ($script:syntheticSelected -ceq 'task-b' -and -not $release.IsSet -and $watch.ElapsedMilliseconds -lt 250) 'The click waited for the pending source snapshot.'
@@ -41,4 +48,15 @@ Require $async.IsCompleted 'The isolated source runspace did not finish.'
 $worker.EndInvoke($async)|Out-Null
 Require ($worker.Streams.Error.Count -eq 0) 'The isolated source worker emitted an error.'
 $worker.Dispose();$runspace.Dispose()
+$failureStages=[Collections.Concurrent.ConcurrentQueue[string]]::new()
+$failureInitial=$initial.Clone();$failureInitial.workerFixtureStages=$failureStages;$failureInitial.workerFixtureStageFile=(Join-Path $fixture 'worker-failure-stage.log')
+$failureMailbox=[AITaskMonitor.Snapshots.SnapshotMailbox]::new();$failureRunspace=[RunspaceFactory]::CreateRunspace();$failureRunspace.Open()
+$failureWorker=[PowerShell]::Create();$failureWorker.Runspace=$failureRunspace
+[void]$failureWorker.AddCommand((Join-Path $appRoot 'SourceSnapshotWorker.ps1')).AddParameter('Mailbox',$failureMailbox).AddParameter('Initial',$failureInitial).AddParameter('Definitions','{').AddParameter('ApplicationRoot',$appRoot)
+$failureAsync=$failureWorker.BeginInvoke();$failureWatch=[Diagnostics.Stopwatch]::StartNew()
+while(-not $failureAsync.IsCompleted -and $failureWatch.ElapsedMilliseconds -lt 10000){[Threading.Thread]::Yield()|Out-Null}
+Require ($failureAsync.IsCompleted -and $failureMailbox.WaitForStop(1000) -and @($failureStages.ToArray()|Where-Object {$_ -like 'worker-failed *'}).Count -eq 1) 'A startup exception was not distinguishable from a slow worker.'
+$failed=$false;try{$failureWorker.EndInvoke($failureAsync)|Out-Null}catch{$failed=$true}
+Require $failed 'The synthetic malformed definitions did not fail as expected.'
+$failureWorker.Dispose();$failureRunspace.Dispose()
 Write-Output ('Actual source worker: blocked collection, task click '+$watch.ElapsedMilliseconds+' ms, settings generation and close passed.')

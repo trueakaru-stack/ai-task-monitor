@@ -13,6 +13,21 @@ $script:showingSettings=$false
 if($null -eq (Get-Variable -Scope Script -Name diagnosticRuntime -ErrorAction SilentlyContinue)){$script:diagnosticRuntime=$null}
 if($null -eq (Get-Variable -Scope Script -Name diagnosticModulesAvailable -ErrorAction SilentlyContinue)){$script:diagnosticModulesAvailable=$false}
 if($null -eq (Get-Variable -Scope Script -Name diagnosticError -ErrorAction SilentlyContinue)){$script:diagnosticError=''}
+$script:workerFixtureClock=[Diagnostics.Stopwatch]::StartNew()
+function Write-WorkerFixtureStage([string]$name) {
+ $stages=Get-Variable -Scope Script -Name workerFixtureStages -ErrorAction SilentlyContinue
+ if($null -eq $stages -or $null -eq $stages.Value){return}
+ $line=$name+' elapsed-ms='+$script:workerFixtureClock.ElapsedMilliseconds
+ try{$stages.Value.Enqueue($line)}catch{}
+ $stageFile=Get-Variable -Scope Script -Name workerFixtureStageFile -ErrorAction SilentlyContinue
+ if($null -eq $stageFile -or -not $stageFile.Value){return}
+ try{
+  $path=[string]$stageFile.Value
+  if([IO.File]::Exists($path) -and (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){return}
+  [IO.File]::AppendAllText($path,($line+"`n"),[Text.UTF8Encoding]::new($false))
+ }catch{}
+}
+Write-WorkerFixtureStage 'worker-start'
 
 function Copy-RequestView($controller) {
  if($null -eq $controller -or $null -eq $controller.Request){return $null}
@@ -39,13 +54,16 @@ function Source-ControllerViews {
 
 try {
  . ([scriptblock]::Create($Definitions))
+ Write-WorkerFixtureStage 'definitions-ready'
  . (Join-Path $ApplicationRoot 'ClaudeReaderCore.ps1')
+ Write-WorkerFixtureStage 'claude-ready'
  if($script:diagnosticModulesAvailable){foreach($module in @('DiagnosticPolicy.ps1','DiagnosticStore.ps1','LoopDetection.ps1','DiagnosticCollector.ps1','DiagnosticRuntime.ps1')){. (Join-Path $ApplicationRoot $module)}}
  if($script:externalProviderModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\ProviderEventView.ps1');. (Join-Path $ApplicationRoot 'integrations\ProviderRuntime.ps1')}
  if($script:kimiModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\KimiRuntime.ps1')}
  if($script:deepSeekModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\DeepSeekRuntime.ps1')}
  if($script:hermesModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\HermesRuntime.ps1')}
  if($script:codexCloudModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\CodexCloudRuntime.ps1')}
+ Write-WorkerFixtureStage 'modules-ready'
  # Store locks and provider callbacks use GetNewClosure(), which resolves
  # helpers through the runspace's global scope. Export only function bodies
  # into this private runspace; source state remains owned by this worker.
@@ -57,15 +75,21 @@ try {
  if($script:hermesModulesAvailable){$exportFiles+='integrations\HermesRuntime.ps1'}
  if($script:codexCloudModulesAvailable){$exportFiles+='integrations\CodexCloudRuntime.ps1'}
  foreach($relative in $exportFiles){
+  Write-WorkerFixtureStage ('parse-start '+$relative)
   $exportTokens=$null;$exportErrors=$null
   $exportAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $ApplicationRoot $relative),[ref]$exportTokens,[ref]$exportErrors)
   if($exportErrors.Count){throw 'Source worker function definitions are invalid.'}
+  Write-WorkerFixtureStage ('parse-end '+$relative)
   foreach($node in $exportAst.EndBlock.Statements){
    if($node -isnot [Management.Automation.Language.FunctionDefinitionAst]){continue}
-   $command=Get-Command -Name $node.Name -CommandType Function -ErrorAction SilentlyContinue
+   # Get-Command searches module paths for every absent function. The worker
+   # needs only functions already loaded in this runspace.
+   $command=Get-Item -LiteralPath ('Function:'+$node.Name) -ErrorAction SilentlyContinue
    if($null -ne $command){Set-Item -Path ('Function:global:'+$node.Name) -Value $command.ScriptBlock}
   }
+  Write-WorkerFixtureStage ('export-end '+$relative)
  }
+ Write-WorkerFixtureStage 'mailbox-ready'
  while($true){
   $request=$Mailbox.Take(1000)
   if($null -eq $request){continue}
@@ -114,7 +138,9 @@ try {
     $script:sourceFixtureBlock=$false;$script:sourceFixtureEntered.Set()
     if(-not $script:sourceFixtureRelease.Wait(10000)){throw 'The synthetic source gate timed out.'}
    }
+   Write-WorkerFixtureStage 'snapshot-start'
    $snapshot=Source-Snapshot
+   Write-WorkerFixtureStage 'snapshot-end'
    if($script:diagnosticModulesAvailable -and $null -ne $script:diagnosticRuntime){$script:sourceErrors=@($snapshot.Unavailable);Refresh-Diagnostics @($snapshot.Tasks)}
    $result=[PSCustomObject]@{Snapshot=$snapshot;Views=(Source-ControllerViews);Error=''}
    $payload=[Management.Automation.PSSerializer]::Serialize($result,20)
@@ -123,7 +149,11 @@ try {
    $payload=[Management.Automation.PSSerializer]::Serialize($result,4)
   }finally{$Mailbox.Complete($request.Generation,$payload)}
  }
+}catch{
+ Write-WorkerFixtureStage ('worker-failed '+$_.Exception.GetType().Name)
+ throw
 }finally{
+ Write-WorkerFixtureStage 'worker-stopping'
  try{$cursor=Get-Variable -Scope Script -Name unindexedCursor -ErrorAction SilentlyContinue;if($null -ne $cursor -and $null -ne $cursor.Value -and $null -ne $cursor.Value.Enumerator){$cursor.Value.Enumerator.Dispose()}}catch{}
  try{if($null -ne $script:externalProviderController){Stop-ExternalProviderController $script:externalProviderController}}catch{}
  try{if($script:kimiModulesAvailable -and $null -ne $script:kimiController){Stop-KimiMonitorController $script:kimiController}}catch{}

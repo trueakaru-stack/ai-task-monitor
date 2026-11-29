@@ -61,8 +61,20 @@ if(-not $previewState.diagnosticModulesAvailable -or -not $previewState.diagnost
 Write-Output 'MSIX host: in-process PowerShell initialized monitoring, rendered a synthetic view and exited normally.'
 if(-not $InstallInEphemeralCI){Write-Output ('Unsigned package for structural review: '+$package);return}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'MSIX installation test is restricted to a disposable GitHub-hosted runner.'}
+function Copy-PartialSyntheticEvidence([string]$path,[string]$destination) {
+ if(-not [IO.File]::Exists($path)){return}
+ if(([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Synthetic evidence must not be a link.'}
+ $inputFile=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+ try{
+  $evidenceFile=[IO.File]::Open($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+  try{$inputFile.CopyTo($evidenceFile)}finally{$evidenceFile.Dispose()}
+ }finally{$inputFile.Dispose()}
+}
 # The ordinary installed launcher starts this same script using PowerShell -File.
 # Compare it with the Store host on the same disposable runner and fixtures.
+$standardBuild=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\build'))
+$standardExisting=@{}
+if([IO.Directory]::Exists($standardBuild)){foreach($path in [IO.Directory]::EnumerateDirectories($standardBuild,'synthetic-source-ui-*')){$standardExisting[$path]=$true}}
 $standardShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $standardStart=New-Object Diagnostics.ProcessStartInfo
 $standardStart.FileName=$standardShell
@@ -70,14 +82,43 @@ $standardStart.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -Fi
 $standardStart.UseShellExecute=$false;$standardStart.CreateNoWindow=$true
 $standardStart.RedirectStandardOutput=$true;$standardStart.RedirectStandardError=$true
 $standardStart.EnvironmentVariables['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH']='0'
+$standardOutPath=Join-Path $root 'standard.stdout.log';$standardErrPath=Join-Path $root 'standard.stderr.log'
+$standardOutFile=[IO.File]::Open($standardOutPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+$standardErrFile=[IO.File]::Open($standardErrPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
 $standardProcess=[Diagnostics.Process]::Start($standardStart)
 try{
- $standardOutput=$standardProcess.StandardOutput.ReadToEndAsync();$standardError=$standardProcess.StandardError.ReadToEndAsync()
- if(-not $standardProcess.WaitForExit(45000)){throw 'The ordinary PowerShell-hosted synthetic worker preview did not exit.'}
- $standardText=$standardOutput.GetAwaiter().GetResult();$standardErrorText=$standardError.GetAwaiter().GetResult()
- if($standardProcess.ExitCode -ne 0){throw ('The ordinary PowerShell-hosted synthetic worker preview failed: '+$standardErrorText+' '+$standardText)}
- Write-Output $standardText
-}finally{$standardProcess.Dispose()}
+ $standardOutput=$standardProcess.StandardOutput.BaseStream.CopyToAsync($standardOutFile)
+ $standardError=$standardProcess.StandardError.BaseStream.CopyToAsync($standardErrFile)
+ $standardExited=$standardProcess.WaitForExit(45000)
+ if($standardExited){[void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($standardOutput,$standardError),5000)}
+ $standardOutFile.Flush();$standardErrFile.Flush()
+ if(-not $standardExited -or $standardProcess.ExitCode -ne 0){
+  $failureEvidence=Join-Path $env:RUNNER_TEMP 'aitm-msix-evidence'
+  if(Test-Path -LiteralPath $failureEvidence){throw 'Unexpected existing MSIX evidence directory.'}
+  [void][IO.Directory]::CreateDirectory($failureEvidence)
+  foreach($path in @($standardOutPath,$standardErrPath)){Copy-PartialSyntheticEvidence $path (Join-Path $failureEvidence ([IO.Path]::GetFileName($path)))}
+  $standardFixtures=@()
+  if([IO.Directory]::Exists($standardBuild)){
+   $standardFixtures=@([IO.Directory]::EnumerateDirectories($standardBuild,'synthetic-source-ui-*')|Where-Object {-not $standardExisting.ContainsKey($_)})
+  }
+  Write-Output ('Standard host: new synthetic fixture count='+$standardFixtures.Count)
+  if($standardFixtures.Count -eq 1){
+   $standardFixture=[IO.Path]::GetFullPath($standardFixtures[0])
+   if(-not [string]::Equals([IO.Directory]::GetParent($standardFixture).FullName,$standardBuild,[StringComparison]::OrdinalIgnoreCase) -or
+      [IO.Path]::GetFileName($standardFixture) -cnotmatch '^synthetic-source-ui-[a-f0-9]{32}$' -or
+      (([IO.File]::GetAttributes($standardFixture) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){throw 'Unexpected synthetic standard host fixture.'}
+   foreach($name in @('worker-stage.log','worker-collector-stage.log','pending-before.png','pending-after.png','compact.png')){
+    try{Copy-PartialSyntheticEvidence (Join-Path $standardFixture $name) (Join-Path $failureEvidence ('standard-'+$name))}catch{Write-Output ('Could not preserve standard synthetic evidence: '+$name)}
+   }
+   foreach($name in @('standard-worker-stage.log','standard-worker-collector-stage.log')){
+    $standardStages=Join-Path $failureEvidence $name
+    if([IO.File]::Exists($standardStages)){Write-Output ('Standard synthetic stages: '+$name);Get-Content -LiteralPath $standardStages}
+   }
+  }
+  if(-not $standardExited){throw 'The ordinary PowerShell-hosted synthetic worker preview did not exit.'}
+  throw ('The ordinary PowerShell-hosted synthetic worker preview failed: '+$standardProcess.ExitCode)
+ }
+}finally{$standardProcess.Dispose();$standardOutFile.Dispose();$standardErrFile.Dispose()}
 Write-Output 'Standard PowerShell host: synthetic background collection and compact switching passed.'
 # Exercise the background collector through the exact unpacked Store host, not
 # the source-tree PowerShell script. All provider data and output are synthetic.
@@ -125,19 +166,15 @@ try{
   $failureEvidence=Join-Path $env:RUNNER_TEMP 'aitm-msix-evidence'
   if(Test-Path -LiteralPath $failureEvidence){throw 'Unexpected existing MSIX evidence directory.'}
   [void][IO.Directory]::CreateDirectory($failureEvidence)
-  foreach($name in @('worker.stdout.log','worker.stderr.log','worker-stage.log','worker-ready.flag','worker-ready.flag.result.json','pending-before.png','pending-after.png','compact.png')){
+  foreach($name in @('worker.stdout.log','worker.stderr.log','worker-stage.log','worker-collector-stage.log','worker-ready.flag','worker-ready.flag.result.json','pending-before.png','pending-after.png','compact.png')){
    $path=Join-Path $sourceFixture $name
    if([IO.File]::Exists($path)){
-    try{
-     # The process may still be writing to a redirected log. The reader must
-     # explicitly share writes or Windows refuses to open the evidence file.
-     $inputFile=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
-     try{
-      $evidenceFile=[IO.File]::Open((Join-Path $failureEvidence $name),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
-      try{$inputFile.CopyTo($evidenceFile)}finally{$evidenceFile.Dispose()}
-     }finally{$inputFile.Dispose()}
-    }catch{Write-Output ('Could not preserve synthetic evidence: '+$name)}
+    try{Copy-PartialSyntheticEvidence $path (Join-Path $failureEvidence $name)}catch{Write-Output ('Could not preserve synthetic evidence: '+$name)}
    }
+  }
+  foreach($name in @('worker-stage.log','worker-collector-stage.log')){
+   $stages=Join-Path $failureEvidence $name
+   if([IO.File]::Exists($stages)){Write-Output ('Store synthetic stages: '+$name);Get-Content -LiteralPath $stages}
   }
   Write-Output ('Packaged worker probe: exited='+$exited+' ready='+[IO.File]::Exists($workerReady)+' startup-result='+[IO.File]::Exists($workerReady+'.result.json')+' before='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-before.png'))+' after='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-after.png'))+' snapshot='+[IO.File]::Exists($fixtureSnapshot))
   if(-not $exited){
