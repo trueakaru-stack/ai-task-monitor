@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   compare:
-    runs-on: windows-11-arm
+    runs-on: windows-2025
     timeout-minutes: 12
     steps:
       - name: Enable default protection only on disposable hosted runner
@@ -20,8 +20,13 @@ jobs:
           foreach ($item in $exclusions) { if ($item -notmatch '^[A-Za-z]:\\$') { throw 'Unexpected exclusion; no changes made.' } }
           Set-MpPreference -DisableRealtimeMonitoring $false
           foreach ($item in $exclusions) { Remove-MpPreference -ExclusionPath $item }
-          $after = Get-MpPreference
-          $state = Get-MpComputerStatus
+          for ($i=0; $i -lt 30; $i++) {
+            $after = Get-MpPreference
+            $state = Get-MpComputerStatus
+            if (-not @($after.ExclusionPath | Where-Object { $_ }).Count -and $state.AntivirusEnabled -and $state.RealTimeProtectionEnabled) { break }
+            Start-Sleep -Seconds 1
+          }
+          Write-Output ('Baseline after activation: antivirus=' + $state.AntivirusEnabled + '; realtime=' + $state.RealTimeProtectionEnabled + '; exclusions=' + @($after.ExclusionPath | Where-Object { $_ }).Count)
           if (@($after.ExclusionPath | Where-Object { $_ }).Count -or -not $state.AntivirusEnabled -or -not $state.RealTimeProtectionEnabled) { throw 'Full protection could not be established.' }
           try { Update-MpSignature -ErrorAction Stop } catch { Write-Output 'Signature update unavailable; using installed definitions.' }
           $state = Get-MpComputerStatus
