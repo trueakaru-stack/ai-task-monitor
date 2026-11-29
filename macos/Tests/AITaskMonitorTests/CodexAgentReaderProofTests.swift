@@ -96,6 +96,14 @@ final class CodexAgentReaderProofTests: XCTestCase {
         func result() -> (Bool, Error?) { lock.lock(); defer { lock.unlock() }; return (performed, failure) }
     }
 
+    private final class ColdReadCounter {
+        private let lock = NSLock()
+        private var total = 0
+        func add(_ amount: Int) { lock.lock(); total += amount; lock.unlock() }
+        func reset() { lock.lock(); total = 0; lock.unlock() }
+        var bytes: Int { lock.lock(); defer { lock.unlock() }; return total }
+    }
+
     private func childID(_ index: Int) -> String {
         String(format: "20000000-0000-0000-0000-%012d", index)
     }
@@ -138,6 +146,18 @@ final class CodexAgentReaderProofTests: XCTestCase {
         }
         try index.write(to: root.appendingPathComponent("session_index.jsonl"))
         return (root, ids, files)
+    }
+
+    private func appendLongSyntheticActivity(to file: URL, repetitions: Int = 300) throws {
+        let record: [String: Any] = ["type": "response_item",
+                                     "payload": ["type": "message", "content": String(repeating: "x", count: 1024)]]
+        var line = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+        line.append(10)
+        var data = Data()
+        for _ in 0..<repetitions { data.append(line) }
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd(); try handle.write(contentsOf: data); try handle.close()
+        XCTAssertGreaterThan(data.count, 262_144)
     }
 
     private func awaitProof(_ reader: CodexTaskReader, id: String) throws -> CodexTaskSnapshot {
@@ -692,10 +712,12 @@ final class CodexAgentReaderProofTests: XCTestCase {
             let handle = try FileHandle(forWritingTo: rootFile)
             try handle.seekToEnd(); try handle.write(contentsOf: bytes); try handle.close()
         }
+        try appendLongSyntheticActivity(to: rootFile)
         try append("task_complete", turn: "synthetic-turn", offset: -650)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
         let since = Date().addingTimeInterval(-60)
-        let reader = CodexTaskReader(codexHome: root)
+        let coldReads = ColdReadCounter()
+        let reader = CodexTaskReader(codexHome: root, afterColdTailReadForTests: { coldReads.add($0) })
         var snapshot = try reader.readSnapshot(observedSince: since)
         for _ in 0..<20 where !snapshot.terminalIDs.contains(rootID) {
             reader.waitForAmbiguousObservationForTests()
@@ -704,6 +726,11 @@ final class CodexAgentReaderProofTests: XCTestCase {
         XCTAssertTrue(snapshot.tasks.contains { $0.id == ids[0] })
         XCTAssertTrue(snapshot.terminalIDs.contains(rootID))
         XCTAssertFalse(snapshot.tasks.contains { $0.id == rootID })
+        XCTAssertGreaterThan(coldReads.bytes, 262_144, "The old start must require the longer history")
+        coldReads.reset()
+        let cached = try reader.readSnapshot(observedSince: since)
+        XCTAssertTrue(cached.terminalIDs.contains(rootID))
+        XCTAssertEqual(coldReads.bytes, 0, "An unchanged proved history should not be reread")
         var retention = CodexAgentRetention()
         let initial = retention.observe(tasks: snapshot.tasks, identities: snapshot.verifiedAgentIdentities,
                                         terminalEvidence: snapshot.terminalEvidence,
@@ -726,6 +753,314 @@ final class CodexAgentReaderProofTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(resumed.groups.first).rootTurnEnded)
         let projection = CodexTaskGrouping.makeRetainedProjection(next.tasks, groups: resumed.groups, titles: [:])
         XCTAssertEqual(projection.tasks.map(\.id), [rootID])
+    }
+
+    func testColdLongRootRejectsWrongTurnErrorsAndIncompleteRecords() throws {
+        for scenario in ["wrong-turn", "error", "incomplete", "rollback", "duplicate"] {
+            let (root, ids, files) = try fixture(children: 1, rootStartOffset: -700)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let rootFile = try XCTUnwrap(files[rootID])
+            try appendLongSyntheticActivity(to: rootFile)
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var payload: [String: Any] = ["type": "task_complete",
+                                         "turn_id": scenario == "wrong-turn" ? "different-turn" : "synthetic-turn"]
+            if scenario == "error" { payload["error"] = ["message": "synthetic error"] }
+            let event: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(-650)),
+                                        "type": "event_msg", "payload": payload]
+            var bytes: Data
+            if scenario == "duplicate" {
+                let timestamp = formatter.string(from: Date().addingTimeInterval(-650))
+                bytes = Data("{\"timestamp\":\"\(timestamp)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"synthetic-turn\",\"turn_id\":\"different-turn\"}}\n".utf8)
+            } else {
+                bytes = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
+                if scenario != "incomplete" { bytes.append(10) }
+                if scenario == "rollback" {
+                    let rollback: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(-640)),
+                                                   "type": "event_msg", "payload": ["type": "thread_rolled_back", "num_turns": 1]]
+                    bytes.append(try JSONSerialization.data(withJSONObject: rollback, options: [.sortedKeys])); bytes.append(10)
+                }
+            }
+            let handle = try FileHandle(forWritingTo: rootFile)
+            try handle.seekToEnd(); try handle.write(contentsOf: bytes); try handle.close()
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
+            let reader = CodexTaskReader(codexHome: root)
+            let since = Date().addingTimeInterval(-60)
+            var snapshot = try reader.readSnapshot(observedSince: since)
+            for _ in 0..<20 where snapshot.verifiedAgentIdentities[rootID] == nil {
+                reader.waitForAmbiguousObservationForTests()
+                snapshot = try reader.readSnapshot(observedSince: since)
+            }
+            XCTAssertNotNil(snapshot.verifiedAgentIdentities[rootID], scenario)
+            XCTAssertTrue(snapshot.tasks.contains { $0.id == ids[0] }, scenario)
+            XCTAssertFalse(snapshot.terminalIDs.contains(rootID), scenario)
+            XCTAssertNil(snapshot.terminalEvidence[rootID], scenario)
+        }
+    }
+
+    func testColdLongRootEndingIsRecheckedAfterNewTurn() throws {
+        let (root, _, files) = try fixture(children: 1, rootStartOffset: -700)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rootFile = try XCTUnwrap(files[rootID])
+        try appendLongSyntheticActivity(to: rootFile)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func append(_ kind: String, turn: String, offset: TimeInterval) throws {
+            let event: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(offset)),
+                                        "type": "event_msg", "payload": ["type": kind, "turn_id": turn]]
+            var bytes = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
+            bytes.append(10)
+            let handle = try FileHandle(forWritingTo: rootFile)
+            try handle.seekToEnd(); try handle.write(contentsOf: bytes); try handle.close()
+        }
+        try append("task_complete", turn: "synthetic-turn", offset: -650)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
+        let mutation = Mutation()
+        mutation.schedule { try append("task_started", turn: "new-parent-turn", offset: 1) }
+        let reader = CodexTaskReader(codexHome: root, beforeColdTerminalRecheckForTests: { mutation.run() })
+        let since = Date().addingTimeInterval(-60)
+        var snapshot = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where !mutation.result().0 {
+            reader.waitForAmbiguousObservationForTests()
+            snapshot = try reader.readSnapshot(observedSince: since)
+        }
+        XCTAssertTrue(mutation.result().0, "The long-history ending must reach its final recheck")
+        XCTAssertNil(mutation.result().1)
+        XCTAssertFalse(snapshot.terminalIDs.contains(rootID), "A new turn must invalidate the old ending")
+        XCTAssertNil(snapshot.terminalEvidence[rootID])
+        var resumed = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where !resumed.tasks.contains(where: { $0.id == rootID && $0.startKey == "turn:new-parent-turn" }) {
+            reader.waitForAmbiguousObservationForTests()
+            resumed = try reader.readSnapshot(observedSince: since)
+        }
+        XCTAssertTrue(resumed.tasks.contains { $0.id == rootID && $0.startKey == "turn:new-parent-turn" })
+        XCTAssertFalse(resumed.terminalIDs.contains(rootID))
+    }
+
+    func testColdRootBeyondTailLimitIsConfirmedAcrossBoundedPasses() throws {
+        let (root, _, files) = try fixture(children: 1, rootStartOffset: -700)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rootFile = try XCTUnwrap(files[rootID])
+        try appendLongSyntheticActivity(to: rootFile, repetitions: 8_200)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let event: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(-650)),
+                                    "type": "event_msg", "payload": ["type": "task_complete", "turn_id": "synthetic-turn"]]
+        var bytes = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
+        bytes.append(10)
+        let handle = try FileHandle(forWritingTo: rootFile)
+        try handle.seekToEnd(); try handle.write(contentsOf: bytes); try handle.close()
+        let attributes = try FileManager.default.attributesOfItem(atPath: rootFile.path)
+        XCTAssertGreaterThan((attributes[.size] as? NSNumber)?.uint64Value ?? 0, 8_388_608)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
+        let counter = ColdReadCounter()
+        let reader = CodexTaskReader(codexHome: root, afterColdTailReadForTests: { counter.add($0) })
+        let since = Date().addingTimeInterval(-60)
+        var snapshot = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where snapshot.verifiedAgentIdentities[rootID] == nil {
+            reader.waitForAmbiguousObservationForTests()
+            counter.reset()
+            snapshot = try reader.readSnapshot(observedSince: since)
+            XCTAssertLessThanOrEqual(counter.bytes, 16_777_216)
+        }
+        XCTAssertNotNil(snapshot.verifiedAgentIdentities[rootID])
+        XCTAssertTrue(snapshot.isPartial)
+        XCTAssertFalse(snapshot.terminalIDs.contains(rootID))
+        XCTAssertNil(snapshot.terminalEvidence[rootID])
+        for _ in 0..<10 where !snapshot.terminalIDs.contains(rootID) {
+            counter.reset()
+            snapshot = try reader.readSnapshot(observedSince: since)
+            XCTAssertLessThanOrEqual(counter.bytes, 16_777_216)
+        }
+        XCTAssertTrue(snapshot.terminalIDs.contains(rootID))
+        XCTAssertEqual(snapshot.terminalEvidence[rootID]?.startKey, "turn:synthetic-turn")
+        counter.reset()
+        let cached = try reader.readSnapshot(observedSince: since)
+        XCTAssertTrue(cached.terminalIDs.contains(rootID))
+        XCTAssertEqual(counter.bytes, 0)
+    }
+
+    func testColdRootCacheInvalidatesSameFileSameSizeRewrite() throws {
+        let (root, _, files) = try fixture(children: 1, rootStartOffset: -700)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rootFile = try XCTUnwrap(files[rootID])
+        try appendLongSyntheticActivity(to: rootFile)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let ending: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(-650)),
+                                     "type": "event_msg", "payload": ["type": "task_complete", "turn_id": "synthetic-turn"]]
+        var bytes = try JSONSerialization.data(withJSONObject: ending, options: [.sortedKeys]); bytes.append(10)
+        let writer = try FileHandle(forWritingTo: rootFile)
+        try writer.seekToEnd(); try writer.write(contentsOf: bytes); try writer.close()
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
+        let since = Date().addingTimeInterval(-60)
+        let counter = ColdReadCounter()
+        let reader = CodexTaskReader(codexHome: root, afterColdTailReadForTests: { counter.add($0) })
+        var snapshot = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where snapshot.terminalEvidence[rootID] == nil {
+            reader.waitForAmbiguousObservationForTests(); snapshot = try reader.readSnapshot(observedSince: since)
+        }
+        XCTAssertEqual(snapshot.terminalEvidence[rootID]?.startKey, "turn:synthetic-turn")
+        let before = try FileManager.default.attributesOfItem(atPath: rootFile.path)
+        let oldModified = try XCTUnwrap(before[.modificationDate] as? Date)
+        let original = try String(contentsOf: rootFile, encoding: .utf8)
+        let rewritten = original.replacingOccurrences(of: "synthetic-turn", with: "different-turn")
+        XCTAssertNotEqual(original, rewritten)
+        XCTAssertEqual(original.utf8.count, rewritten.utf8.count)
+        let rewrite = try FileHandle(forWritingTo: rootFile)
+        try rewrite.truncate(atOffset: 0); try rewrite.write(contentsOf: Data(rewritten.utf8)); try rewrite.close()
+        try FileManager.default.setAttributes([.modificationDate: oldModified], ofItemAtPath: rootFile.path)
+        let after = try FileManager.default.attributesOfItem(atPath: rootFile.path)
+        XCTAssertEqual(before[.systemFileNumber] as? NSNumber, after[.systemFileNumber] as? NSNumber)
+        XCTAssertEqual(before[.size] as? NSNumber, after[.size] as? NSNumber)
+        XCTAssertEqual(before[.modificationDate] as? Date, after[.modificationDate] as? Date)
+        counter.reset()
+        snapshot = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where snapshot.terminalEvidence[rootID]?.startKey != "turn:different-turn" {
+            reader.waitForAmbiguousObservationForTests(); snapshot = try reader.readSnapshot(observedSince: since)
+        }
+        XCTAssertEqual(snapshot.terminalEvidence[rootID]?.startKey, "turn:different-turn")
+        XCTAssertGreaterThan(counter.bytes, 0, "A rewritten file must not reuse the cached ending")
+    }
+
+    func testIncrementalColdRootRejectsUnreliableEndings() throws {
+        for scenario in ["wrong-turn", "rollback", "duplicate", "oversized"] {
+            let (root, _, files) = try fixture(children: 1, rootStartOffset: -700)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let rootFile = try XCTUnwrap(files[rootID])
+            try appendLongSyntheticActivity(to: rootFile, repetitions: 8_200)
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let timestamp = formatter.string(from: Date().addingTimeInterval(-650))
+            let handle = try FileHandle(forWritingTo: rootFile)
+            try handle.seekToEnd()
+            if scenario == "duplicate" {
+                let raw = "{\"timestamp\":\"\(timestamp)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"synthetic-turn\",\"turn_id\":\"different-turn\"}}\n"
+                try handle.write(contentsOf: Data(raw.utf8))
+            } else {
+                if scenario == "oversized" {
+                    let large: [String: Any] = ["type": "response_item", "payload": ["type": "message", "content": String(repeating: "x", count: 65_536)]]
+                    var data = try JSONSerialization.data(withJSONObject: large, options: [.sortedKeys]); data.append(10)
+                    try handle.write(contentsOf: data)
+                }
+                let ending: [String: Any] = ["timestamp": timestamp, "type": "event_msg",
+                    "payload": ["type": "task_complete", "turn_id": scenario == "wrong-turn" ? "different-turn" : "synthetic-turn"]]
+                var data = try JSONSerialization.data(withJSONObject: ending, options: [.sortedKeys]); data.append(10)
+                try handle.write(contentsOf: data)
+                if scenario == "rollback" {
+                    let rollback: [String: Any] = ["timestamp": timestamp, "type": "event_msg",
+                                                   "payload": ["type": "thread_rolled_back", "num_turns": 1]]
+                    var data = try JSONSerialization.data(withJSONObject: rollback, options: [.sortedKeys]); data.append(10)
+                    try handle.write(contentsOf: data)
+                }
+            }
+            try handle.close()
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
+            let counter = ColdReadCounter()
+            let reader = CodexTaskReader(codexHome: root, afterColdTailReadForTests: { counter.add($0) })
+            let since = Date().addingTimeInterval(-60)
+            var snapshot = try reader.readSnapshot(observedSince: since)
+            var readHistory = counter.bytes > 0
+            var finished = false
+            for _ in 0..<20 {
+                reader.waitForAmbiguousObservationForTests(); counter.reset()
+                snapshot = try reader.readSnapshot(observedSince: since)
+                XCTAssertLessThanOrEqual(counter.bytes, 16_777_216, scenario)
+                if counter.bytes > 0 { readHistory = true }
+                if readHistory && counter.bytes == 0 && snapshot.verifiedAgentIdentities[rootID] != nil { finished = true; break }
+            }
+            XCTAssertTrue(finished, scenario)
+            XCTAssertFalse(snapshot.terminalIDs.contains(rootID), scenario)
+            XCTAssertNil(snapshot.terminalEvidence[rootID], scenario)
+        }
+    }
+
+    func testIncrementalColdRootDiscardsProgressAfterNewTurn() throws {
+        let (root, _, files) = try fixture(children: 1, rootStartOffset: -700)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rootFile = try XCTUnwrap(files[rootID])
+        try appendLongSyntheticActivity(to: rootFile, repetitions: 8_200)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func append(_ type: String, _ turn: String, _ offset: TimeInterval) throws {
+            let event: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(offset)),
+                                        "type": "event_msg", "payload": ["type": type, "turn_id": turn]]
+            var data = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]); data.append(10)
+            let handle = try FileHandle(forWritingTo: rootFile)
+            try handle.seekToEnd(); try handle.write(contentsOf: data); try handle.close()
+        }
+        try append("task_complete", "synthetic-turn", -650)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
+        let counter = ColdReadCounter()
+        let reader = CodexTaskReader(codexHome: root, afterColdTailReadForTests: { counter.add($0) })
+        let since = Date().addingTimeInterval(-60)
+        var snapshot = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where snapshot.verifiedAgentIdentities[rootID] == nil {
+            reader.waitForAmbiguousObservationForTests(); counter.reset()
+            snapshot = try reader.readSnapshot(observedSince: since)
+        }
+        XCTAssertNotNil(snapshot.verifiedAgentIdentities[rootID])
+        XCTAssertGreaterThan(counter.bytes, 13_893_632, "A forward slice must be stored before the mutation")
+        XCTAssertFalse(snapshot.terminalIDs.contains(rootID))
+        try append("task_started", "new-parent-turn", 1)
+        snapshot = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where !snapshot.tasks.contains(where: { $0.id == rootID && $0.startKey == "turn:new-parent-turn" }) {
+            reader.waitForAmbiguousObservationForTests(); snapshot = try reader.readSnapshot(observedSince: since)
+        }
+        XCTAssertTrue(snapshot.tasks.contains { $0.id == rootID && $0.startKey == "turn:new-parent-turn" })
+        XCTAssertFalse(snapshot.terminalIDs.contains(rootID))
+    }
+
+    func testColdRootsShareBudgetAndLaterPassMakesProgress() throws {
+        let root = try codexSyntheticDirectory(prefix: "aitm-agent-proof-budget-")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let otherRoot = "10000000-0000-0000-0000-000000000002"
+        let parents = [rootID, otherRoot]
+        let children = [childID(1), childID(2)]
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var index = Data()
+        for (parent, child) in zip(parents, children) {
+            let file = try rollout(root, id: parent, parent: nil, startOffset: -700)
+            _ = try rollout(root, id: child, parent: parent)
+            try appendLongSyntheticActivity(to: file, repetitions: 4_200)
+            let ending: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(-650)),
+                                         "type": "event_msg", "payload": ["type": "task_complete", "turn_id": "synthetic-turn"]]
+            var data = try JSONSerialization.data(withJSONObject: ending, options: [.sortedKeys]); data.append(10)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd(); try handle.write(contentsOf: data); try handle.close()
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            XCTAssertGreaterThan((attributes[.size] as? NSNumber)?.uint64Value ?? 0, 4_194_304)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: file.path)
+            for id in [parent, child] {
+                index.append(try JSONSerialization.data(withJSONObject: ["id": id, "thread_name": "Synthetic task"], options: [.sortedKeys]))
+                index.append(10)
+            }
+        }
+        try index.write(to: root.appendingPathComponent("session_index.jsonl"))
+        let since = Date().addingTimeInterval(-60)
+        let counter = ColdReadCounter()
+        let reader = CodexTaskReader(codexHome: root, afterColdTailReadForTests: { counter.add($0) })
+        let expectedIDs = Set(parents + children)
+        var warm = try reader.readSnapshot(observedSince: since, previouslyObserved: Set(parents))
+        for _ in 0..<30 where !expectedIDs.isSubset(of: Set(warm.verifiedAgentIdentities.keys)) {
+            reader.waitForAmbiguousObservationForTests()
+            warm = try reader.readSnapshot(observedSince: since, previouslyObserved: Set(parents))
+        }
+        XCTAssertTrue(expectedIDs.isSubset(of: Set(warm.verifiedAgentIdentities.keys)))
+        counter.reset()
+        let first = try reader.readSnapshot(observedSince: since)
+        XCTAssertLessThanOrEqual(counter.bytes, 16_777_216)
+        XCTAssertEqual(Set(parents).intersection(first.terminalIDs).count, 1)
+        XCTAssertTrue(first.isPartial, "The second root should wait when the shared budget is exhausted")
+        counter.reset()
+        let second = try reader.readSnapshot(observedSince: since)
+        XCTAssertLessThanOrEqual(counter.bytes, 16_777_216)
+        XCTAssertTrue(Set(parents).isSubset(of: second.terminalIDs), "Cached proof must allow the next root to progress")
+        counter.reset()
+        let third = try reader.readSnapshot(observedSince: since)
+        XCTAssertTrue(Set(parents).isSubset(of: third.terminalIDs))
+        XCTAssertEqual(counter.bytes, 0)
     }
 
     func testColdRootTerminalRequiresCompleteUnambiguousRescan() throws {

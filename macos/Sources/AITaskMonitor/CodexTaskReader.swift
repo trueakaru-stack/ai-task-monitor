@@ -121,6 +121,7 @@ struct CodexTaskReader {
     private let subagentMetadata = CodexSubagentMetadataWorker()
     private let ambiguousRootMetadata = CodexAmbiguousRootMetadataWorker()
     private let agentProofSelection = CodexAgentProofSelection()
+    private let coldTerminalCache = ColdTerminalCache()
     private let afterDiscoveryForTests: (() -> Void)?
     private let beforeTerminalRecheckForTests: (() -> Void)?
     private let afterIndexedAttributesForTests: ((String) -> Void)?
@@ -130,6 +131,7 @@ struct CodexTaskReader {
     private let afterAgentProofSelectionForTests: (() -> Void)?
     private let beforeSubagentMetadataLoadForTests: ((String) -> Void)?
     private let beforeColdTerminalRecheckForTests: (() -> Void)?
+    private let afterColdTailReadForTests: ((Int) -> Void)?
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
@@ -139,7 +141,8 @@ struct CodexTaskReader {
          beforeUnindexedTerminalRecheckForTests: ((String) -> Void)? = nil,
          afterAgentProofSelectionForTests: (() -> Void)? = nil,
          beforeSubagentMetadataLoadForTests: ((String) -> Void)? = nil,
-         beforeColdTerminalRecheckForTests: (() -> Void)? = nil) {
+         beforeColdTerminalRecheckForTests: (() -> Void)? = nil,
+         afterColdTailReadForTests: ((Int) -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
@@ -149,6 +152,7 @@ struct CodexTaskReader {
         self.afterAgentProofSelectionForTests = afterAgentProofSelectionForTests
         self.beforeSubagentMetadataLoadForTests = beforeSubagentMetadataLoadForTests
         self.beforeColdTerminalRecheckForTests = beforeColdTerminalRecheckForTests
+        self.afterColdTailReadForTests = afterColdTailReadForTests
         if let codexHome {
             self.codexHome = codexHome
         } else if let configured = ProcessInfo.processInfo.environment["CODEX_HOME"], !configured.isEmpty {
@@ -667,27 +671,81 @@ struct CodexTaskReader {
         if let observedSince, !discovered.didHitLimit, !extraFiles.didHitLimit {
             // A live child may point to an indexed root that ended before the
             // monitor started. Inspect only roots in this fresh proof batch;
-            // the bounded tail, header and complete file stamp must agree.
+            // the bounded history, header and complete file stamp must agree.
             var coldEndings: [String: (file: URL, stamp: AgentProofStamp, evidence: CodexTerminalEvidence,
                                        activity: CodexTerminalActivity, interrupted: Bool)] = [:]
-            for (id, proof) in agentProofs.identities where proof.isRoot && !previouslyObserved.contains(id) {
+            var coldReadBudget = 16_777_216
+            let coldLimits = [262_144, 1_048_576, 4_194_304, 8_388_608]
+            for (id, proof) in agentProofs.identities.sorted(by: { $0.key < $1.key })
+                where proof.isRoot && !previouslyObserved.contains(id) {
                 guard !result.tasks.contains(where: { $0.id.lowercased() == id }),
                       result.terminalEvidence[id] == nil, let file = proofCandidates[id],
                       let attributes = try? fileManager.attributesOfItem(atPath: file.path),
                       let stamp = CodexSubagentMetadataWorker.Stamp(attributes), stamp.modified < observedSince,
                       stamp.device == proof.file.device, stamp.inode == proof.file.inode,
-                      let before = try? agentProofStamp(file), before.size == stamp.size,
-                      let tail = try? readIndexedTail(file, expected: stamp, maximumBytes: 262_144),
-                      tail.utf8.last == 0x0a else { continue }
-                let state = CodexLifecycleState.parse(tail)
-                guard state.sawStart, state.terminal, !state.terminalUncertain,
-                      let ended = state.terminalDate, ended < observedSince,
-                      let interrupted = Self.recoveredTerminal(in: tail, id: id, turn: state.turnID),
-                      let digest = verifiedTitleHeaderDigest(file, id: id, expected: stamp),
+                      let before = try? agentProofStamp(file), before.size == stamp.size else { continue }
+                let cacheKey = ColdTerminalKey(file: file.standardizedFileURL, stamp: before,
+                                               headerDigest: proof.headerDigest)
+                var value: ColdTerminalValue
+                var cacheNewValue = false
+                if let cached = coldTerminalCache.value(for: id, key: cacheKey) {
+                    value = cached
+                } else {
+                    // Bound total tail I/O for this snapshot, including reads
+                    // repeated at larger limits. Cached unchanged roots let a
+                    // later pass make progress on roots skipped by the budget.
+                    var tail = ""
+                    var state = CodexLifecycleState()
+                    var incomplete = false
+                    for limit in coldLimits {
+                        guard coldReadBudget >= limit else { incomplete = true; break }
+                        coldReadBudget -= limit
+                        afterColdTailReadForTests?(limit)
+                        guard let candidate = try? readIndexedTail(file, expected: stamp, maximumBytes: limit),
+                              candidate.utf8.last == 0x0a else { incomplete = true; break }
+                        tail = candidate
+                        state = CodexLifecycleState.parse(candidate)
+                        if state.sawStart || stamp.size <= UInt64(limit) { break }
+                    }
+                    if incomplete { result.isPartial = true; continue }
+                    if !state.sawStart && stamp.size > UInt64(coldLimits[coldLimits.count - 1]) {
+                        value = .pending(ColdTerminalProgress())
+                    } else {
+                        let interrupted = state.sawStart && state.terminal && !state.terminalUncertain
+                            ? Self.recoveredTerminal(in: tail, id: id, turn: state.turnID) : nil
+                        value = .parsed(state, interrupted: interrupted)
+                    }
+                    cacheNewValue = true
+                }
+                if case .pending(var progress) = value {
+                    var advanced = 0
+                    var readFailed = false
+                    while progress.offset < before.size && advanced < 4_194_304 {
+                        let requested = Int(min(UInt64(262_144), before.size - progress.offset))
+                        guard requested <= coldReadBudget else { break }
+                        coldReadBudget -= requested; advanced += requested
+                        afterColdTailReadForTests?(requested)
+                        guard let chunk = try? readColdChunk(file, expected: before, offset: progress.offset,
+                                                             maximumBytes: requested), chunk.count == requested else {
+                            readFailed = true; break
+                        }
+                        progress.append(chunk, id: id)
+                        progress.offset += UInt64(requested)
+                    }
+                    if readFailed { result.isPartial = true; continue }
+                    value = progress.offset == before.size ? progress.result() : .pending(progress)
+                    cacheNewValue = true
+                }
+                guard let digest = verifiedTitleHeaderDigest(file, id: id, expected: stamp),
                       digest == proof.headerDigest,
                       let after = try? agentProofStamp(file), after == before,
                       let finalAttributes = try? fileManager.attributesOfItem(atPath: file.path),
-                      CodexSubagentMetadataWorker.Stamp(finalAttributes) == stamp else { continue }
+                      CodexSubagentMetadataWorker.Stamp(finalAttributes) == stamp else { result.isPartial = true; continue }
+                if cacheNewValue { coldTerminalCache.store(value, for: id, key: cacheKey) }
+                guard case let .parsed(state, interrupted) = value else { result.isPartial = true; continue }
+                guard state.sawStart, state.terminal, !state.terminalUncertain,
+                      let ended = state.terminalDate, ended < observedSince,
+                      let interrupted else { continue }
                 coldEndings[id] = (file, after,
                     CodexTerminalEvidence(file: proof.file, startKey: state.startKey),
                     CodexTerminalActivity(file: proof.file, startKey: state.startKey, headerDigest: digest, activity: nil),
@@ -769,7 +827,8 @@ struct CodexTaskReader {
         var sawTerminal = false
         var inconsistent = false
         for line in tail.split(whereSeparator: \.isNewline) {
-            guard let record = FileHelpers.jsonObject(line), let payload = record.object("payload") else {
+            guard CodexUniqueJSONKeys.accepts(Data(line.utf8)),
+                  let record = FileHelpers.jsonObject(line), let payload = record.object("payload") else {
                 if !current.isEmpty { current = ""; terminal = nil }
                 continue
             }
@@ -779,6 +838,10 @@ struct CodexTaskReader {
                 continue
             }
             let kind = payload.string("type")
+            if kind == "thread_rolled_back" {
+                if !current.isEmpty { current = ""; terminal = nil }
+                continue
+            }
             let eventTurn = payload.string("turn_id")
             if ["task_started", "turn_started"].contains(kind) {
                 if eventTurn == turn && sawTerminal {
@@ -1443,6 +1506,135 @@ struct CodexTaskReader {
         let changedNanoseconds: Int64
     }
 
+    private struct ColdTerminalKey: Equatable {
+        let file: URL
+        let stamp: AgentProofStamp
+        let headerDigest: Data
+    }
+
+    private enum ColdTerminalValue {
+        case parsed(CodexLifecycleState, interrupted: Bool?)
+        case pending(ColdTerminalProgress)
+        case unconfirmable
+    }
+
+    /// A bounded, forward-only scan of one unchanged file. Only the partial
+    /// line and lifecycle fields survive a pass; other record content does not.
+    private struct ColdTerminalProgress {
+        var offset: UInt64 = 0
+        private var line = Data()
+        private var discarding = false
+        private var uncertain = false
+        private var state = CodexLifecycleState()
+        private var targetTurn = ""
+        private var currentTurn = ""
+        private var outcome: Bool?
+        private var sawTerminal = false
+        private var inconsistent = false
+        private let maximumLineBytes = 1_048_576
+
+        init() {}
+
+        private mutating func invalidate() {
+            // Preserve whether this turn ID already ended: a damaged record
+            // must not make a reused ID look like a fresh, provable turn.
+            state = CodexLifecycleState(); currentTurn = ""; outcome = nil; uncertain = true
+        }
+
+        private mutating func accept(_ bytes: Data, id: String) {
+            if bytes.allSatisfy({ $0 == 9 || $0 == 10 || $0 == 13 || $0 == 32 }) { return }
+            guard let record = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
+                  let payload = record.object("payload") else { invalidate(); return }
+            // Ambiguous lifecycle fields must never prove a closure. The
+            // existing strict parser also enforces a bounded JSON record.
+            guard CodexUniqueJSONKeys.accepts(bytes) else { invalidate(); return }
+            guard record.string("type") == "event_msg" else { return }
+            if let thread = payload["thread_id"], (thread as? String) != id { invalidate(); return }
+            let type = payload.string("type")
+            if type == "thread_rolled_back" { invalidate(); return }
+            let turn = payload.string("turn_id")
+            let validDate = FileHelpers.isoDate(record["timestamp"]) != nil
+            if ["task_started", "turn_started"].contains(type) {
+                if turn == targetTurn && sawTerminal { inconsistent = true }
+                else if turn != targetTurn { sawTerminal = false; inconsistent = false }
+                targetTurn = turn; currentTurn = validDate ? turn : ""; outcome = nil; uncertain = false
+            } else if ["task_complete", "turn_complete", "turn_aborted"].contains(type),
+                      !turn.isEmpty, currentTurn == targetTurn, turn == targetTurn, validDate {
+                let hasError = payload["error"] != nil && !(payload["error"] is NSNull)
+                let next: Bool? = hasError ? nil : (type == "turn_aborted")
+                if sawTerminal && (next == nil || outcome != next) { inconsistent = true }
+                if next == nil { inconsistent = true }
+                sawTerminal = true; outcome = next
+            }
+            state.consume(record)
+        }
+
+        mutating func append(_ data: Data, id: String) {
+            var start = data.startIndex
+            while start < data.endIndex, let newline = data[start...].firstIndex(of: 10) {
+                let piece = data[start..<newline]
+                if discarding { discarding = false; invalidate() }
+                else if line.count + piece.count > maximumLineBytes { invalidate() }
+                else { line.append(contentsOf: piece); let complete = line; accept(complete, id: id) }
+                line.removeAll(keepingCapacity: false)
+                start = data.index(after: newline)
+            }
+            let remainder = data[start..<data.endIndex]
+            guard !discarding else { return }
+            if line.count + remainder.count > maximumLineBytes {
+                line.removeAll(keepingCapacity: false); discarding = true; invalidate()
+            } else {
+                line.append(contentsOf: remainder)
+            }
+        }
+
+        func result() -> ColdTerminalValue {
+            guard !discarding, line.isEmpty, !uncertain else { return .unconfirmable }
+            return .parsed(state, interrupted: inconsistent || !sawTerminal ? nil : outcome)
+        }
+    }
+
+    /// An in-memory optimization only. Callers still recheck the selected
+    /// file before using a cached ending and never infer one from a miss.
+    private final class ColdTerminalCache {
+        private struct Entry {
+            let key: ColdTerminalKey
+            let value: ColdTerminalValue
+            var access: UInt64
+        }
+        private let lock = NSLock()
+        private var entries: [String: Entry] = [:]
+        private var clock: UInt64 = 0
+
+        func value(for id: String, key: ColdTerminalKey) -> ColdTerminalValue? {
+            lock.lock(); defer { lock.unlock() }
+            guard var entry = entries[id], entry.key == key else { return nil }
+            clock &+= 1; entry.access = clock; entries[id] = entry
+            return entry.value
+        }
+
+        func store(_ value: ColdTerminalValue, for id: String, key: ColdTerminalKey) {
+            lock.lock(); defer { lock.unlock() }
+            if case .pending = value {
+                let pending = entries.filter { candidate in
+                    guard candidate.key != id else { return false }
+                    if case .pending = candidate.value.value { return true }
+                    return false
+                }
+                if pending.count >= 16,
+                   let oldest = pending.min(by: { $0.value.access < $1.value.access })?.key {
+                    entries.removeValue(forKey: oldest)
+                }
+            }
+            if entries[id] == nil, entries.count >= 256,
+               let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key {
+                entries.removeValue(forKey: oldest)
+            }
+            clock &+= 1
+            entries[id] = Entry(key: key, value: value, access: clock)
+        }
+    }
+
     private struct AgentProofRead: Equatable {
         let identity: CodexVerifiedAgentIdentity
         let stamp: AgentProofStamp
@@ -1465,6 +1657,32 @@ struct CodexTaskReader {
                                modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec),
                                changedSeconds: Int64(info.st_ctimespec.tv_sec),
                                changedNanoseconds: Int64(info.st_ctimespec.tv_nsec))
+    }
+
+    private func readColdChunk(_ file: URL, expected: AgentProofStamp,
+                               offset: UInt64, maximumBytes: Int) throws -> Data {
+        guard offset <= expected.size else { throw CocoaError(.fileReadUnknown) }
+        let descriptor = try openSessionFile(file)
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? handle.close() }
+        func matches() -> Bool {
+            var info = stat()
+            guard fstat(descriptor, &info) == 0, info.st_size >= 0,
+                  (info.st_mode & S_IFMT) == S_IFREG else { return false }
+            return AgentProofStamp(device: UInt64(bitPattern: Int64(info.st_dev)), inode: UInt64(info.st_ino),
+                                   size: UInt64(info.st_size), modifiedSeconds: Int64(info.st_mtimespec.tv_sec),
+                                   modifiedNanoseconds: Int64(info.st_mtimespec.tv_nsec),
+                                   changedSeconds: Int64(info.st_ctimespec.tv_sec),
+                                   changedNanoseconds: Int64(info.st_ctimespec.tv_nsec)) == expected
+        }
+        guard matches() else { throw CocoaError(.fileReadUnknown) }
+        let count = Int(min(UInt64(maximumBytes), expected.size - offset))
+        try handle.seek(toOffset: offset)
+        let data = try handle.read(upToCount: count) ?? Data()
+        guard data.count == count, matches(), (try? agentProofStamp(file)) == expected else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return data
     }
 
     private func readFreshAgentProof(_ candidate: AgentProofCandidate,
