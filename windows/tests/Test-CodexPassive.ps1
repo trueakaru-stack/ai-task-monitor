@@ -267,7 +267,7 @@ $records=@((Record 'historical-lock'))
 for($i=0;$i -lt 60;$i++){$records+=,(Record ('quiet-'+$i))}
 Write-Index $records
 $older=Source-Snapshot
-Require (@($older.Tasks|Where-Object {$_.Id -eq 'historical-lock' -and -not $_.Active}).Count -eq 1) 'A present lock outside the latest 50 rows was missed.'
+Require (@($older.Tasks|Where-Object {$_.Id -eq 'historical-lock' -and $_.Active -and $_.Status -eq 'В работе'}).Count -eq 1) 'A started task with a present lock outside the latest 50 rows was missed.'
 
 # A long turn with its boundary in the bounded earlier window remains unknown.
 $long=Join-Path $script:fixtureDay 'rollout-long-turn.jsonl'
