@@ -290,6 +290,16 @@ jobs:
             echo 'Image guard accepted the wrong argument count.' >&2; exit 1
           fi
           grep -F 'Expected app and image paths.' "$task_root/temp/image-guard-count.log"
+          # Stop immediately after the path guard: there is no app at this
+          # synthetic path yet, so the helper cannot create an image.
+          test ! -e "$task_app" && test ! -L "$task_app"
+          test ! -e "$task_output" && test ! -L "$task_output"
+          if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "AITM_RELEASE_ROOT=$task_root" \
+            /bin/bash "$task_helper" "$task_app" "$task_output" >"$task_root/temp/image-guard-valid.log" 2>&1; then
+            echo 'Image guard fixture unexpectedly created an image.' >&2; exit 1
+          fi
+          grep -Fx 'Expected app and image paths accepted.' "$task_root/temp/image-guard-valid.log"
+          test ! -e "$task_output" && test ! -L "$task_output"
           if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "AITM_RELEASE_ROOT=$task_root" \
             /bin/bash "$task_helper" "$task_root/temp/other.app" "$task_output" >"$task_root/temp/image-guard-input.log" 2>&1; then
             echo 'Image guard accepted the wrong app path.' >&2; exit 1
@@ -300,6 +310,11 @@ jobs:
             echo 'Image guard accepted the wrong output path.' >&2; exit 1
           fi
           grep -F 'Unexpected app or image path.' "$task_root/temp/image-guard-output.log"
+          if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "AITM_RELEASE_ROOT=$task_root" \
+            /bin/bash "$task_helper" "$task_app" "$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.13.dmg" >"$task_root/temp/image-guard-old-version.log" 2>&1; then
+            echo 'Image guard accepted the old image version.' >&2; exit 1
+          fi
+          grep -F 'Unexpected app or image path.' "$task_root/temp/image-guard-old-version.log"
           test ! -e "$task_root/temp/other.dmg"
       - name: Verify source inputs before tests
         shell: bash

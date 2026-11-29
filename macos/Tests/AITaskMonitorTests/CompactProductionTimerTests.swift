@@ -40,7 +40,8 @@ final class CompactProductionTimerTests: XCTestCase {
         let stamp = formatter.string(from: Date().addingTimeInterval(30))
         var index = Data()
         for (position, id) in ids.enumerated() {
-            index.append(try JSONSerialization.data(withJSONObject: ["id": id, "thread_name": "Task \(position)"], options: [.sortedKeys]))
+            let title = position == 0 ? "Review interface details" : "Check event processing"
+            index.append(try JSONSerialization.data(withJSONObject: ["id": id, "thread_name": title], options: [.sortedKeys]))
             index.append(10)
             let rows: [[String: Any]] = [
                 ["timestamp": stamp, "type": "session_meta", "payload": ["id": id, "source": "exec", "thread_source": "user"]],
@@ -59,6 +60,38 @@ final class CompactProductionTimerTests: XCTestCase {
         let claude = root.appendingPathComponent("claude-events-v2.jsonl")
         try Data().write(to: claude)
         return (home, claude)
+    }
+
+    @MainActor
+    private func titlePixelsChanged(_ before: NSBitmapImageRep, _ after: NSBitmapImageRep,
+                                    title: CGRect, host: NSView) -> Bool {
+        guard before.pixelsWide == after.pixelsWide, before.pixelsHigh == after.pixelsHigh,
+              host.bounds.width > 0, host.bounds.height > 0 else { return false }
+        let scaleX = CGFloat(before.pixelsWide) / host.bounds.width
+        let scaleY = CGFloat(before.pixelsHigh) / host.bounds.height
+        let x0 = max(0, Int((max(title.minX + 12, 52) - host.bounds.minX) * scaleX))
+        let x1 = min(before.pixelsWide, Int((title.maxX - host.bounds.minX) * scaleX))
+        let height = max(1, Int(ceil(title.height * scaleY)))
+        let rawY = Int((title.minY - host.bounds.minY) * scaleY)
+        let possibleY = [rawY, before.pixelsHigh - rawY - height]
+        guard x1 > x0 else { return false }
+        for start in possibleY {
+            var changed = 0
+            let y0 = max(0, start), y1 = min(before.pixelsHigh, start + height)
+            guard y0 < y1 else { continue }
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    guard let first = before.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          let second = after.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    if abs(first.redComponent - second.redComponent) + abs(first.greenComponent - second.greenComponent) +
+                        abs(first.blueComponent - second.blueComponent) > 0.15 {
+                        changed += 1
+                        if changed >= 20 { return true }
+                    }
+                }
+            }
+        }
+        return false
     }
 
     @MainActor
@@ -122,6 +155,21 @@ final class CompactProductionTimerTests: XCTestCase {
         guard dots.count == 2 else { return }
         let targetIndex = store.compactSelectedIndex == 0 ? 1 : 0
         let target = dots[targetIndex].task.id
+        func findField(_ text: String, in view: NSView) -> TruncatingTextField? {
+            if let field = view as? TruncatingTextField, field.stringValue == text { return field }
+            return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
+        }
+        let field = try XCTUnwrap(findField(dots[targetIndex].task.title, in: hosting))
+        let titleFrame = field.convert(field.bounds, to: hosting)
+        XCTAssertGreaterThan(titleFrame.width, 50)
+        func bitmap() throws -> NSBitmapImageRep {
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let result = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: result)
+            return result
+        }
+        let before = try bitmap()
         let dotY = hosting.isFlipped ? hosting.bounds.maxY - 19 : hosting.bounds.minY + 19
         let dotX = hosting.bounds.midX + (targetIndex == 0 ? -6.5 : 6.5)
         let point = hosting.convert(NSPoint(x: dotX, y: dotY), to: nil)
@@ -132,8 +180,18 @@ final class CompactProductionTimerTests: XCTestCase {
         }
         let started = ProcessInfo.processInfo.systemUptime
         window.sendEvent(try mouse(.leftMouseDown)); window.sendEvent(try mouse(.leftMouseUp))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 1)
+        var renderedAfter: TimeInterval?
+        repeat {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            let after = try bitmap()
+            if titlePixelsChanged(before, after, title: titleFrame, host: hosting) {
+                renderedAfter = ProcessInfo.processInfo.systemUptime - started
+                break
+            }
+        } while ProcessInfo.processInfo.systemUptime - started < 1
+        let elapsed = try XCTUnwrap(renderedAfter, "The title must visibly redraw while the source reader is held")
+        print(String(format: "Synthetic compact title redraw (%@): %.1f ms", blockClaude ? "Claude" : "Codex", elapsed * 1_000))
+        XCTAssertLessThan(elapsed, 1)
         XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, target)
         XCTAssertTrue(blockClaude ? store.testClaudeReadInFlight : store.testCodexReadInFlight,
                       "The click must be processed before the blocked reader resumes")

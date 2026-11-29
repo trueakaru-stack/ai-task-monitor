@@ -190,7 +190,7 @@ struct TaskCardView: View {
                             }
                         }
                     }
-                    .background(OverlayScrollerProbe(alwaysVisible: true).frame(width: 0, height: 0))
+                    .background(OverlayScrollerProbe(alwaysVisible: true, usesPlanStyle: true).frame(width: 0, height: 0))
                 }
                 .frame(height: 116 + (agentPlacement.isStep ? CodexAgentList.expandedHeight(for: task.codexAgents ?? []) : 0))
                 .padding(.top, 16)

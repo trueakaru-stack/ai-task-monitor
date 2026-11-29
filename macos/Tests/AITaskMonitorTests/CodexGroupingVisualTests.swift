@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Darwin
 import SwiftUI
 import XCTest
@@ -298,7 +299,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         let clip = scroll.contentView
         let bottom = max(0, document.bounds.height - clip.bounds.height)
         XCTAssertGreaterThan(bottom, 1, "The fixture must exceed the visible plan area")
-        let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.TracklessScroller)
+        let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
         XCTAssertEqual(scroll.scrollerStyle, .legacy)
         XCTAssertTrue(scroll.hasVerticalScroller)
         XCTAssertTrue(scroll.autohidesScrollers)
@@ -319,6 +320,68 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertTrue(scroller.isEnabled)
         XCTAssertLessThan(scroller.knobProportion, 1)
         XCTAssertEqual(scroller.doubleValue, 1, accuracy: 0.01, "The thumb must be at the bottom")
+        let nativeKnob = scroller.rect(for: .knob)
+        let paintedKnob = scroller.paintedKnobRect()
+        XCTAssertEqual(paintedKnob.width, 5, accuracy: 0.01)
+        XCTAssertEqual(paintedKnob.midX, nativeKnob.midX, accuracy: 0.01)
+        XCTAssertEqual(paintedKnob.minY - nativeKnob.minY, 2, accuracy: 0.01)
+        XCTAssertEqual(nativeKnob.maxY - paintedKnob.maxY, 2, accuracy: 0.01)
+        for (appearanceName, hovering, component) in [(NSAppearance.Name.aqua, false, 179), (.aqua, true, 143),
+                                                       (.darkAqua, false, 85), (.darkAqua, true, 116)] {
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            let color = try XCTUnwrap(OverlayScrollerProbe.PlanScroller.knobColor(appearance: appearance, hovering: hovering)
+                .usingColorSpace(.sRGB))
+            XCTAssertEqual(color.redComponent, CGFloat(component) / 255, accuracy: 0.001)
+            XCTAssertEqual(color.greenComponent, CGFloat(component) / 255, accuracy: 0.001)
+            XCTAssertEqual(color.blueComponent, CGFloat(component) / 255, accuracy: 0.001)
+        }
+        scroller.updateTrackingAreas()
+        XCTAssertTrue(scroller.trackingAreas.contains { $0.rect == nativeKnob && $0.options.contains(.mouseEnteredAndExited) },
+                      "Hover tracking follows the native thumb")
+        let trackingPoint = scroller.convert(NSPoint(x: nativeKnob.midX, y: nativeKnob.midY), to: nil)
+        func trackingEvent(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: trackingPoint, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        }
+        scroller.mouseEntered(with: try trackingEvent(.mouseEntered))
+        XCTAssertTrue(scroller.testKnobHovered)
+        scroller.mouseExited(with: try trackingEvent(.mouseExited))
+        XCTAssertFalse(scroller.testKnobHovered)
+        let middleY = bottom / 2
+        func wheelPosition(_ delta: Int32) throws -> CGFloat {
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: middleY))
+            scroll.reflectScrolledClipView(clip)
+            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                               wheel1: delta, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            return clip.bounds.origin.y
+        }
+        let firstWheel = try wheelPosition(30), secondWheel = try wheelPosition(-30)
+        XCTAssertLessThan((firstWheel - middleY) * (secondWheel - middleY), 0,
+                          "The wheel must scroll the plan in both directions")
+
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: middleY))
+        scroll.reflectScrolledClipView(clip)
+        let draggable = scroller.rect(for: .knob)
+        XCTAssertGreaterThan(draggable.height, 0)
+        let downPoint = scroller.convert(NSPoint(x: draggable.midX, y: draggable.midY), to: nil)
+        let dragPoint = scroller.convert(NSPoint(x: draggable.midX, y: draggable.midY + 60), to: nil)
+        func mouse(_ type: NSEvent.EventType, _ point: NSPoint, _ number: Int) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: number, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+        }
+        let beforeDrag = clip.bounds.origin.y
+        NSApp.postEvent(try mouse(.leftMouseUp, dragPoint, 3), atStart: true)
+        NSApp.postEvent(try mouse(.leftMouseDragged, dragPoint, 2), atStart: true)
+        scroller.mouseDown(with: try mouse(.leftMouseDown, downPoint, 1))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertGreaterThan(abs(clip.bounds.origin.y - beforeDrag), 0.5, "Dragging the thumb must move the plan")
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: bottomY))
+        scroll.reflectScrolledClipView(clip)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         XCTAssertTrue(lastAgentIsVisible(in: scroll), "The last assistant must be visible at the end of the plan")
         let name = try XCTUnwrap(findField(longName, in: document))
         let observed = try XCTUnwrap(findField(tr("Последнее: ", "Last: ") + longAction, in: document))
@@ -326,6 +389,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertEqual(nameFont.pointSize, 12, accuracy: 0.01)
         XCTAssertEqual(nameFont.fontName, NSFont.systemFont(ofSize: 12, weight: .semibold).fontName)
         let active = try XCTUnwrap(findField("Active", in: document))
+        let activeLeftInHost = active.convert(active.bounds, to: hosting).minX
         let taskActivity = try XCTUnwrap(findField("Checking the snapshot", in: hosting))
         func resolved(_ color: NSColor, appearance: NSAppearance) throws -> NSColor {
             var result: NSColor?
@@ -396,6 +460,9 @@ final class CodexGroupingVisualTests: XCTestCase {
         let titleAgent = try XCTUnwrap(findField("Assistant 1", in: hosting))
         let titleActivity = try XCTUnwrap(findField("Checking the snapshot", in: hosting))
         let pausedStep = try XCTUnwrap(findField("First", in: hosting))
+        XCTAssertEqual(pausedStep.convert(pausedStep.bounds, to: hosting).minX,
+                       activeLeftInHost, accuracy: 1,
+                       "The plan's left edge stays fixed when the scrollbar disappears")
         XCTAssertEqual(titleAgent.convert(titleAgent.bounds, to: hosting).minX,
                        pausedStep.convert(pausedStep.bounds, to: hosting).minX, accuracy: 1,
                        "Without an active step, agent names keep the same grid")
@@ -409,6 +476,28 @@ final class CodexGroupingVisualTests: XCTestCase {
             XCTAssertTrue(idleScroller.isHidden || !idleScroller.isEnabled || idleScroller.knobProportion >= 1,
                           "A fitting plan must not draw a scrollbar thumb")
         }
+
+        let longScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 160, height: 120))
+        longScroll.scrollerStyle = .legacy
+        let minimumScroller = OverlayScrollerProbe.PlanScroller(frame: .zero)
+        longScroll.verticalScroller = minimumScroller
+        longScroll.hasVerticalScroller = true
+        longScroll.autohidesScrollers = true
+        longScroll.documentView = NSView(frame: NSRect(x: 0, y: 0, width: 140, height: 10_000))
+        let longWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 160, height: 120),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+        longWindow.isReleasedWhenClosed = false
+        longWindow.contentView = longScroll
+        longWindow.orderFrontRegardless()
+        defer { longWindow.close() }
+        longScroll.layoutSubtreeIfNeeded()
+        longScroll.reflectScrolledClipView(longScroll.contentView)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        longScroll.layoutSubtreeIfNeeded()
+        let minimumKnob = minimumScroller.rect(for: .knob)
+        XCTAssertGreaterThanOrEqual(minimumKnob.height, 31.5, "The thumb's interactive height is at least 32 points")
+        XCTAssertGreaterThanOrEqual(minimumScroller.paintedKnobRect().height, 27.5,
+                                    "The two-point end margins preserve the 32-point minimum")
 
         let otherTasks = (1...8).map { number in
             MonitoredTask(id: "other-\(number)", provider: .codex, title: "Other task \(number)",
@@ -620,7 +709,7 @@ final class CodexGroupingVisualTests: XCTestCase {
                         scroll.reflectScrolledClipView(scroll.contentView)
                         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
                         hosting.layoutSubtreeIfNeeded()
-                        let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.TracklessScroller)
+                        let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
                         XCTAssertFalse(scroller.isHidden)
                         XCTAssertTrue(scroller.isEnabled)
                         XCTAssertLessThan(scroller.knobProportion, 1)

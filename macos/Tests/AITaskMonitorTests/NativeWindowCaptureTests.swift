@@ -107,16 +107,32 @@ final class NativeWindowCaptureTests: XCTestCase {
             return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
         }
 
-        for scenario in ["full", "compact", "full-overflow-bottom"] {
+        for scenario in ["full", "compact", "full-overflow-top", "full-overflow-bottom",
+                         "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
             store.isCompact = scenario == "compact"
-            if scenario == "full-overflow-bottom" {
+            if scenario.hasPrefix("full-overflow-") {
                 var overflowing = task
-                let more = (3...12).map { number in
-                    CodexAgentDetail(id: "assistant-\(number)", title: "Assistant \(number)",
-                                     activity: "Checking synthetic item \(number)",
-                                     isActive: false, isUnconfirmed: true)
+                if scenario.contains("-realistic-") {
+                    let third = CodexAgentDetail(id: "assistant-3", title: "Averroes",
+                                                activity: "Reviewing error handling",
+                                                isActive: false, isUnconfirmed: true)
+                    overflowing.codexAgents = agents + [third]
+                    overflowing.steps = [
+                        TaskStep(title: "Review the event source", status: .done),
+                        TaskStep(title: "Check the loading pipeline", status: .done),
+                        TaskStep(title: "Check data processing", status: .active),
+                        TaskStep(title: "Compare the results", status: .pending),
+                        TaskStep(title: "Verify error handling", status: .pending),
+                        TaskStep(title: "Summarize the findings", status: .pending)
+                    ]
+                } else {
+                    let more = (3...12).map { number in
+                        CodexAgentDetail(id: "assistant-\(number)", title: "Assistant \(number)",
+                                         activity: "Checking synthetic item \(number)",
+                                         isActive: false, isUnconfirmed: true)
+                    }
+                    overflowing.codexAgents = agents + more
                 }
-                overflowing.codexAgents = agents + more
                 overflowing.codexAgentCount = overflowing.codexAgents?.count
                 store.testReplacePreviewTasks([overflowing])
             }
@@ -125,20 +141,21 @@ final class NativeWindowCaptureTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 900_000_000)
                 host.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
-                if scenario == "full-overflow-bottom" {
+                if scenario.hasPrefix("full-overflow-") {
                     let active = try XCTUnwrap(findField("Check data processing", in: host))
                     let scroll = try XCTUnwrap(active.enclosingScrollView)
                     let document = try XCTUnwrap(scroll.documentView)
                     let bottom = document.bounds.height - scroll.contentView.bounds.height
                     XCTAssertGreaterThan(bottom, 1, "The native capture fixture must overflow")
-                    let y: CGFloat = document.isFlipped ? bottom : 0
+                    let wantsBottom = scenario.hasSuffix("-bottom")
+                    let y: CGFloat = document.isFlipped == wantsBottom ? bottom : 0
                     scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: y))
                     scroll.reflectScrolledClipView(scroll.contentView)
-                    let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.TracklessScroller)
+                    let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
                     XCTAssertFalse(scroller.isHidden)
                     XCTAssertTrue(scroller.isEnabled)
                     XCTAssertLessThan(scroller.knobProportion, 1)
-                    XCTAssertEqual(scroller.doubleValue, 1, accuracy: 0.01)
+                    XCTAssertEqual(scroller.doubleValue, wantsBottom ? 1 : 0, accuracy: 0.01)
                 }
                 try await capture("\(scenario)-\(label).png")
             }
