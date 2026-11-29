@@ -24,7 +24,7 @@ if($LASTEXITCODE -ne 0){throw 'The MSIX package could not be unpacked.'}
 if($manifest.Package.Identity.Name -cne $identity -or $manifest.Package.Identity.Publisher -cne $publisher -or
    $manifest.Package.Identity.Version -cne '1.0.0.0' -or $manifest.Package.Identity.ProcessorArchitecture -cne 'x64' -or
    $manifest.Package.Properties.PublisherDisplayName -cne $publisherDisplay){throw 'The MSIX package identity is incorrect.'}
-foreach($name in @('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','ClaudeLoopChannel.cs','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1','StoreClaudeHook.ps1','ReleaseUpdates.ps1','AI task monitor.exe','AITaskMonitor.Runtime.dll','store-channel.marker','LICENSE','assets\app-icon.ico','assets\StoreLogo.png','assets\Square44x44Logo.png','assets\Square150x150Logo.png')){
+foreach($name in @('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1','ClaudeTaskHook.ps1','ClaudeStageObservation.dll','ClaudeLoopClient.ps1','ClaudeLoopChannel.cs','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1','StoreClaudeHook.ps1','ReleaseUpdates.ps1','AI task monitor.exe','AITaskMonitor.Runtime.dll','store-channel.marker','LICENSE','assets\app-icon.ico','assets\StoreLogo.png','assets\Square44x44Logo.png','assets\Square150x150Logo.png')){
  if(-not (Test-Path -LiteralPath (Join-Path $unpack $name) -PathType Leaf)){throw ('Missing MSIX content: '+$name)}
 }
 $appRoot=Join-Path $PSScriptRoot '..\app'
@@ -393,7 +393,8 @@ if(-not (Test-Path -LiteralPath $eventFile -PathType Leaf)){
  throw 'The installed Claude hook did not write a shared event.'
 }
 $rawEvents=Get-Content -Raw -Encoding UTF8 -LiteralPath $eventFile
-if($rawEvents -notmatch 'msix-session-1' -or $rawEvents -match 'private test|C:\\\\private'){throw 'The installed Claude hook lost an event or stored private input.'}
+if($rawEvents -notmatch 'msix-session-1'){throw 'The installed Claude hook did not preserve the event session.'}
+if($rawEvents -match 'private test|C:\\\\private'){throw 'The installed Claude hook stored private synthetic input.'}
 $journal=Join-Path $diagnostics 'diagnostic-events-v1.jsonl'
 if(-not (Test-Path -LiteralPath $journal -PathType Leaf)){throw 'The packaged monitor did not record its observed Claude task.'}
 $observed=@(Get-Content -Encoding UTF8 -LiteralPath $journal|Select-Object -Skip 1|ForEach-Object{$_|ConvertFrom-Json}|Where-Object{$_.source -ceq 'claude' -and $_.type -ceq 'task_observed'})

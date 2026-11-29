@@ -56,6 +56,9 @@ Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $
 
 $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if(-not (Test-Path -LiteralPath $compiler -PathType Leaf)){throw 'The Windows C# compiler was not found.'}
+$stageHelper=Join-Path $layout 'ClaudeStageObservation.dll'
+& $compiler /nologo /target:library /platform:anycpu /optimize+ /reference:System.Web.Extensions.dll "/out:$stageHelper" (Join-Path $appRoot 'ClaudeStageObservation.cs')
+if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stageHelper -PathType Leaf)){throw 'Claude stage helper compilation failed.'}
 $runtime=Join-Path $layout 'AITaskMonitor.Runtime.dll'
 & $compiler /nologo /target:library /platform:x64 /optimize+ "/out:$runtime" /reference:System.Web.Extensions.dll (Join-Path $appRoot 'AppShellIdentity.cs') (Join-Path $appRoot 'ClaudeLoopChannel.cs')
 if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $runtime -PathType Leaf)){throw 'Runtime assembly compilation failed.'}

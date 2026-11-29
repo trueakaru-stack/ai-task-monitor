@@ -17,7 +17,9 @@ function Wait-KimiDiscovery($controller,[string]$stage){
  if($null -ne $controller.Discovery){
   $discovery=$controller.Discovery;$exited='unavailable'
   try{$exited=[string]$discovery.Process.HasExited}catch{}
-  throw ('Synthetic Kimi discovery did not finish at '+$stage+' after '+$watch.ElapsedMilliseconds+' ms; exited='+$exited+' output='+$discovery.Output.IsCompleted+' errors='+$discovery.Errors.IsCompleted+'.')
+  $bootstrap='not-instrumented'
+  if($null -ne $controller.FixtureDiscoveryGate){$bootstrap=[string]$controller.FixtureDiscoveryGate.Entered.WaitOne(0)}
+  throw ('Synthetic Kimi discovery did not finish at '+$stage+' after '+$watch.ElapsedMilliseconds+' ms; bootstrap='+$bootstrap+' exited='+$exited+' output='+$discovery.Output.IsCompleted+' errors='+$discovery.Errors.IsCompleted+'.')
  }
  Write-Output ('Synthetic Kimi discovery '+$stage+': '+$watch.ElapsedMilliseconds+' ms.')
 }
@@ -33,11 +35,15 @@ function New-DiscoveryGate {
 $unicode=-join @(0x41f,0x440,0x43e,0x432,0x435,0x440,0x43a,0x430 | ForEach-Object {[char]$_})
 $bin=Join-Path $fixture ('bin-'+$unicode);[void][IO.Directory]::CreateDirectory($bin)
 $env:PATH=$bin;$env:KIMI_CODE_HOME=Join-Path $fixture ('kimi-'+$unicode);$env:DSH_HOME=Join-Path $fixture ('dsh-'+$unicode);$env:HERMES_HOME=Join-Path $fixture ('hermes-'+$unicode)
-$controller=New-KimiMonitorController -AppRoot $appRoot
+$bootstrapGate=New-DiscoveryGate
+[void]$bootstrapGate.Release.Set()
+$controller=New-KimiMonitorController -AppRoot $appRoot -FixtureDiscoveryGate $bootstrapGate
 try{
  Update-KimiMonitorController $controller
  Require ($null -ne $controller.Discovery) 'An absent installation was not checked in the background.'
  Wait-KimiDiscovery $controller 'absent'
+ Require ($bootstrapGate.Entered.WaitOne(0)) 'The synthetic Kimi process did not reach its startup checkpoint.'
+ $controller.FixtureDiscoveryGate=$null
  Require ($controller.LastError -ceq 'installation-unconfirmed' -and $null -eq $controller.Request) 'An absent installation was treated as connected.'
  $kimiPackage=Join-Path $bin 'node_modules\@moonshot-ai\kimi-code';$dshPackage=Join-Path $bin 'node_modules\@deepseek-ai\dsh';$pnpmBin=Join-Path $bin 'node_modules\pnpm\bin'
  foreach($dir in @($kimiPackage,$dshPackage,$pnpmBin)){[void][IO.Directory]::CreateDirectory($dir)}
@@ -195,4 +201,4 @@ exit 0
  Require ($kimiFailed -and $deepFailed) 'A bridge output left open was not reported as failed.'
  $pendingOutput.SetResult('')
  'Provider discovery: absent and later installations, npm paths and Hermes environment verified in the background.'
-}finally{Stop-KimiMonitorController $controller}
+}finally{Stop-KimiMonitorController $controller;[void]$bootstrapGate.Release.Set();$bootstrapGate.Entered.Dispose();$bootstrapGate.Release.Dispose()}
