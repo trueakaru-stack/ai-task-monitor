@@ -1,0 +1,137 @@
+name: Temporary Defender release comparison
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/defender-diagnostic-temporary-20261129.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  scan-with-positive-control:
+    if: github.repository == 'trueakaru-stack/ai-task-monitor' && github.event.head_commit.message == 'Run temporary Defender comparison 20261129'
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - name: Verify protection and compare public releases without execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'trueakaru-stack/ai-task-monitor' -or $env:GITHUB_REF -cne 'refs/heads/main' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'ARM64') {
+            throw 'INCONCLUSIVE: unexpected repository or runner.'
+          }
+          $status = Get-MpComputerStatus -ErrorAction Stop
+          $pref = Get-MpPreference -ErrorAction Stop
+          $status | Select-Object AMRunningMode,AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,IoavProtectionEnabled,AMProductVersion,AMEngineVersion,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List | Out-String | Write-Output
+          $pref | Select-Object ExclusionPath,ExclusionExtension,ExclusionProcess,MAPSReporting,DisableIOAVProtection,DisableRealtimeMonitoring | Format-List | Out-String | Write-Output
+          if ($status.AMRunningMode -ne 'Normal' -or -not $status.AMServiceEnabled -or -not $status.AntivirusEnabled -or -not $status.RealTimeProtectionEnabled) {
+            throw 'INCONCLUSIVE: Defender or real-time protection is not confirmed active.'
+          }
+          if (@($pref.ExclusionExtension | ForEach-Object { ([string]$_).TrimStart('.') }) -icontains 'exe') {
+            throw 'INCONCLUSIVE: executable extension is excluded.'
+          }
+          $probeDir = Join-Path $env:RUNNER_TEMP ('aitm-defender-comparison-' + $env:GITHUB_RUN_ID)
+          New-Item -ItemType Directory -Path $probeDir -ErrorAction Stop | Out-Null
+          $controlPath = Join-Path $probeDir 'control.exe'
+          $platformCommand = Join-Path (Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform') (Join-Path ([string]$status.AMProductVersion) 'MpCmdRun.exe')
+          $fallbackCommand = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          $mpCmd = if (Test-Path -LiteralPath $platformCommand -PathType Leaf) { $platformCommand } elseif (Test-Path -LiteralPath $fallbackCommand -PathType Leaf) { $fallbackCommand } else { throw 'INCONCLUSIVE: MpCmdRun not found.' }
+          $exclusionText = (& $mpCmd -CheckExclusion -Path $controlPath 2>&1 | Out-String)
+          $exclusionCode = $LASTEXITCODE
+          Write-Output ('Exclusion check code: ' + $exclusionCode)
+          Write-Output $exclusionText
+          if ($exclusionCode -ne 1 -or $exclusionText -notmatch '(?i)is not excluded') {
+            throw 'INCONCLUSIVE: the test location is excluded or its exclusion status is unknown.'
+          }
+          function Events-ForPath([datetime]$after, [string]$path) {
+            @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; Id=1116; StartTime=$after} -ErrorAction SilentlyContinue | Where-Object { $_.Message -and $_.Message.IndexOf($path,[StringComparison]::OrdinalIgnoreCase) -ge 0 })
+          }
+          $controlStart = [DateTime]::Now.AddSeconds(-3)
+          try {
+            Invoke-WebRequest -Uri 'https://secure.eicar.org/eicar.com.txt' -OutFile $controlPath -TimeoutSec 30 -ErrorAction Stop
+            Write-Output 'CONTROL_WRITE_RETURNED'
+          } catch {
+            Write-Output ('CONTROL_WRITE_ERROR: ' + $_.Exception.Message)
+          }
+          $controlEvents = @()
+          for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            $controlEvents = @(Events-ForPath $controlStart $controlPath | Where-Object { $_.Message -match '(?i)eicar' })
+            if ($controlEvents.Count -gt 0) { break }
+            Start-Sleep -Seconds 2
+          }
+          if ($controlEvents.Count -eq 0) {
+            throw 'INCONCLUSIVE: the EICAR control was not confirmed in Defender event 1116 for the test path.'
+          }
+          Write-Output 'CONTROL_DETECTED_BY_DEFENDER_EVENT_1116'
+          $controlEvents | ForEach-Object { Write-Output $_.Message }
+          $samples = @(
+            @{Version='0.2.12'; Url='https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.12/AITaskMonitorSetup-0.2.12.exe'; Sha256='1cc6c7675f26607f87e1625d21d6b3a26b28604abb6fcc2e84137786ef449a2c'},
+            @{Version='0.2.13'; Url='https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.13/AITaskMonitorSetup.exe'; Sha256='3057f06b552c36cb5ba54a4e95df69b1e0c4a285e896e137e9bc9b4d80c8d575'}
+          )
+          $client = [System.Net.Http.HttpClient]::new()
+          $client.Timeout = [TimeSpan]::FromSeconds(45)
+          $client.DefaultRequestHeaders.UserAgent.ParseAdd('AITaskMonitor-Defender-Diagnostic/1.0')
+          try {
+            foreach ($sample in $samples) {
+              Write-Output ('SAMPLE_VERSION=' + $sample.Version)
+              $bytes = $client.GetByteArrayAsync($sample.Url).GetAwaiter().GetResult()
+              $hasher = [Security.Cryptography.SHA256]::Create()
+              try { $digest = ([BitConverter]::ToString($hasher.ComputeHash($bytes))).Replace('-','').ToLowerInvariant() } finally { $hasher.Dispose() }
+              Write-Output ('SAMPLE_MEMORY_SHA256=' + $digest)
+              if ($digest -cne $sample.Sha256) { throw 'INCONCLUSIVE: release SHA-256 mismatch before writing.' }
+              $samplePath = Join-Path $probeDir ('AITaskMonitorSetup-' + $sample.Version + '.exe')
+              $sampleStart = [DateTime]::Now.AddSeconds(-3)
+              $writeReturned = $false
+              try {
+                [IO.File]::WriteAllBytes($samplePath, $bytes)
+                $writeReturned = $true
+                Write-Output 'SAMPLE_WRITE_RETURNED'
+              } catch { Write-Output ('SAMPLE_WRITE_ERROR=' + $_.Exception.Message) }
+              $bytes = $null
+              Start-Sleep -Seconds 3
+              $events = @(Events-ForPath $sampleStart $samplePath)
+              if ($events.Count -gt 0) {
+                Write-Output 'SAMPLE_DEFENDER_DETECTION_OBSERVED'
+                $events | ForEach-Object { Write-Output $_.Message }
+                continue
+              }
+              if (-not $writeReturned -or -not (Test-Path -LiteralPath $samplePath -PathType Leaf)) {
+                Write-Output 'SAMPLE_INCONCLUSIVE_NO_FILE_AND_NO_DETECTION_EVENT'
+                continue
+              }
+              try {
+                $diskDigest = (Get-FileHash -LiteralPath $samplePath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                Write-Output ('SAMPLE_DISK_SHA256=' + $diskDigest)
+                if ($diskDigest -cne $sample.Sha256) { throw 'INCONCLUSIVE: stored sample SHA-256 mismatch.' }
+              } catch {
+                Start-Sleep -Seconds 3
+                $events = @(Events-ForPath $sampleStart $samplePath)
+                if ($events.Count -gt 0) {
+                  Write-Output 'SAMPLE_DEFENDER_DETECTION_DURING_READ'
+                  $events | ForEach-Object { Write-Output $_.Message }
+                } else { Write-Output ('SAMPLE_INCONCLUSIVE_HASH_READ=' + $_.Exception.Message) }
+                continue
+              }
+              $scanStart = [DateTime]::Now.AddSeconds(-2)
+              $scanReturned = $false
+              try {
+                Start-MpScan -ScanType CustomScan -ScanPath $samplePath -ErrorAction Stop
+                $scanReturned = $true
+                Write-Output 'ON_DEMAND_SCAN_COMMAND_RETURNED'
+              } catch { Write-Output ('ON_DEMAND_SCAN_COMMAND_ERROR=' + $_.Exception.Message) }
+              Start-Sleep -Seconds 5
+              $events = @(Events-ForPath $sampleStart $samplePath)
+              if ($events.Count -gt 0) {
+                Write-Output 'SAMPLE_DEFENDER_DETECTION_OBSERVED'
+                $events | ForEach-Object { Write-Output $_.Message }
+              } elseif ($scanReturned) {
+                Write-Output 'NO_DETECTION_OBSERVED_NOT_A_SAFETY_VERDICT'
+              } else {
+                Write-Output 'SAMPLE_INCONCLUSIVE_NO_SCAN_RESULT'
+              }
+              $scanEvents = @(Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; Id=1000,1001; StartTime=$scanStart} -ErrorAction SilentlyContinue | Select-Object -First 4)
+              $scanEvents | ForEach-Object { Write-Output ('SCAN_EVENT_' + $_.Id + ': ' + $_.Message) }
+            }
+          } finally { $client.Dispose() }
+          Write-Output 'COMPARISON_ENDED_WITHOUT_EXECUTING_INSTALLERS'
