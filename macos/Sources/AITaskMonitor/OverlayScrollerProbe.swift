@@ -37,6 +37,8 @@ struct OverlayScrollerProbe: NSViewRepresentable {
         private var trackedKnob = NSRect.zero
         private var hoveringKnob = false
         private var sourceKnobProportion: CGFloat = 1
+        private var measuredSlotHeight: CGFloat = 0
+        private var minimumProportionCorrection: CGFloat = 0
         #if DEBUG
         var testKnobHovered: Bool { hoveringKnob }
         #endif
@@ -56,10 +58,24 @@ struct OverlayScrollerProbe: NSViewRepresentable {
 
         private func applyMinimumThumbHeight() {
             let slot = super.rect(for: .knobSlot)
-            let minimum = slot.height > 0 ? min(1, Self.minimumThumbHeight / slot.height) : 0
+            guard slot.height > 0 else {
+                super.knobProportion = sourceKnobProportion
+                return
+            }
+            if slot.height != measuredSlotHeight {
+                measuredSlotHeight = slot.height
+                minimumProportionCorrection = 0
+            }
+            let minimum = min(1, Self.minimumThumbHeight / slot.height + minimumProportionCorrection)
             let proportion = max(sourceKnobProportion, minimum)
             if abs(super.knobProportion - proportion) > 0.000_001 {
                 super.knobProportion = proportion
+            }
+            let actualHeight = super.rect(for: .knob).height
+            if sourceKnobProportion < 1, proportion < 1, actualHeight > 0, actualHeight < Self.minimumThumbHeight {
+                minimumProportionCorrection += (Self.minimumThumbHeight - actualHeight + 0.5) / slot.height
+                super.knobProportion = min(1, max(sourceKnobProportion,
+                    Self.minimumThumbHeight / slot.height + minimumProportionCorrection))
             }
         }
 
