@@ -31,7 +31,7 @@ enum CodexToolEventParser {
         // is no longer present in the bounded tail at the next poll.
         let sourceKey = "\(sessionID)\0\(file.device)\0\(file.inode)\0\(startKey)"
         let marker = CodexToolEvent(id: "source-" + digest(sourceKey), kind: .sourceIdentity,
-                                    time: now, command: nil, workingDirectory: nil, status: "", exitCode: nil)
+                                    time: .distantPast, command: nil, workingDirectory: nil, status: "", exitCode: nil)
         var result: [CodexToolEvent] = []
         var visibleStartKey: String?
         for line in tail.split(whereSeparator: \.isNewline) where

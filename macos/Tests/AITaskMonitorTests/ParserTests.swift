@@ -373,19 +373,27 @@ final class ParserTests: XCTestCase {
         var lines = [start]
         for index in 0..<5 { lines.append(try item("first-\(index)", "CommandExecution", Double(index + 2))) }
         try (lines.joined(separator: "\n") + "\n").writeSyntheticAtomically(to: session)
+        let initialInode = try XCTUnwrap((try FileManager.default.attributesOfItem(atPath: session.path))[.systemFileNumber] as? NSNumber).uint64Value
+        func appendEvents(_ events: [String]) throws {
+            let handle = try FileHandle(forWritingTo: session)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data((events.joined(separator: "\n") + "\n").utf8))
+        }
         store.refresh()
         waitForCodexRead(store)
         XCTAssertEqual(store.tasks.first?.loopWarning, LoopWarning(threshold: 5, windowMinutes: 10))
         store.dismissLoop(for: "019127f4-35ae-7c73-9e72-a10123456001")
         XCTAssertNil(store.tasks.first?.loopWarning)
-        lines.append(try item("first-5", "CommandExecution", 7))
-        try (lines.joined(separator: "\n") + "\n").writeSyntheticAtomically(to: session)
+        try appendEvents([item("first-5", "CommandExecution", 7)])
         store.refresh()
         waitForCodexRead(store)
         XCTAssertNil(store.tasks.first?.loopWarning)
-        lines.append(try item("changed", "FileChange", 8))
-        for index in 0..<5 { lines.append(try item("next-\(index)", "CommandExecution", Double(index + 9))) }
-        try (lines.joined(separator: "\n") + "\n").writeSyntheticAtomically(to: session)
+        var next = [try item("changed", "FileChange", 8)]
+        for index in 0..<5 { next.append(try item("next-\(index)", "CommandExecution", Double(index + 9))) }
+        try appendEvents(next)
+        let finalInode = try XCTUnwrap((try FileManager.default.attributesOfItem(atPath: session.path))[.systemFileNumber] as? NSNumber).uint64Value
+        XCTAssertEqual(finalInode, initialInode, "Appending the same session must retain its file identity")
         store.refresh()
         waitForCodexRead(store)
         XCTAssertNotNil(store.tasks.first?.loopWarning)

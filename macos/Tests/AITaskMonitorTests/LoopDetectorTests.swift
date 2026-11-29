@@ -169,6 +169,19 @@ final class LoopDetectorTests: XCTestCase {
         let future = CodexToolEventParser.parse(tail: valid, since: now.addingTimeInterval(1), now: now,
             sessionID: "session-one", file: identity, startKey: "turn:one")
         XCTAssertTrue(future.allSatisfy { $0.kind == .sourceIdentity })
+
+        var first = CodexTaskSnapshot()
+        first.toolEvents["session-one"] = CodexToolEventParser.parse(tail: valid,
+            since: now.addingTimeInterval(-1), now: now, sessionID: "session-one", file: identity, startKey: "turn:one")
+        var next = CodexTaskSnapshot()
+        next.toolEvents["session-one"] = CodexToolEventParser.parse(tail: valid,
+            since: now.addingTimeInterval(-1), now: now.addingTimeInterval(2),
+            sessionID: "session-one", file: identity, startKey: "turn:one")
+        XCTAssertTrue(first.agreesWith(next), "Unchanged source markers must not prevent snapshot revalidation")
+        next.toolEvents["session-one"] = CodexToolEventParser.parse(tail: valid + "\n" + file,
+            since: now.addingTimeInterval(-1), now: now.addingTimeInterval(2),
+            sessionID: "session-one", file: identity, startKey: "turn:one")
+        XCTAssertFalse(first.agreesWith(next), "A real diagnostic event must still invalidate a stale snapshot")
     }
 
     private func failure(id: String, at: Date, command: [String] = ["synthetic"], code: Int = 1) -> CodexToolEvent {
