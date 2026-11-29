@@ -18,8 +18,16 @@ function Wait-KimiDiscovery($controller,[string]$stage){
   $discovery=$controller.Discovery;$exited='unavailable'
   try{$exited=[string]$discovery.Process.HasExited}catch{}
   $bootstrap='not-instrumented'
-  if($null -ne $controller.FixtureDiscoveryGate){$bootstrap=[string]$controller.FixtureDiscoveryGate.Entered.WaitOne(0)}
-  throw ('Synthetic Kimi discovery did not finish at '+$stage+' after '+$watch.ElapsedMilliseconds+' ms; bootstrap='+$bootstrap+' exited='+$exited+' output='+$discovery.Output.IsCompleted+' errors='+$discovery.Errors.IsCompleted+'.')
+  $stages='none';$cpu='unavailable'
+  if($null -ne $controller.FixtureDiscoveryGate){
+   $bootstrap=[string]$controller.FixtureDiscoveryGate.Entered.WaitOne(0)
+   if($null -ne $controller.FixtureDiscoveryGate.PSObject.Properties['StageEvents']){
+    $observed=foreach($entry in $controller.FixtureDiscoveryGate.StageEvents.GetEnumerator()){if($entry.Value.WaitOne(0)){[string]$entry.Key}}
+    if(@($observed).Count){$stages=@($observed) -join ','}
+   }
+  }
+  try{$cpu=[string][int64]$discovery.Process.TotalProcessorTime.TotalMilliseconds}catch{}
+  throw ('Synthetic Kimi discovery did not finish at '+$stage+' after '+$watch.ElapsedMilliseconds+' ms; bootstrap='+$bootstrap+' stages='+$stages+' cpu-ms='+$cpu+' exited='+$exited+' output='+$discovery.Output.IsCompleted+' errors='+$discovery.Errors.IsCompleted+'.')
  }
  Write-Output ('Synthetic Kimi discovery '+$stage+': '+$watch.ElapsedMilliseconds+' ms.')
 }
@@ -36,6 +44,11 @@ $unicode=-join @(0x41f,0x440,0x43e,0x432,0x435,0x440,0x43a,0x430 | ForEach-Objec
 $bin=Join-Path $fixture ('bin-'+$unicode);[void][IO.Directory]::CreateDirectory($bin)
 $env:PATH=$bin;$env:KIMI_CODE_HOME=Join-Path $fixture ('kimi-'+$unicode);$env:DSH_HOME=Join-Path $fixture ('dsh-'+$unicode);$env:HERMES_HOME=Join-Path $fixture ('hermes-'+$unicode)
 $bootstrapGate=New-DiscoveryGate
+[void]($bootstrapGate|Add-Member NoteProperty StageEvents ([ordered]@{}))
+$bootstrapPrefix=$bootstrapGate.EnteredName.Substring(0,$bootstrapGate.EnteredName.Length-'-entered'.Length)
+foreach($stage in @('module-start','module-ready','node-start','node-end','kimi-start','kimi-end','context-ready')){
+ $bootstrapGate.StageEvents[$stage]=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($bootstrapPrefix+'-'+$stage))
+}
 [void]$bootstrapGate.Release.Set()
 $controller=New-KimiMonitorController -AppRoot $appRoot -FixtureDiscoveryGate $bootstrapGate
 try{
@@ -43,6 +56,7 @@ try{
  Require ($null -ne $controller.Discovery) 'An absent installation was not checked in the background.'
  Wait-KimiDiscovery $controller 'absent'
  Require ($bootstrapGate.Entered.WaitOne(0)) 'The synthetic Kimi process did not reach its startup checkpoint.'
+ foreach($event in $bootstrapGate.StageEvents.Values){Require ($event.WaitOne(0)) 'The synthetic Kimi startup checkpoints were incomplete.'}
  $controller.FixtureDiscoveryGate=$null
  Require ($controller.LastError -ceq 'installation-unconfirmed' -and $null -eq $controller.Request) 'An absent installation was treated as connected.'
  $kimiPackage=Join-Path $bin 'node_modules\@moonshot-ai\kimi-code';$dshPackage=Join-Path $bin 'node_modules\@deepseek-ai\dsh';$pnpmBin=Join-Path $bin 'node_modules\pnpm\bin'
@@ -201,4 +215,4 @@ exit 0
  Require ($kimiFailed -and $deepFailed) 'A bridge output left open was not reported as failed.'
  $pendingOutput.SetResult('')
  'Provider discovery: absent and later installations, npm paths and Hermes environment verified in the background.'
-}finally{Stop-KimiMonitorController $controller;[void]$bootstrapGate.Release.Set();$bootstrapGate.Entered.Dispose();$bootstrapGate.Release.Dispose()}
+}finally{Stop-KimiMonitorController $controller;[void]$bootstrapGate.Release.Set();$bootstrapGate.Entered.Dispose();$bootstrapGate.Release.Dispose();foreach($event in $bootstrapGate.StageEvents.Values){$event.Dispose()}}

@@ -4,8 +4,12 @@ Set-StrictMode -Version 2.0
 # Discover only npm installations with an identifiable executable and manifest.
 function Get-KimiRuntimeContext {
  param([Parameter(Mandatory=$true)][string]$AppRoot)
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'node-start'}catch{}}
  $node=@(Get-Command -Name 'node.exe' -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Unique) | Select-Object -First 1
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'node-end'}catch{}}
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-start'}catch{}}
  $commands=@(Get-Command -Name 'kimi.cmd' -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Unique)
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-end'}catch{}}
  $roots=New-Object 'Collections.Generic.List[string]'
  foreach($command in $commands){$roots.Add((Split-Path -Parent $command))}
  if($env:APPDATA){$roots.Add((Join-Path $env:APPDATA 'npm'))}
