@@ -1,0 +1,33 @@
+name: Windows Defender baseline
+on:
+  push:
+    branches: [codex/defender-baseline-20261129]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check antivirus availability and exclusions
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') { throw 'Hosted Windows required.' }
+          try {
+            $state = Get-MpComputerStatus -ErrorAction Stop
+            $preference = Get-MpPreference -ErrorAction Stop
+            $pathCount = @($preference.ExclusionPath | Where-Object { $_ }).Count
+            $extensionCount = @($preference.ExclusionExtension | Where-Object { $_ }).Count
+            $processCount = @($preference.ExclusionProcess | Where-Object { $_ }).Count
+            Write-Output ("AntivirusEnabled={0}; RealTimeProtectionEnabled={1}; AMServiceEnabled={2}; Signature={3}; ExclusionCounts=path:{4},extension:{5},process:{6}" -f $state.AntivirusEnabled, $state.RealTimeProtectionEnabled, $state.AMServiceEnabled, $state.AntivirusSignatureVersion, $pathCount, $extensionCount, $processCount)
+            if (-not $state.AntivirusEnabled -or -not $state.RealTimeProtectionEnabled -or $pathCount -or $extensionCount -or $processCount) {
+              Write-Output 'Baseline unsuitable for a meaningful detection comparison; no test files were downloaded or scanned.'
+            } else {
+              Write-Output 'Baseline eligible for a separate antivirus self-test.'
+            }
+          } catch {
+            Write-Output ('Antivirus state unavailable: ' + $_.Exception.Message)
+          }
