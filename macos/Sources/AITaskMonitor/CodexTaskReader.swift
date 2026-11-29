@@ -132,6 +132,7 @@ struct CodexTaskReader {
     private let beforeSubagentMetadataLoadForTests: ((String) -> Void)?
     private let beforeColdTerminalRecheckForTests: (() -> Void)?
     private let afterColdTailReadForTests: ((Int) -> Void)?
+    private let afterColdProgressForTests: ((String, UInt64) -> Void)?
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
@@ -142,7 +143,8 @@ struct CodexTaskReader {
          afterAgentProofSelectionForTests: (() -> Void)? = nil,
          beforeSubagentMetadataLoadForTests: ((String) -> Void)? = nil,
          beforeColdTerminalRecheckForTests: (() -> Void)? = nil,
-         afterColdTailReadForTests: ((Int) -> Void)? = nil) {
+         afterColdTailReadForTests: ((Int) -> Void)? = nil,
+         afterColdProgressForTests: ((String, UInt64) -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
@@ -153,6 +155,7 @@ struct CodexTaskReader {
         self.beforeSubagentMetadataLoadForTests = beforeSubagentMetadataLoadForTests
         self.beforeColdTerminalRecheckForTests = beforeColdTerminalRecheckForTests
         self.afterColdTailReadForTests = afterColdTailReadForTests
+        self.afterColdProgressForTests = afterColdProgressForTests
         if let codexHome {
             self.codexHome = codexHome
         } else if let configured = ProcessInfo.processInfo.environment["CODEX_HOME"], !configured.isEmpty {
@@ -675,9 +678,11 @@ struct CodexTaskReader {
             var coldEndings: [String: (file: URL, stamp: AgentProofStamp, evidence: CodexTerminalEvidence,
                                        activity: CodexTerminalActivity, interrupted: Bool)] = [:]
             var coldReadBudget = 16_777_216
-            let coldLimits = [262_144, 1_048_576, 4_194_304, 8_388_608]
-            for (id, proof) in agentProofs.identities.sorted(by: { $0.key < $1.key })
-                where proof.isRoot && !previouslyObserved.contains(id) {
+            let coldLimits = [262_144, 1_048_576]
+            let coldRoots = agentProofs.identities.filter { $0.value.isRoot && !previouslyObserved.contains($0.key) }
+                .map { $0.key }.sorted()
+            for id in coldTerminalCache.ordered(coldRoots) {
+                guard let proof = agentProofs.identities[id] else { continue }
                 guard !result.tasks.contains(where: { $0.id.lowercased() == id }),
                       result.terminalEvidence[id] == nil, let file = proofCandidates[id],
                       let attributes = try? fileManager.attributesOfItem(atPath: file.path),
@@ -688,27 +693,28 @@ struct CodexTaskReader {
                                                headerDigest: proof.headerDigest)
                 var value: ColdTerminalValue
                 var cacheNewValue = false
+                var madeProgress = false
                 if let cached = coldTerminalCache.value(for: id, key: cacheKey) {
                     value = cached
                 } else {
-                    // Bound total tail I/O for this snapshot, including reads
-                    // repeated at larger limits. Cached unchanged roots let a
-                    // later pass make progress on roots skipped by the budget.
+                    // Try a short tail first. Longer unchanged files advance
+                    // incrementally so one root cannot monopolize a snapshot.
                     var tail = ""
                     var state = CodexLifecycleState()
-                    var incomplete = false
+                    var budgetExhausted = false
+                    var readFailed = false
                     for limit in coldLimits {
-                        guard coldReadBudget >= limit else { incomplete = true; break }
+                        guard coldReadBudget >= limit else { budgetExhausted = true; break }
                         coldReadBudget -= limit
                         afterColdTailReadForTests?(limit)
                         guard let candidate = try? readIndexedTail(file, expected: stamp, maximumBytes: limit),
-                              candidate.utf8.last == 0x0a else { incomplete = true; break }
+                              candidate.utf8.last == 0x0a else { readFailed = true; break }
                         tail = candidate
                         state = CodexLifecycleState.parse(candidate)
                         if state.sawStart || stamp.size <= UInt64(limit) { break }
                     }
-                    if incomplete { result.isPartial = true; continue }
-                    if !state.sawStart && stamp.size > UInt64(coldLimits[coldLimits.count - 1]) {
+                    if readFailed { result.isPartial = true; continue }
+                    if budgetExhausted || (!state.sawStart && stamp.size > UInt64(coldLimits[coldLimits.count - 1])) {
                         value = .pending(ColdTerminalProgress())
                     } else {
                         let interrupted = state.sawStart && state.terminal && !state.terminalUncertain
@@ -720,7 +726,7 @@ struct CodexTaskReader {
                 if case .pending(var progress) = value {
                     var advanced = 0
                     var readFailed = false
-                    while progress.offset < before.size && advanced < 4_194_304 {
+                    while progress.offset < before.size && advanced < 2_097_152 {
                         let requested = Int(min(UInt64(262_144), before.size - progress.offset))
                         guard requested <= coldReadBudget else { break }
                         coldReadBudget -= requested; advanced += requested
@@ -731,6 +737,7 @@ struct CodexTaskReader {
                         }
                         progress.append(chunk, id: id)
                         progress.offset += UInt64(requested)
+                        madeProgress = true
                     }
                     if readFailed { result.isPartial = true; continue }
                     value = progress.offset == before.size ? progress.result() : .pending(progress)
@@ -741,7 +748,10 @@ struct CodexTaskReader {
                       let after = try? agentProofStamp(file), after == before,
                       let finalAttributes = try? fileManager.attributesOfItem(atPath: file.path),
                       CodexSubagentMetadataWorker.Stamp(finalAttributes) == stamp else { result.isPartial = true; continue }
-                if cacheNewValue { coldTerminalCache.store(value, for: id, key: cacheKey) }
+                if cacheNewValue {
+                    coldTerminalCache.store(value, for: id, key: cacheKey)
+                    if madeProgress, case let .pending(progress) = value { afterColdProgressForTests?(id, progress.offset) }
+                }
                 guard case let .parsed(state, interrupted) = value else { result.isPartial = true; continue }
                 guard state.sawStart, state.terminal, !state.terminalUncertain,
                       let ended = state.terminalDate, ended < observedSince,
@@ -827,7 +837,7 @@ struct CodexTaskReader {
         var sawTerminal = false
         var inconsistent = false
         for line in tail.split(whereSeparator: \.isNewline) {
-            guard CodexUniqueJSONKeys.accepts(Data(line.utf8)),
+            guard CodexUniqueJSONKeys.accepts(Data(line.utf8), maximumBytes: 1_048_576),
                   let record = FileHelpers.jsonObject(line), let payload = record.object("payload") else {
                 if !current.isEmpty { current = ""; terminal = nil }
                 continue
@@ -1534,6 +1544,7 @@ struct CodexTaskReader {
         private let maximumLineBytes = 1_048_576
 
         init() {}
+        var retainedBytes: Int { line.count }
 
         private mutating func invalidate() {
             // Preserve whether this turn ID already ended: a damaged record
@@ -1547,7 +1558,7 @@ struct CodexTaskReader {
                   let payload = record.object("payload") else { invalidate(); return }
             // Ambiguous lifecycle fields must never prove a closure. The
             // existing strict parser also enforces a bounded JSON record.
-            guard CodexUniqueJSONKeys.accepts(bytes) else { invalidate(); return }
+            guard CodexUniqueJSONKeys.accepts(bytes, maximumBytes: 1_048_576) else { invalidate(); return }
             guard record.string("type") == "event_msg" else { return }
             if let thread = payload["thread_id"], (thread as? String) != id { invalidate(); return }
             let type = payload.string("type")
@@ -1605,6 +1616,20 @@ struct CodexTaskReader {
         private let lock = NSLock()
         private var entries: [String: Entry] = [:]
         private var clock: UInt64 = 0
+        private var nextOffset = 0
+
+        func ordered(_ ids: [String]) -> [String] {
+            lock.lock(); defer { lock.unlock() }
+            guard !ids.isEmpty else { return [] }
+            let offset = nextOffset % ids.count
+            nextOffset = (offset + 1) % ids.count
+            return Array(ids[offset...]) + Array(ids[..<offset])
+        }
+
+        private func pendingBytes(_ value: ColdTerminalValue) -> Int {
+            if case let .pending(progress) = value { return progress.retainedBytes }
+            return 0
+        }
 
         func value(for id: String, key: ColdTerminalKey) -> ColdTerminalValue? {
             lock.lock(); defer { lock.unlock() }
@@ -1615,20 +1640,27 @@ struct CodexTaskReader {
 
         func store(_ value: ColdTerminalValue, for id: String, key: ColdTerminalKey) {
             lock.lock(); defer { lock.unlock() }
-            if case .pending = value {
-                let pending = entries.filter { candidate in
-                    guard candidate.key != id else { return false }
-                    if case .pending = candidate.value.value { return true }
-                    return false
+            // Partial lines can contain large tool output. Bound aggregate
+            // memory without evicting ordinary small cursors at 16 roots.
+            var retained = entries.reduce(0) { total, entry in
+                total + (entry.key == id ? 0 : pendingBytes(entry.value.value))
+            }
+            let incoming = pendingBytes(value)
+            while retained + incoming > 16_777_216 {
+                guard let oldest = entries.filter({ $0.key != id && pendingBytes($0.value.value) > 0 })
+                    .min(by: { $0.value.access < $1.value.access }) else { return }
+                retained -= pendingBytes(oldest.value.value)
+                entries.removeValue(forKey: oldest.key)
+            }
+            if entries[id] == nil, entries.count >= 256 {
+                let complete = entries.filter { candidate in
+                    if case .pending = candidate.value.value { return false }
+                    return true
                 }
-                if pending.count >= 16,
-                   let oldest = pending.min(by: { $0.value.access < $1.value.access })?.key {
+                let evictable = complete.isEmpty ? entries : complete
+                if let oldest = evictable.min(by: { $0.value.access < $1.value.access })?.key {
                     entries.removeValue(forKey: oldest)
                 }
-            }
-            if entries[id] == nil, entries.count >= 256,
-               let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key {
-                entries.removeValue(forKey: oldest)
             }
             clock &+= 1
             entries[id] = Entry(key: key, value: value, access: clock)

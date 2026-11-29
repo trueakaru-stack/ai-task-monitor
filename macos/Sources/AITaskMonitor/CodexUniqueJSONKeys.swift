@@ -3,8 +3,8 @@ import Foundation
 /// A bounded preflight for metadata that becomes an identity relationship.
 /// JSONSerialization still validates the JSON itself after this check.
 enum CodexUniqueJSONKeys {
-    static func accepts(_ data: Data) -> Bool {
-        guard data.count <= 65_536 else { return false }
+    static func accepts(_ data: Data, maximumBytes: Int = 65_536) -> Bool {
+        guard (0...1_048_576).contains(maximumBytes), data.count <= maximumBytes else { return false }
         var scanner = Scanner(bytes: Array(data))
         guard scanner.value(depth: 0) else { return false }
         scanner.whitespace()
