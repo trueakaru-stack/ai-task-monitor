@@ -30,11 +30,22 @@ internal static class TestRegistrationRegistryRace
     {
         using (RegistryKey child = parent.CreateSubKey(name)) child.SetValue("FixtureMarker", marker, RegistryValueKind.String);
     }
-    static string ReadMarker(RegistryKey parent, string name)
+    static void CheckFixture(RegistryKey parent, string name, string marker)
     {
-        using (RegistryKey child = parent.OpenSubKey(name, false)) return child == null ? null : child.GetValue("FixtureMarker") as string;
+        using (RegistryKey child = parent.OpenSubKey(name, false))
+        {
+            if (marker == null) { Check(child == null, "A removed fixture is still present."); return; }
+            Check(child != null && (string)child.GetValue("FixtureMarker") == marker &&
+                child.GetValueNames().Length == 1 && child.GetSubKeyNames().Length == 0,
+                "The fixture contains unexpected data or a transaction reservation leaked.");
+        }
     }
-    static void ExerciseRace(RegistryKey parent, string parentPath, string name, bool replace)
+    static void Apply(IRegistrationEntry entry, bool delete)
+    {
+        if (delete) entry.Delete();
+        else { entry.WriteString("FixtureMarker", "updated"); entry.Commit(); }
+    }
+    static void ExerciseRace(RegistryKey parent, string parentPath, string name, bool replace, bool delete)
     {
         SetMarker(parent, name, "owned");
         IRegistrationEntry entry = Store(parentPath, name).OpenExisting();
@@ -60,21 +71,25 @@ internal static class TestRegistrationRegistryRace
             // A blocked external change cannot be deleted by this operation.
             entry.Dispose();
             Check(worker.Join(10000), "The competing fixture remained blocked after releasing the transaction.");
-            Check(workerFinished, "The competing fixture did not finish.");
+            Check(workerFinished && workerError == null, "The competing fixture failed after releasing the transaction.");
+            CheckFixture(parent, name, "foreign");
             Console.WriteLine((replace ? "Replacement" : "Modification") + ": the operating system blocked the competitor while the transaction was open.");
             return;
         }
         if (workerError != null)
         {
-            entry.Dispose();
+            CheckFixture(parent, name, "owned");
+            bool applied = false;
+            try { Apply(entry, delete); applied = true; } catch { } finally { entry.Dispose(); }
+            CheckFixture(parent, name, applied ? (delete ? null : "updated") : "owned");
             Console.WriteLine((replace ? "Replacement" : "Modification") + ": the operating system rejected the competing operation (" + workerError.GetType().Name + ").");
             return;
         }
         bool rejected = false;
-        try { entry.Delete(); } catch { rejected = true; } finally { entry.Dispose(); }
-        Check(rejected, "The conflicting transaction committed a deletion.");
-        Check(ReadMarker(parent, name) == "foreign", "The replacement or modified fixture was deleted or changed.");
-        Console.WriteLine((replace ? "Replacement" : "Modification") + ": conflicting deletion failed and the foreign fixture was preserved.");
+        try { Apply(entry, delete); } catch { rejected = true; } finally { entry.Dispose(); }
+        Check(rejected, delete ? "The conflicting transaction committed a deletion." : "The conflicting transaction committed an update.");
+        CheckFixture(parent, name, "foreign");
+        Console.WriteLine((replace ? "Replacement" : "Modification") + ": conflicting " + (delete ? "deletion" : "update") + " failed and the foreign fixture was preserved.");
     }
     public static int Main()
     {
@@ -90,11 +105,15 @@ internal static class TestRegistrationRegistryRace
                 IRegistrationStore store = Store(parentPath, "normal");
                 AppRegistration.Register(store, @"C:\CI Fixture\AITaskMonitor", @"C:\Windows\System32", "1.2.3");
                 using (RegistryKey key = parent.OpenSubKey("normal", false))
-                    Check(key != null && (string)key.GetValue("DisplayVersion") == "1.2.3", "The transaction did not register the fixture.");
+                    Check(key != null && (string)key.GetValue("DisplayVersion") == "1.2.3" &&
+                        !Array.Exists(key.GetValueNames(), value => value.StartsWith("AITaskMonitorTransaction-", StringComparison.Ordinal)),
+                        "The transaction did not register the fixture or leaked a reservation.");
                 AppRegistration.Remove(store, @"C:\CI Fixture\AITaskMonitor");
                 using (RegistryKey key = parent.OpenSubKey("normal", false)) Check(key == null, "The owned fixture was not removed.");
-                ExerciseRace(parent, parentPath, "modify", false);
-                ExerciseRace(parent, parentPath, "replace", true);
+                ExerciseRace(parent, parentPath, "modify", false, true);
+                ExerciseRace(parent, parentPath, "replace", true, true);
+                ExerciseRace(parent, parentPath, "modify_update", false, false);
+                ExerciseRace(parent, parentPath, "replace_update", true, false);
             }
         }
         Console.WriteLine("Hosted registration fixture completed without touching the application's registry key.");

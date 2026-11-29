@@ -83,7 +83,9 @@ namespace AITaskMonitor.Registration
                 if (disposition != 1 && disposition != 2) throw new IOException("Invalid registration disposition.");
                 RegistryKey key = RegistryKey.FromHandle(handle);
                 handle = null;
-                WindowsEntry entry = new WindowsEntry(parent, key, transaction, productKey, disposition == 1);
+                WindowsEntry entry;
+                try { entry = new WindowsEntry(parent, key, transaction, productKey, disposition == 1); }
+                catch { key.Dispose(); throw; }
                 parent = null; transaction = null;
                 return entry;
             }
@@ -103,15 +105,27 @@ namespace AITaskMonitor.Registration
             readonly RegistryKey parent;
             readonly SafeFileHandle transaction;
             readonly string productKey;
+            readonly string reservationName;
             RegistryKey key;
             readonly bool created;
             bool committed;
 
             internal WindowsEntry(RegistryKey parent, RegistryKey key, SafeFileHandle transaction, string productKey, bool created)
-            { this.parent = parent; this.key = key; this.transaction = transaction; this.productKey = productKey; this.created = created; }
+            {
+                this.parent = parent; this.key = key; this.transaction = transaction; this.productKey = productKey; this.created = created;
+                // A transactional open/read alone does not protect a key from
+                // a concurrent, non-transacted writer. Make a real write
+                // before reading ownership, and keep it private until the
+                // transaction is committed or rolled back.
+                string candidate;
+                do { candidate = "AITaskMonitorTransaction-" + Guid.NewGuid().ToString("N"); }
+                while (Array.Exists(key.GetValueNames(), name => String.Equals(name, candidate, StringComparison.OrdinalIgnoreCase)));
+                key.SetValue(candidate, "reservation", RegistryValueKind.String);
+                reservationName = candidate;
+            }
 
             public bool Created { get { return created; } }
-            public string[] ValueNames() { return key.GetValueNames(); }
+            public string[] ValueNames() { return Array.FindAll(key.GetValueNames(), name => !String.Equals(name, reservationName, StringComparison.OrdinalIgnoreCase)); }
             public string[] SubKeyNames() { return key.GetSubKeyNames(); }
             public object Read(string name) { return key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames); }
             public void WriteString(string name, string value) { key.SetValue(name, value, RegistryValueKind.String); }
@@ -119,13 +133,14 @@ namespace AITaskMonitor.Registration
             public void Commit()
             {
                 if (committed) throw new IOException("The application registration transaction has already finished.");
+                if (key != null) key.DeleteValue(reservationName, true);
                 if (!CommitTransaction(transaction)) throw new Win32Exception(Marshal.GetLastWin32Error(), "The application registration transaction failed.");
                 committed = true;
             }
             public void Delete()
             {
-                // Ownership was read in this transaction. A conflicting
-                // non-transacted change must cause the transaction to fail.
+                // The reservation is made before ownership is read. Commit
+                // remains contingent on the transaction accepting the delete.
                 int result = RegDeleteKeyTransacted(parent.Handle, productKey, 0, 0, transaction, IntPtr.Zero);
                 if (result != 0) throw new Win32Exception(result, "Cannot remove the application registration.");
                 key.Dispose(); key = null;
