@@ -100,6 +100,7 @@ final class ClaudeCombinedRecoveryTests: XCTestCase {
         XCTAssertNil(task.progressLabel)
         XCTAssertNotNil(task.planStatusNote)
         XCTAssertTrue(store.unavailableSources.contains(.claude))
+        XCTAssertFalse(store.unavailableMessage.contains("Claude Code"), "A historical loss marker is not a current read failure")
     }
 
     @MainActor

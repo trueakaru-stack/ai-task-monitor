@@ -53,6 +53,24 @@ final class CodexActiveOperationTests: XCTestCase {
         XCTAssertEqual(activity([start, fallback, open, closed]), "Fallback summary")
     }
 
+    func testLatestObservationDoesNotDescribeFinishedOrUnknownCallsAsCurrent() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let start = try started(), summary = try summary()
+        let call = try call("call-a", title: "Reading documentation")
+        let output = try output("call-a")
+        func latest(_ records: [String]) -> String {
+            reader.parseActivity(from: records.joined(separator: "\n"), preferLatestObservation: true)
+        }
+        XCTAssertEqual(latest([start, summary, call]), "Reading documentation")
+        XCTAssertEqual(latest([start, summary, call, output]), "Tool response: Reading documentation")
+        let unknown = try self.call("other", title: "Not exposed", namespace: "unknown")
+        XCTAssertEqual(latest([start, summary, call, output, unknown]), "")
+        XCTAssertEqual(latest([start, summary, call, "{broken"]), "")
+        XCTAssertEqual(latest([summary, call]), "")
+        XCTAssertEqual(latest([start, call, output, summary]), "Fallback summary")
+    }
+
     func testOperationRequiresVisibleStartAndMatchingTurn() throws {
         let fallback = try summary(), open = try call("call-a", title: "Open tool")
         XCTAssertEqual(activity([fallback, open]), "Fallback summary")

@@ -263,6 +263,7 @@ final class TaskStore: ObservableObject {
     private var claudeReadGeneration: UInt64 = 0
     private var claudeHasCompletedRead = false
     private var claudeSourceUnavailable = false
+    private var claudeActualReadFailure = false
     private let diagnosticWorker: DiagnosticWorker?
     private let claudeRetentionWorker: ClaudeRetentionWorker?
     private let externalProvidersEnabled: Bool
@@ -954,6 +955,7 @@ final class TaskStore: ObservableObject {
             )
         ])
         store.unavailableSources = unavailableSources
+        store.claudeActualReadFailure = unavailableSources.contains(.claude)
         store.tasks = store.tasks.map { task in
             var uncertain = task
             if task.provider == .codex && planUnconfirmed { uncertain.planConfirmed = false }
@@ -1046,8 +1048,8 @@ final class TaskStore: ObservableObject {
     var visibleProviderFilters: [ProviderFilter] {
         ProviderFilter.allCases.filter { filter in filter == .all || filter.provider.map { providers.contains($0) } == true }
     }
-    var unavailableMessage: String { sourceUnavailableMessage(includeCodexPartial: true) }
-    var compactUnavailableMessage: String { sourceUnavailableMessage(includeCodexPartial: false) }
+    var unavailableMessage: String { sourceUnavailableMessage() }
+    var compactUnavailableMessage: String { sourceUnavailableMessage() }
 
     var compactEmptyMessage: String {
         let warning = compactUnavailableMessage
@@ -1056,7 +1058,7 @@ final class TaskStore: ObservableObject {
             return tr("Нет отображаемых задач", "No tasks to display")
         }
         if !tasks.isEmpty && compactTasks.isEmpty {
-            return tr("Список задач Codex может быть неполным", "The Codex task list may be incomplete")
+            return tr("Нет отображаемых задач", "No tasks to display")
         }
         if codexPartiallyUnavailable && !unavailableSources.contains(.codex) {
             return tr("Нет отображаемых задач", "No tasks to display")
@@ -1071,19 +1073,17 @@ final class TaskStore: ObservableObject {
         return tr("Активных задач нет", "No active tasks")
     }
 
-    private func sourceUnavailableMessage(includeCodexPartial: Bool) -> String {
+    private func sourceUnavailableMessage() -> String {
         var messages: [String] = []
-        let partial = unavailableSources.filter { partialExternalSources.contains($0) }
-        let absent = unavailableSources.filter { !partialExternalSources.contains($0) }
+        let errors = unavailableSources.filter { $0 != .claude || claudeActualReadFailure }
+        let partial = errors.filter { partialExternalSources.contains($0) }
+        let absent = errors.filter { !partialExternalSources.contains($0) }
         if !absent.isEmpty {
             messages.append(tr("Нет данных от ", "No data from ") + absent.map(\.displayName).joined(separator: ", "))
         }
         if !partial.isEmpty {
             let sources = partial.map(\.displayName).joined(separator: ", ")
             messages.append(tr("Часть данных ", "Some ") + sources + tr(" недоступна", " data is unavailable"))
-        }
-        if includeCodexPartial && codexPartiallyUnavailable && !unavailableSources.contains(.codex) {
-            messages.append(tr("Часть данных Codex недоступна", "Some Codex data is unavailable"))
         }
         return messages.joined(separator: ". ")
     }
@@ -1205,6 +1205,7 @@ final class TaskStore: ObservableObject {
             claudeReadInFlight = false
             claudeReadStartedAt = nil
             claudeSourceUnavailable = true
+            claudeActualReadFailure = true
             previousClaude = TaskSnapshotMerger.merge(previous: previousClaude, current: [], terminalIDs: [])
             previousClaude = Self.clearUnconfirmedClaudePlans(previousClaude)
         }
@@ -1370,7 +1371,8 @@ final class TaskStore: ObservableObject {
             previousCodex = TaskSnapshotMerger.confirmCodexActivities(previousCodex, files: verifiedFiles)
             let replaced = Set(safe.tasks.map { $0.id.lowercased() }).union(safe.terminalIDs.map { $0.lowercased() })
             updateCodexAgentRetention(snapshot: snapshot, previous: oldTasks, replacedIDs: replaced,
-                                      sourceUnavailable: codexTerminalGuard.overflowed)
+                                       sourceUnavailable: codexTerminalGuard.overflowed,
+                                       acceptedTerminals: safe.terminalIDs)
            case .failure:
             let oldTasks = previousCodex
             codexSourceUnavailable = true
@@ -1409,8 +1411,10 @@ final class TaskStore: ObservableObject {
                 previousClaude = []
                 claudeRetainedTitlesOverflow = false
                 claudeSourceUnavailable = false
+                claudeActualReadFailure = false
             case .noEvents:
                 claudeSourceUnavailable = response.connection != .connected
+                claudeActualReadFailure = response.connection != .connected
                 if !previousClaude.isEmpty {
                     previousClaude = TaskSnapshotMerger.merge(previous: previousClaude, current: [], terminalIDs: [])
                 }
@@ -1453,11 +1457,13 @@ final class TaskStore: ObservableObject {
                                                            terminalIDs: ended.union(neutral))
                 claudeSourceUnavailable = response.connection != .connected || snapshot.sourceUncertain ||
                     !snapshot.titleHistoryOverflowIDs.isEmpty || claudeRetainedTitlesOverflow
+                claudeActualReadFailure = response.connection != .connected
                 if response.connection != .connected {
                     previousClaude = TaskSnapshotMerger.merge(previous: previousClaude, current: [], terminalIDs: [])
                 }
             case .failed, .changed:
                 claudeSourceUnavailable = true
+                claudeActualReadFailure = true
                 previousClaude = TaskSnapshotMerger.merge(previous: previousClaude, current: [], terminalIDs: [])
             }
         }
@@ -1593,7 +1599,8 @@ final class TaskStore: ObservableObject {
     }
 
     private func updateCodexAgentRetention(snapshot: CodexTaskSnapshot?, previous: [MonitoredTask],
-                                           replacedIDs: Set<String>, sourceUnavailable: Bool) {
+                                           replacedIDs: Set<String>, sourceUnavailable: Bool,
+                                           acceptedTerminals: Set<String> = []) {
         let old = Dictionary(grouping: previous.filter { $0.provider == .codex }, by: { $0.id.lowercased() })
         let current = Dictionary(grouping: previousCodex.filter { $0.provider == .codex }, by: { $0.id.lowercased() })
         var carried: [String: UUID] = [:]
@@ -1610,7 +1617,9 @@ final class TaskStore: ObservableObject {
             sourcePartial: snapshot?.agentIdentityPartial ?? true,
             sourceUnavailable: sourceUnavailable,
             conflictedIDs: conflicts,
-            retainedRootBindings: carried)
+            retainedRootBindings: carried,
+            terminalEvidence: (snapshot?.terminalEvidence ?? [:]).filter { acceptedTerminals.contains($0.key) },
+            terminalActivities: (snapshot?.terminalActivities ?? [:]).filter { acceptedTerminals.contains($0.key) })
         for group in retained.groups where group.canAttach {
             guard let proof = snapshot?.verifiedAgentIdentities[group.rootID], proof == group.rootIdentity,
                   let root = current[group.rootID], root.count == 1,
@@ -1976,6 +1985,7 @@ final class TaskStore: ObservableObject {
         previousExternal = previous
         tasks = previous
         unavailableSources = unavailable
+        claudeActualReadFailure = unavailable.contains(.claude)
         partialExternalSources = partiallyUnavailable
     }
 
@@ -2184,6 +2194,7 @@ final class TaskStore: ObservableObject {
             try updateClaudeConnection(connected)
             claudeSourceWorker.invalidate()
             claudeSourceUnavailable = true
+            claudeActualReadFailure = false
             previousClaude = TaskSnapshotMerger.merge(previous: previousClaude, current: [], terminalIDs: [])
             previousClaude = Self.clearUnconfirmedClaudePlans(previousClaude)
             claudeLoopDetectors.removeAll()

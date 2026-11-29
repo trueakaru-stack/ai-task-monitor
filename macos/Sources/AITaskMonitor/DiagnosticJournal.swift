@@ -31,7 +31,7 @@ enum DiagnosticEventType: String, Codable {
     var title: String {
         switch self {
         case .taskObserved: return tr("Задача обнаружена", "Task observed")
-        case .taskUnconfirmed: return tr("Статус не подтверждён", "Status unconfirmed")
+        case .taskUnconfirmed: return tr("Состояние задачи не определено", "Task state is unknown")
         case .taskCompleted: return tr("Работа завершена", "Task completed")
         case .taskInterrupted: return tr("Работа прервана", "Task interrupted")
         case .sourceUnavailable: return tr("Источник недоступен", "Source unavailable")

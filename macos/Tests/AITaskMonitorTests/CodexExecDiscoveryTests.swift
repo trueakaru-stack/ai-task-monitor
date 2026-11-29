@@ -152,6 +152,27 @@ final class CodexExecDiscoveryTests: XCTestCase {
         }
     }
 
+    func testVerifiedAgentNameAppearsInParentDisclosure() throws {
+        let root = try makeRoot()
+        try indexRows(root, [(first, "Parent task"), (second, "Child chat title")])
+        _ = try rollout(root, fileID: first, source: "cli")
+        try subagentRollout(root, id: second, parent: first, outerName: "Sparrow", nestedName: "Sparrow")
+        let reader = CodexTaskReader(codexHome: root)
+        var snapshot = try reader.readSnapshot()
+        for _ in 0..<20 where snapshot.verifiedAgentIdentities[second] == nil {
+            reader.waitForAmbiguousObservationForTests()
+            snapshot = try reader.readSnapshot()
+        }
+        XCTAssertEqual(snapshot.verifiedAgentIdentities[second]?.nickname, "Sparrow")
+        var retention = CodexAgentRetention()
+        let groups = retention.observe(tasks: snapshot.tasks, identities: snapshot.verifiedAgentIdentities)
+        let projection = CodexTaskGrouping.makeRetainedProjection(snapshot.tasks, groups: groups.groups, titles: [:])
+        let parent = try XCTUnwrap(projection.tasks.first { $0.id == first })
+        XCTAssertEqual(parent.codexAgents?.first?.title, "Sparrow")
+        XCTAssertEqual(projection.tasks.count, 1)
+        reader.waitForAmbiguousObservationForTests()
+    }
+
     func testIndexedChildNameTakesPriorityAndUnnamedChildUsesParent() throws {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }
@@ -936,6 +957,28 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("session_index.jsonl").path))
     }
 
+    func testUnindexedCLIRootIsVisibleOnlyWithValidRootMetadata() throws {
+        let observedSince = Date().addingTimeInterval(-1)
+        let root = try makeRoot()
+        _ = try rollout(root, fileID: first, source: "cli", threadSource: "user")
+        let visible = try CodexTaskReader(codexHome: root).readSnapshot(observedSince: observedSince)
+        let task = try XCTUnwrap(visible.tasks.first { $0.id == first })
+        XCTAssertFalse(task.isActive)
+        XCTAssertTrue(task.isUnconfirmed)
+        XCTAssertEqual(task.displayedActivity, "")
+        XCTAssertEqual(task.titleIsFallback, true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("session_index.jsonl").path))
+
+        let unclassified = try makeRoot()
+        _ = try rollout(unclassified, fileID: first, source: "cli", threadSource: "unknown")
+        XCTAssertFalse(try CodexTaskReader(codexHome: unclassified)
+            .readSnapshot(observedSince: observedSince).tasks.contains { $0.id == first })
+        let mismatched = try makeRoot()
+        _ = try rollout(mismatched, fileID: first, metadataID: second, source: "cli", threadSource: "user")
+        XCTAssertFalse(try CodexTaskReader(codexHome: mismatched)
+            .readSnapshot(observedSince: observedSince).tasks.contains { $0.id == first })
+    }
+
     func testVSCodeSourceWithoutIndexIsVisibleOnlyAsUnconfirmed() throws {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }
@@ -1008,6 +1051,78 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(snapshot.tasks.first { $0.id == first }).isActive)
         XCTAssertTrue(try XCTUnwrap(snapshot.tasks.first { $0.id == second }).isUnconfirmed)
         XCTAssertFalse(snapshot.isPartial)
+    }
+
+    func testIndexedTaskDoesNotShowPendingOrCompletedCallAsCurrent() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-1)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        try append("agent_reasoning", to: file)
+        let arguments = String(decoding: try JSONSerialization.data(withJSONObject: [
+            "title": "Reading OpenAI Docs", "code": "synthetic"
+        ]), as: UTF8.self)
+        let pending: [String: Any] = ["type": "response_item", "payload": [
+            "type": "function_call", "namespace": "mcp__cua_repl", "name": "js",
+            "call_id": "synthetic-call", "arguments": arguments
+        ]]
+        let completed: [String: Any] = ["type": "response_item", "payload": [
+            "type": "function_call_output", "call_id": "synthetic-call", "output": "done"
+        ]]
+        func add(_ record: [String: Any]) throws {
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            var data = try JSONSerialization.data(withJSONObject: record)
+            data.append(0x0a)
+            try handle.write(contentsOf: data)
+        }
+        try add(pending)
+        let reader = CodexTaskReader(codexHome: root)
+        let firstRead = try XCTUnwrap(try reader.readSnapshot(observedSince: observedSince).tasks.first { $0.id == first })
+        XCTAssertEqual(firstRead.title, "Indexed synthetic task")
+        XCTAssertTrue(firstRead.isActive)
+        XCTAssertEqual(firstRead.displayedActivity, "Last: Reading OpenAI Docs", "A pending call is not proof of execution")
+        try add(completed)
+        let after = try XCTUnwrap(try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first]).tasks.first { $0.id == first })
+        XCTAssertEqual(after.displayedActivity, "Last: Tool response: Reading OpenAI Docs", "A completed call is not a current action")
+    }
+
+    func testIndexedTitleSurvivesSameVerifiedSessionLosingItsIndexEntry() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-1)
+        _ = try rollout(root, fileID: first, source: "cli")
+        _ = try rollout(root, fileID: second, source: "cli")
+        try indexRows(root, [(first, "Actual parent"), (second, "Neighbor chat")])
+        let metadataStarted = DispatchSemaphore(value: 0)
+        let releaseMetadata = DispatchSemaphore(value: 0)
+        let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { id in
+            if id == self.first {
+                metadataStarted.signal()
+                _ = releaseMetadata.wait(timeout: .now() + 10)
+            }
+        })
+        defer { releaseMetadata.signal(); reader.waitForAmbiguousObservationForTests() }
+        let before = try reader.readSnapshot(observedSince: observedSince)
+        XCTAssertEqual(metadataStarted.wait(timeout: .now() + 3), .success)
+        let old = try XCTUnwrap(before.tasks.first { $0.id == first })
+        XCTAssertEqual(old.title, "Actual parent")
+        XCTAssertEqual(old.titleIsFallback, false)
+        XCTAssertNotNil(old.verifiedTitleHeaderDigest)
+
+        try indexRows(root, [(second, "Neighbor chat")])
+        let after = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first, second])
+        let fallback = try XCTUnwrap(after.tasks.first { $0.id == first })
+        XCTAssertEqual(fallback.titleIsFallback, true)
+        XCTAssertEqual(fallback.lastActivityFileIdentity, old.lastActivityFileIdentity)
+        XCTAssertEqual(fallback.verifiedTitleHeaderDigest, old.verifiedTitleHeaderDigest)
+        let merged = TaskSnapshotMerger.merge(previous: before.tasks, current: after.tasks, terminalIDs: [])
+        XCTAssertEqual(merged.first { $0.id == first }?.title, "Actual parent")
+        XCTAssertEqual(merged.first { $0.id == second }?.title, "Neighbor chat")
     }
 
     func testUnindexedCompletionIsReportedForAnObservedTask() throws {

@@ -7,10 +7,18 @@ struct CodexTerminalEvidence: Equatable {
     let startKey: String
 }
 
+struct CodexTerminalActivity: Equatable {
+    let file: CodexFileIdentity
+    let startKey: String
+    let headerDigest: Data
+    let activity: String?
+}
+
 struct CodexTaskSnapshot {
     var tasks: [MonitoredTask] = []
     var terminalIDs: Set<String> = []
     var terminalEvidence: [String: CodexTerminalEvidence] = [:]
+    var terminalActivities: [String: CodexTerminalActivity] = [:]
     var interruptedIDs: Set<String> = []
     var toolEvents: [String: [CodexToolEvent]] = [:]
     var subagentParents: [String: String] = [:]
@@ -39,6 +47,7 @@ struct CodexTaskSnapshot {
                   values.count == 1 && second[key]?.count == 1 && second[key]?.first == values.first
               }) else { return false }
         return terminalIDs == other.terminalIDs && terminalEvidence == other.terminalEvidence &&
+            terminalActivities == other.terminalActivities &&
             interruptedIDs == other.interruptedIDs &&
             toolEvents == other.toolEvents && subagentParents == other.subagentParents &&
             confirmedSubagentRoots == other.confirmedSubagentRoots &&
@@ -53,6 +62,20 @@ struct CodexTaskSnapshot {
         var result = self
         result.verifiedAgentIdentities = verifiedAgentIdentities.filter { id, proof in
             earlier.verifiedAgentIdentities[id] == proof
+        }
+        let earlierTasks = Dictionary(grouping: earlier.tasks, by: { $0.id.lowercased() })
+        let currentTasks = Dictionary(grouping: result.tasks, by: { $0.id.lowercased() })
+        for index in result.tasks.indices {
+            let task = result.tasks[index]
+            guard currentTasks[task.id.lowercased()]?.count == 1,
+                  let old = earlierTasks[task.id.lowercased()], old.count == 1,
+                  let digest = task.verifiedTitleHeaderDigest, digest.count == 32,
+                  old[0].verifiedTitleHeaderDigest == digest,
+                  old[0].lastActivityFileIdentity == task.lastActivityFileIdentity,
+                  old[0].startKey == task.startKey else {
+                result.tasks[index].verifiedTitleHeaderDigest = nil
+                continue
+            }
         }
         result.agentIdentityPartial = agentIdentityPartial || earlier.agentIdentityPartial ||
             verifiedAgentIdentities != earlier.verifiedAgentIdentities
@@ -186,7 +209,7 @@ struct CodexTaskReader {
         var visibleMetadataStamps: [String: CodexSubagentMetadataWorker.Stamp] = [:]
         var visibleAgentStamps: [String: AgentProofStamp] = [:]
         var candidateSubagentTitles: [String: CandidateSubagentTitle] = [:]
-        var indexedEndings: [String: (file: URL, identity: TerminalFileIdentity, startKey: String, interrupted: Bool, toolEvents: [CodexToolEvent]?)] = [:]
+        var indexedEndings: [String: (file: URL, identity: TerminalFileIdentity, startKey: String, interrupted: Bool, toolEvents: [CodexToolEvent]?, activity: CodexTerminalActivity?)] = [:]
         result.isPartial = indexFailure != nil || discovered.isPartial || extra.isPartial || extraFiles.isPartial
         let uncertain = ambiguousRollouts.poll(
             candidates: discovered.ambiguousCandidates, ambiguousIDs: discovered.ambiguousIDs,
@@ -198,6 +221,7 @@ struct CodexTaskReader {
         for session in sessions.values {
             let id = session.string("id")
             let title = session.string("thread_name")
+            let hasTitle = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             guard !id.isEmpty, title != "Guardian review", let file = files[id] else { continue }
             let fresh = uncertain.freshStarts[id]
             let recovered = fresh == nil ? uncertain.recovered[id] : nil
@@ -291,7 +315,13 @@ struct CodexTaskReader {
                     if previouslyObserved.contains(id), let observedSince {
                         events = CodexToolEventParser.parse(tail: tail, since: observedSince, now: now)
                     }
-                    indexedEndings[id] = (file, identity, state.startKey, interrupted, events)
+                    var activity: CodexTerminalActivity?
+                    if let digest = verifiedTitleHeaderDigest(file, id: id, expected: expectedStamp) {
+                        activity = CodexTerminalActivity(file: CodexFileIdentity(device: identity.device, inode: identity.inode),
+                            startKey: state.startKey, headerDigest: digest,
+                            activity: lastObservationBeforeTerminal(in: tail, id: id, turn: state.turnID))
+                    }
+                    indexedEndings[id] = (file, identity, state.startKey, interrupted, events, activity)
                 }
                 continue
             }
@@ -319,14 +349,17 @@ struct CodexTaskReader {
                 continue
             }
             let steps = plan.steps
-            let activity = parseActivity(from: tail, sessionID: id)
+            let activity = parseActivity(from: tail, sessionID: id, preferLatestObservation: true)
+            // Capture the title's session identity during the same source
+            // read, before the asynchronous agent-link worker can lag behind.
+            let titleDigest = verifiedTitleHeaderDigest(file, id: id, expected: expectedStamp)
             // Matching a new start to the previously observed file establishes
             // its provenance, not whether the turn is still running now.
             if state.terminalUncertain || tail.utf8.last != 0x0a { result.isPartial = true }
             let recoveredUnconfirmed = fresh != nil || recovered != nil || state.terminalUncertain || tail.utf8.last != 0x0a
             let progress = recoveredUnconfirmed ? nil : MonitoredTask.progress(for: steps)
             let unconfirmed = recoveredUnconfirmed || now.timeIntervalSince(modified) >= Self.maximumConfirmedAge
-            if title.isEmpty, let record = try? readUnindexedSession(file, id: id),
+            if !hasTitle, let record = try? readUnindexedSession(file, id: id),
                record.device == expectedStamp.device, record.inode == expectedStamp.inode,
                let reference = record.subagent, let derived = subagentTitle(reference, sessions: sessions) {
                 candidateSubagentTitles[id] = CandidateSubagentTitle(parentID: reference.parentID, title: derived,
@@ -343,8 +376,10 @@ struct CodexTaskReader {
             result.tasks.append(MonitoredTask(
                 id: id,
                 provider: .codex,
-                title: title.isEmpty ? tr("Задача Codex", "Codex task") : title,
-                activity: unconfirmed ? tr("Статус не подтверждён", "Status unconfirmed") : (activity.isEmpty ? tr("Выполняется", "Working") : activity),
+                title: hasTitle ? title : tr("Задача Codex", "Codex task"),
+                // Rollout records may describe completed or approval-pending calls.
+                // They do not establish which operation is running now.
+                activity: unconfirmed ? tr("Статус не подтверждён", "Status unconfirmed") : "",
                 isActive: !unconfirmed,
                 progress: progress,
                 progressKind: progress == nil ? .none : .exact,
@@ -356,7 +391,9 @@ struct CodexTaskReader {
                 planConfirmed: !recoveredUnconfirmed && plan.confirmed,
                 lastKnownActivity: activity.isEmpty ? nil : activity,
                 lastActivityIdentityConfirmed: true,
-                lastActivityFileIdentity: CodexFileIdentity(device: expectedStamp.device, inode: expectedStamp.inode)
+                lastActivityFileIdentity: CodexFileIdentity(device: expectedStamp.device, inode: expectedStamp.inode),
+                titleIsFallback: !hasTitle,
+                verifiedTitleHeaderDigest: titleDigest
             ))
             visibleMetadataStamps[id] = CodexSubagentMetadataWorker.Stamp(attributes)
             if let expectedAgentStamp, expectedAgentStamp.device == expectedStamp.device,
@@ -384,6 +421,7 @@ struct CodexTaskReader {
                     result.terminalEvidence[id] = CodexTerminalEvidence(
                         file: CodexFileIdentity(device: ending.identity.device, inode: ending.identity.inode),
                         startKey: ending.startKey)
+                    if let activity = ending.activity { result.terminalActivities[id] = activity }
                     if ending.interrupted { result.interruptedIDs.insert(id) }
                     if let events = ending.toolEvents { result.toolEvents[id] = events }
                 }
@@ -398,12 +436,13 @@ struct CodexTaskReader {
         for (id, hint) in uncertain.hints where !previouslyObserved.contains(id) {
             guard let session = sessions[id], session.string("thread_name") != "Guardian review" else { continue }
             let title = session.string("thread_name")
+            let hasTitle = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             result.tasks.append(MonitoredTask(
                 id: id, provider: .codex,
-                title: title.isEmpty ? tr("Задача Codex", "Codex task") : title,
+                title: hasTitle ? title : tr("Задача Codex", "Codex task"),
                 activity: tr("Статус не подтверждён", "Status unconfirmed"),
                 isActive: false, progress: nil, progressKind: .none, steps: [],
-                updatedAt: hint.modified, isUnconfirmed: true, planConfirmed: false
+                updatedAt: hint.modified, isUnconfirmed: true, planConfirmed: false, titleIsFallback: !hasTitle
             ))
         }
         for id in extra.ids {
@@ -459,6 +498,9 @@ struct CodexTaskReader {
                         state.terminalDate.map { $0 >= since } ?? false
                     } ?? true
                     if recognized {
+                        let digest = verifiedTitleHeaderDigest(file, id: id, expected: stamp)
+                        let activity = digest == record.headerDigest
+                            ? lastObservationBeforeTerminal(in: record.tail, id: id, turn: state.turnID) : nil
                         beforeUnindexedTerminalRecheckForTests?(id)
                         guard unindexedFileUnchanged(record, at: file) else {
                             result.isPartial = true
@@ -468,6 +510,11 @@ struct CodexTaskReader {
                         result.terminalEvidence[id] = CodexTerminalEvidence(
                             file: CodexFileIdentity(device: record.device, inode: record.inode),
                             startKey: state.startKey)
+                        if let digest, digest == record.headerDigest {
+                            result.terminalActivities[id] = CodexTerminalActivity(
+                                file: CodexFileIdentity(device: record.device, inode: record.inode),
+                                startKey: state.startKey, headerDigest: digest, activity: activity)
+                        }
                         if interrupted { result.interruptedIDs.insert(id) }
                         if previouslyObserved.contains(id), let observedSince {
                             result.toolEvents[id] = CodexToolEventParser.parse(tail: record.tail, since: observedSince, now: now)
@@ -482,7 +529,10 @@ struct CodexTaskReader {
                 }
                 let plan = CodexPlanParser.parse(record.tail)
                 let steps = plan.steps
-                let detail = parseActivity(from: record.tail, sessionID: id)
+                let detail = parseActivity(from: record.tail, sessionID: id, preferLatestObservation: true)
+                let candidateDigest = verifiedTitleHeaderDigest(file, id: id, expected: stamp)
+                let titleDigest = candidateDigest == record.headerDigest && unindexedFileUnchanged(record, at: file)
+                    ? candidateDigest : nil
                 let status = tr("Статус не подтверждён", "Status unconfirmed")
                 if let reference = record.subagent, let derived = subagentTitle(reference, sessions: sessions) {
                     candidateSubagentTitles[id] = CandidateSubagentTitle(parentID: reference.parentID, title: derived,
@@ -506,7 +556,9 @@ struct CodexTaskReader {
                     planConfirmed: plan.confirmed,
                     lastKnownActivity: detail.isEmpty ? nil : detail,
                     lastActivityIdentityConfirmed: true,
-                    lastActivityFileIdentity: CodexFileIdentity(device: record.device, inode: record.inode)
+                    lastActivityFileIdentity: CodexFileIdentity(device: record.device, inode: record.inode),
+                    titleIsFallback: true,
+                    verifiedTitleHeaderDigest: titleDigest
                 ))
                 visibleMetadataStamps[id] = stamp
                 if visibleAgentStamps.count < 2_048 {
@@ -586,6 +638,7 @@ struct CodexTaskReader {
                let index = result.tasks.firstIndex(where: { $0.id == id }) {
                 result.tasks[index].title = candidate.title
                 result.tasks[index].usesDerivedCodexParentTitle = true
+                result.tasks[index].titleIsFallback = false
             }
         }
         // Pending metadata alone does not make the separately visible tasks
@@ -695,6 +748,23 @@ struct CodexTaskReader {
         return inconsistent ? nil : terminal
     }
 
+    // The returned observation precedes a matching terminal and is never
+    // presented as proof that an operation is still running.
+    private func lastObservationBeforeTerminal(in tail: String, id: String, turn: String) -> String? {
+        guard Self.recoveredTerminal(in: tail, id: id, turn: turn) != nil else { return nil }
+        let lines = tail.split(whereSeparator: \.isNewline)
+        guard let ending = lines.indices.reversed().first(where: { index in
+            guard let record = FileHelpers.jsonObject(lines[index]), record.string("type") == "event_msg",
+                  let payload = record.object("payload"),
+                  ["task_complete", "turn_complete", "turn_aborted"].contains(payload.string("type")),
+                  payload.string("turn_id") == turn else { return false }
+            return payload.string("thread_id").isEmpty || payload.string("thread_id") == id
+        }) else { return nil }
+        let prefix = lines[..<ending].joined(separator: "\n")
+        let activity = parseActivity(from: prefix, sessionID: id, preferLatestObservation: true)
+        return activity.isEmpty ? nil : activity
+    }
+
     private static func hasRecoveredStart(in tail: String, id: String, turn: String) -> Bool {
         guard !turn.isEmpty else { return false }
         var current = ""
@@ -720,7 +790,7 @@ struct CodexTaskReader {
         CodexPlanParser.parse(tail).steps
     }
 
-    func parseActivity(from tail: String, sessionID: String? = nil) -> String {
+    func parseActivity(from tail: String, sessionID: String? = nil, preferLatestObservation: Bool = false) -> String {
         func decodedJSONContains(_ line: Substring, _ value: String) -> Bool {
             guard line.contains("\\u"), let record = FileHelpers.jsonObject(line) else { return false }
             var pending: [Any] = [record]
@@ -753,7 +823,9 @@ struct CodexTaskReader {
         var turnID = ""
         var hasVisibleTurnStart = false
         var turnStartIndex: Int?
-        var activeCalls: [String: (title: String, order: Int)] = [:]
+        var activeCalls: [String: (title: String, order: Int, index: Int)] = [:]
+        var latestCompletedCall: (title: String, index: Int)?
+        var latestOpaqueActionIndex = -1
         var seenCallIDs: Set<String> = []
         var callOrder = 0
         var callTrackingReliable = true
@@ -765,6 +837,7 @@ struct CodexTaskReader {
                 if hasVisibleTurnStart {
                     activeCalls.removeAll()
                     callTrackingReliable = false
+                    latestOpaqueActionIndex = lineIndex
                 }
                 continue
             }
@@ -787,6 +860,8 @@ struct CodexTaskReader {
                 hasVisibleTurnStart = !eventTurnID.isEmpty
                 turnStartIndex = hasVisibleTurnStart ? lineIndex : nil
                 activeCalls.removeAll()
+                latestCompletedCall = nil
+                latestOpaqueActionIndex = -1
                 seenCallIDs.removeAll()
                 callOrder = 0
                 callTrackingReliable = true
@@ -846,6 +921,7 @@ struct CodexTaskReader {
                 if couldMatch && !duplicateFigma &&
                    (!matches || (itemType != "Reasoning" && itemType != "AgentMessage")) {
                     latestOtherItemIndex = lineIndex
+                    if latestFigma?.index != lineIndex { latestOpaqueActionIndex = lineIndex }
                 }
             }
             if hasVisibleTurnStart && callTrackingReliable && recordType == "response_item" {
@@ -863,8 +939,13 @@ struct CodexTaskReader {
                     if callID.isEmpty || callID.utf8.count > 256 {
                         activeCalls.removeAll()
                         callTrackingReliable = false
+                        latestOpaqueActionIndex = lineIndex
                     } else {
-                        activeCalls.removeValue(forKey: callID)
+                        if let completed = activeCalls.removeValue(forKey: callID) {
+                            latestCompletedCall = (completed.title, lineIndex)
+                        } else {
+                            latestOpaqueActionIndex = lineIndex
+                        }
                         seenCallIDs.insert(callID)
                     }
                 } else if kind == "function_call", payload.string("namespace") == "mcp__cua_repl",
@@ -879,9 +960,12 @@ struct CodexTaskReader {
                         let title = FileHelpers.normalized(rawTitle, limit: 4_096)
                         if !title.isEmpty {
                             callOrder += 1
-                            activeCalls[callID] = (title, callOrder)
+                            activeCalls[callID] = (title, callOrder, lineIndex)
                         }
                     }
+                    if activeCalls[callID] == nil { latestOpaqueActionIndex = lineIndex }
+                } else if kind == "function_call" {
+                    latestOpaqueActionIndex = lineIndex
                 }
                 if seenCallIDs.count > 4_096 {
                     activeCalls.removeAll()
@@ -940,6 +1024,30 @@ struct CodexTaskReader {
                     latestSummaryIndex = lineIndex
                 }
             }
+        }
+        if preferLatestObservation {
+            guard hasVisibleTurnStart else { return "" }
+            var candidates: [(index: Int, text: String)] = []
+            if latestSummaryIndex >= 0 { candidates.append((latestSummaryIndex, latestSummary)) }
+            if latestCommentaryIndex >= 0 { candidates.append((latestCommentaryIndex, latestCommentary)) }
+            if callTrackingReliable, figmaTrackingReliable, let latestFigma {
+                candidates.append((latestFigma.index, tr("Действие в Figma: ", "Figma action: ") + latestFigma.description))
+            }
+            if callTrackingReliable, let latestCompletedCall {
+                candidates.append((latestCompletedCall.index, tr("Ответ инструмента: ", "Tool response: ") + latestCompletedCall.title))
+            }
+            if callTrackingReliable, let turnStartIndex {
+                let earlierStart = min(turnStartIndex + 1, activeWindowStart)
+                let earlierLines = lines[earlierStart..<activeWindowStart]
+                for (callID, active) in activeCalls {
+                    if !earlierLines.contains(where: { $0.contains(callID) || decodedJSONContains($0, callID) }) {
+                        candidates.append((active.index, active.title))
+                    }
+                }
+            }
+            guard let latest = candidates.max(by: { $0.index < $1.index }),
+                  latest.index > latestOpaqueActionIndex else { return "" }
+            return FileHelpers.normalized(latest.text, limit: 600)
         }
         if hasVisibleTurnStart && callTrackingReliable, let turnStartIndex {
             let earlierStart = min(turnStartIndex + 1, activeWindowStart)
@@ -1331,7 +1439,8 @@ struct CodexTaskReader {
         let identity = CodexVerifiedAgentIdentity(file: CodexFileIdentity(device: before.device, inode: before.inode),
                                                   headerDigest: header.headerDigest,
                                                   parentID: header.parentID?.lowercased(),
-                                                  isRoot: header.rootClassification != nil)
+                                                  isRoot: header.rootClassification != nil,
+                                                  nickname: header.nickname)
         return AgentProofRead(identity: identity, stamp: before)
     }
 
@@ -1449,7 +1558,15 @@ struct CodexTaskReader {
         return (accepted, partial, batch.childIDs)
     }
 
-    private func readSubagentParent(_ url: URL, id: String) throws -> (parentID: String?, rootClassification: String?, device: UInt64, inode: UInt64, size: UInt64, headerDigest: Data) {
+    private func verifiedTitleHeaderDigest(_ url: URL, id: String,
+                                           expected: CodexSubagentMetadataWorker.Stamp) -> Data? {
+        guard let header = try? readSubagentParent(url, id: id),
+              header.device == expected.device, header.inode == expected.inode,
+              header.size >= expected.size, currentIdentity(of: url, matches: expected) else { return nil }
+        return header.headerDigest
+    }
+
+    private func readSubagentParent(_ url: URL, id: String) throws -> (parentID: String?, rootClassification: String?, device: UInt64, inode: UInt64, size: UInt64, headerDigest: Data, nickname: String?) {
         let descriptor = try openSessionFile(url)
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
@@ -1467,9 +1584,10 @@ struct CodexTaskReader {
         var after = stat()
         guard fstat(descriptor, &after) == 0, before.st_dev == after.st_dev, before.st_ino == after.st_ino,
               after.st_size >= before.st_size else { throw CocoaError(.fileReadUnknown) }
-        return (subagentReference(payload, id: id)?.parentID, confirmedSubagentRoot(payload),
+        let reference = subagentReference(payload, id: id)
+        return (reference?.parentID, confirmedSubagentRoot(payload),
                 UInt64(bitPattern: Int64(after.st_dev)), UInt64(after.st_ino), UInt64(after.st_size),
-                Data(SHA256.hash(data: originalHeader)))
+                Data(SHA256.hash(data: originalHeader)), reference?.nickname)
     }
 
     private func verifyAmbiguousRoot(id: String, files: [URL]) -> Bool {
@@ -1521,7 +1639,11 @@ struct CodexTaskReader {
             payload.object("source")?.object("subagent")?.object("thread_spawn") != nil
         let source = payload.string("source")
         let classifiedCLIChild = source == "cli" && payload.string("thread_source") == "subagent"
-        guard ["exec", "vscode"].contains(source) || classifiedCLIChild || subagent != nil || unconfirmedSubagent else { return nil }
+        // A root CLI session can also be live while its index entry is absent.
+        // Require the same strict root classification used for agent links.
+        let classifiedCLIRoot = source == "cli" && confirmedSubagentRoot(payload) != nil
+        guard ["exec", "vscode"].contains(source) || classifiedCLIChild || classifiedCLIRoot ||
+                subagent != nil || unconfirmedSubagent else { return nil }
         let end = try handle.seekToEnd()
         guard end == UInt64(before.st_size) else { throw CocoaError(.fileReadUnknown) }
         let count = min(end, UInt64(262_144))

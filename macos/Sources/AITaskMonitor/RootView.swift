@@ -175,7 +175,7 @@ struct RootView: View {
                             .padding(.bottom, 6)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        if task.codexAgentCountAtTitle, let count = task.codexAgentCountLabel(includingStatus: false) {
+                        if task.codexAgentCountAtTitle, let count = task.codexAgentCountLabel {
                             HStack(alignment: .firstTextBaseline, spacing: 0) {
                                 TruncatingText(text: task.title, font: .systemFont(ofSize: 16, weight: .semibold), color: .labelColor)
                                     .frame(maxWidth: measuredTaskLabelWidth(task.title, font: .systemFont(ofSize: 16, weight: .semibold)), minHeight: 18, alignment: .leading)
@@ -204,12 +204,9 @@ struct RootView: View {
                         }
                     }
                     if !task.displayedActivity.isEmpty {
-                        ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive, fontSize: 11.5)
+                        ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 11.5)
                             .padding(.top, 2)
                     }
-                }
-                if let status = task.codexAgentStatusLabel {
-                    Text(status).font(.system(size: 11.5)).foregroundStyle(MonitorTheme.secondary)
                 }
                 if let planNote = task.planStatusNote {
                     Text(planNote).font(.system(size: 11.5))
@@ -267,9 +264,8 @@ struct RootView: View {
         let selected = tasks.isEmpty ? nil : tasks[min(store.compactSelectedIndex, tasks.count - 1)]
         let loopExtra: CGFloat = selected?.loopWarning == nil ? 0 : 64
         let planExtra: CGFloat = selected?.planStatusNote == nil ? 0 : 22
-        let agentStatusExtra: CGFloat = selected?.codexAgentStatusLabel == nil ? 0 : 22
         let agentStepExtra: CGFloat = selected?.compactExtraAgentStepLabel == nil ? 0 : 18
-        return base + sourceExtra + loopExtra + planExtra + agentStatusExtra + agentStepExtra
+        return base + sourceExtra + loopExtra + planExtra + agentStepExtra
     }
 }
 
@@ -292,6 +288,24 @@ private struct TitleAction: View {
         .help(label)
         .accessibilityLabel(label)
     }
+}
+
+func compactWindowFrame(size: NSSize, anchoredAt anchor: NSPoint, visibleFrame: NSRect?) -> NSRect {
+    var frame = NSRect(x: anchor.x - size.width, y: anchor.y - size.height,
+                       width: size.width, height: size.height)
+    guard let visibleFrame, !visibleFrame.isEmpty else { return frame }
+    if size.width <= visibleFrame.width {
+        frame.origin.x = min(max(frame.minX, visibleFrame.minX), visibleFrame.maxX - size.width)
+    } else {
+        frame.origin.x = visibleFrame.minX
+    }
+    if size.height <= visibleFrame.height {
+        frame.origin.y = min(max(frame.minY, visibleFrame.minY), visibleFrame.maxY - size.height)
+    } else {
+        // The title bar remains reachable when the content exceeds the screen.
+        frame.origin.y = visibleFrame.maxY - size.height
+    }
+    return frame
 }
 
 private struct WindowConfigurator: NSViewRepresentable {
@@ -342,19 +356,24 @@ private struct WindowConfigurator: NSViewRepresentable {
         if window.frame.size != size {
             window.minSize = .zero
             window.maxSize = NSSize(width: 10_000, height: 10_000)
-            var frame = window.frame
-            frame.origin.y = frame.maxY - size.height
-            frame.size = size
+            let oldFrame = window.frame
+            let targetAnchor = anchor ?? NSPoint(x: oldFrame.maxX, y: oldFrame.maxY)
+            var frame: NSRect
+            if isCompact {
+                frame = compactWindowFrame(size: size, anchoredAt: targetAnchor,
+                                           visibleFrame: (window.screen ?? NSScreen.main)?.visibleFrame)
+            } else {
+                frame = oldFrame
+                frame.origin.y = frame.maxY - size.height
+                frame.size = size
+            }
             window.setFrame(frame, display: true)
-        }
-        if let anchor {
-            window.setFrameOrigin(NSPoint(x: anchor.x - window.frame.width, y: anchor.y))
         }
         window.minSize = isCompact ? size : NSSize(width: 500, height: 500)
         window.maxSize = isCompact ? size : NSSize(width: 900, height: 1_000)
         coordinator.wasCompact = isCompact
         coordinator.expectedSize = isCompact ? size : nil
-        coordinator.anchor = isCompact ? NSPoint(x: window.frame.maxX, y: window.frame.minY) : nil
+        coordinator.anchor = isCompact ? NSPoint(x: window.frame.maxX, y: window.frame.maxY) : nil
     }
 
     final class HoverActivationView: NSView {
@@ -437,7 +456,7 @@ private struct WindowConfigurator: NSViewRepresentable {
                 guard let self, let window, !self.isApplying, self.wasCompact,
                       let size = self.expectedSize, abs(window.frame.width - size.width) < 0.5,
                       abs(window.frame.height - size.height) < 0.5 else { return }
-                self.anchor = NSPoint(x: window.frame.maxX, y: window.frame.minY)
+                self.anchor = NSPoint(x: window.frame.maxX, y: window.frame.maxY)
             }
         }
 

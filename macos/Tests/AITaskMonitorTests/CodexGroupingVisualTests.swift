@@ -28,11 +28,12 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertFalse(task.codexAgentCountAtTitle)
         XCTAssertEqual(task.compactProgressLabel, "Этап 2 из 3 (3 агента)")
         XCTAssertNil(task.compactExtraAgentStepLabel)
-        XCTAssertEqual(task.codexAgentStatusLabel, "Статус агентов не подтверждён")
+        XCTAssertEqual(task.codexAgentCountLabel, "(3 агента)")
+        XCTAssertEqual(task.codexAgentWorkingLabel, "Работают 3 агента")
         task.codexAgentCountUnconfirmed = true
-        XCTAssertEqual(task.codexAgentStatusLabel, "Число и статус агентов не подтверждены")
+        XCTAssertEqual(task.codexAgentCountLabel, "(3 агента)")
         task.codexAgentsUnconfirmed = false
-        XCTAssertEqual(task.codexAgentStatusLabel, "Число агентов не подтверждено")
+        XCTAssertEqual(task.codexAgentCountLabel, "(3 агента)")
         task.codexAgentCountUnconfirmed = false
         task.codexAgentsUnconfirmed = true
 
@@ -55,14 +56,20 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertTrue(task.codexAgentCountAtTitle)
         task.isUnconfirmed = false
         task.codexAgentCount = 0
-        XCTAssertNil(task.codexAgentStatusLabel)
+        XCTAssertNil(task.codexAgentCountLabel)
         XCTAssertNil(task.compactAgentStepLabel)
         AppLanguage.previewOverride = .en
         task.codexAgentCount = 1
         task.progressBasis = .steps
         XCTAssertEqual(task.compactProgressLabel, "Step 3 of 3 (1 agent)")
+        XCTAssertEqual(task.codexAgentWorkingLabel, "1 agent working")
         task.codexAgentCount = 2
         XCTAssertEqual(task.compactProgressLabel, "Step 3 of 3 (2 agents)")
+        AppLanguage.previewOverride = .ru
+        task.codexAgentCount = 21
+        XCTAssertEqual(task.codexAgentWorkingLabel, "Работает 21 агент")
+        task.codexAgentCount = 11
+        XCTAssertEqual(task.codexAgentWorkingLabel, "Работают 11 агентов")
     }
 
     #if DEBUG
@@ -103,7 +110,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         task.isUnconfirmed = true
         store.testReplacePreviewTasks([task])
         XCTAssertEqual(try placement(), .title)
-        XCTAssertEqual(store.tasks.first?.codexAgentStatusLabel, task.codexAgentStatusLabel)
+        XCTAssertEqual(store.tasks.first?.codexAgentCountLabel, task.codexAgentCountLabel)
         task.isUnconfirmed = false
         task.steps[1].status = .active
         store.testReplacePreviewTasks([task])
@@ -113,9 +120,69 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertEqual(try placement(), .step("third"))
         store.toggleCodexGroup(task.id)
         XCTAssertEqual(try placement(), .hidden)
-        XCTAssertEqual(CodexAgentList.expandedHeight(for: 1), 72)
-        XCTAssertEqual(CodexAgentList.expandedHeight(for: 3), 192)
-        XCTAssertEqual(CodexAgentList.expandedHeight(for: 100), 192)
+        XCTAssertEqual(CodexAgentList.expandedHeight(for: [agent]), 28)
+        XCTAssertEqual(CodexAgentList.expandedHeight(for: Array(repeating: agent, count: 3)), 78)
+        XCTAssertEqual(CodexAgentList.expandedHeight(for: Array(repeating: agent, count: 100)), 192)
+        var withWarning = agent
+        withWarning.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+        XCTAssertEqual(CodexAgentList.expandedHeight(for: [withWarning]), 192)
+    }
+
+    @MainActor
+    func testLongStepAndAgentDisclosureShareOneLine() throws {
+        guard ProcessInfo.processInfo.environment["AITM_SYNTHETIC_REQUIRED"] == "1" else {
+            throw XCTSkip("Requires the isolated hosted runner")
+        }
+        let root = try claudeSyntheticDirectory(prefix: "aitm-agent-step-line-")
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let title = String(repeating: "A long step title for layout inspection ", count: 5)
+        let agent = CodexAgentDetail(id: "agent", title: "Assistant", activity: "Observed action",
+                                     isActive: false, isUnconfirmed: true)
+        let task = MonitoredTask(id: "synthetic", provider: .codex, title: "Task", activity: "",
+            isActive: true, progress: nil, progressKind: .none,
+            steps: [TaskStep(title: title, status: .active)], updatedAt: .distantPast,
+            codexAgentCount: 1, codexAgents: [agent])
+        let store = TaskStore(codexReader: CodexTaskReader(codexHome: root.appendingPathComponent("missing-codex")),
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("missing-claude")),
+                              previewTasks: [task])
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let size = NSSize(width: 360, height: 400)
+        let hosting = NSHostingView(rootView: SyntheticAgentTaskCard().environmentObject(store))
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        window.orderFrontRegardless()
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        hosting.layoutSubtreeIfNeeded()
+        func findField(_ view: NSView) -> TruncatingTextField? {
+            if let field = view as? TruncatingTextField, field.stringValue == title { return field }
+            return view.subviews.lazy.compactMap { findField($0) }.first
+        }
+        var elements: [any NSAccessibilityProtocol] = []
+        var visited: Set<ObjectIdentifier> = []
+        func collect(_ value: Any, depth: Int = 0) {
+            guard depth < 40, let item = value as? any NSAccessibilityProtocol,
+                  visited.insert(ObjectIdentifier(item as AnyObject)).inserted else { return }
+            elements.append(item)
+            for child in item.accessibilityChildren() ?? [] { collect(child, depth: depth + 1) }
+        }
+        collect(hosting)
+        guard elements.count > 1 else { throw XCTSkip("The runner does not expose the synthetic accessibility tree") }
+        let button = try XCTUnwrap(elements.first { $0.accessibilityLabel() == "Show task assistants: Task" })
+        let field = try XCTUnwrap(findField(hosting))
+        let buttonFrame = hosting.convert(window.convertFromScreen(button.accessibilityFrame()), from: nil)
+        let fieldFrame = field.convert(field.bounds, to: hosting)
+        XCTAssertEqual(fieldFrame.midY, buttonFrame.midY, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(buttonFrame.minX, fieldFrame.maxX - 1)
+        XCTAssertLessThanOrEqual(buttonFrame.maxX, hosting.bounds.maxX + 1)
+        XCTAssertLessThan(fieldFrame.width, measuredTaskLabelWidth(title, font: try XCTUnwrap(field.font)))
+        XCTAssertEqual(field.accessibilityHelp(), title)
     }
 
     @MainActor
@@ -124,8 +191,9 @@ final class CodexGroupingVisualTests: XCTestCase {
             throw XCTSkip("Requires the isolated hosted runner")
         }
         let root = try claudeSyntheticDirectory(prefix: "aitm-agent-scroll-")
+        let longAction = "Last action 9 " + String(repeating: "very long observed detail ", count: 12)
         let agents = (1...9).map { number in
-            CodexAgentDetail(id: "agent-\(number)", title: "Assistant \(number)", activity: "Last action \(number)",
+            CodexAgentDetail(id: "agent-\(number)", title: "Assistant \(number)", activity: number == 9 ? longAction : "Last action \(number)",
                              isActive: false, isUnconfirmed: true)
         }
         let task = MonitoredTask(id: "synthetic", provider: .codex, title: "Task", activity: "",
@@ -154,12 +222,12 @@ final class CodexGroupingVisualTests: XCTestCase {
         func scrollViews(in view: NSView) -> [NSScrollView] {
             ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
         }
-        func findLastAgent(in view: NSView) -> TruncatingTextField? {
-            if let field = view as? TruncatingTextField, field.stringValue == "Assistant 9" { return field }
-            return view.subviews.lazy.compactMap { findLastAgent(in: $0) }.first
+        func findField(_ text: String, in view: NSView) -> TruncatingTextField? {
+            if let field = view as? TruncatingTextField, field.stringValue == text { return field }
+            return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
         }
         func lastAgentIsVisible(in scroll: NSScrollView) -> Bool {
-            guard let document = scroll.documentView, let label = findLastAgent(in: document) else { return false }
+            guard let document = scroll.documentView, let label = findField("Assistant 9", in: document) else { return false }
             let visible = scroll.contentView.convert(scroll.contentView.bounds, to: hosting)
             let bounds = label.convert(label.bounds, to: hosting)
             return !bounds.isEmpty && visible.intersection(bounds).height >= bounds.height - 1
@@ -181,6 +249,14 @@ final class CodexGroupingVisualTests: XCTestCase {
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(clip.bounds.origin.y, bottomY, accuracy: 1)
         XCTAssertTrue(lastAgentIsVisible(in: scroll), "The last assistant must be visible at the end of the plan")
+        let name = try XCTUnwrap(findField("Assistant 9", in: document))
+        let observed = try XCTUnwrap(findField(tr("Последнее: ", "Last: ") + longAction, in: document))
+        let nameRect = name.convert(name.bounds, to: hosting)
+        let observedRect = observed.convert(observed.bounds, to: hosting)
+        XCTAssertEqual(nameRect.midY, observedRect.midY, accuracy: 2, "The last record stays on the agent's line")
+        XCTAssertGreaterThanOrEqual(observedRect.minX, nameRect.maxX)
+        XCTAssertLessThan(observedRect.width, measuredTaskLabelWidth(observed.stringValue, font: try XCTUnwrap(observed.font)))
+        XCTAssertEqual(observed.accessibilityHelp(), observed.stringValue, "The truncated record remains available as a hint")
         var refreshed = task
         refreshed.steps = task.steps.map { TaskStep(title: $0.title, status: $0.status) }
         XCTAssertNotEqual(refreshed.steps.map(\.id), task.steps.map(\.id))
@@ -297,7 +373,7 @@ final class CodexGroupingVisualTests: XCTestCase {
                     let item = try XCTUnwrap(grouped.first)
                     XCTAssertEqual(grouped.count, 1)
                     if scenario == "unavailable" {
-                        XCTAssertTrue(item.displayedActivity.contains(tr("Последнее:", "Last:")))
+                        XCTAssertEqual(item.displayedActivity, tr("Последнее: Проверка обработки ошибок", "Last: Checking error handling"))
                     } else {
                         XCTAssertEqual(item.codexAgentCount, scenario == "many-agents" ? 9 : 3)
                         XCTAssertEqual(item.title, title)

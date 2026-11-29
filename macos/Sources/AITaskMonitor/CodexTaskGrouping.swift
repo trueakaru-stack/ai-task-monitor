@@ -159,8 +159,8 @@ enum CodexTaskGrouping {
         func details(for childIDs: Set<String>) -> [CodexAgentDetail] {
             childIDs.sorted().compactMap { id in
                 guard let child = byID[id]?.first else { return nil }
-                let activity = (!child.isUnconfirmed || child.lastActivityIdentityConfirmed == true)
-                    ? (child.lastKnownActivity ?? child.activity) : child.activity
+                let activity = child.lastActivityIdentityConfirmed == true
+                    ? (child.lastKnownActivity ?? (!child.isUnconfirmed ? child.activity : "")) : ""
                 return CodexAgentDetail(id: child.id, title: child.title, activity: activity,
                                         isActive: child.isActive && !child.isUnconfirmed,
                                         isUnconfirmed: child.isUnconfirmed, loopWarning: child.loopWarning)

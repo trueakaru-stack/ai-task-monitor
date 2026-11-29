@@ -245,7 +245,7 @@ final class CodexRevertSafetyTests: XCTestCase {
     }
 
     @MainActor
-    func testFirstAmbiguousThreadDisplaysPartialWarningAlongsideConfirmedNeighbor() throws {
+    func testFirstAmbiguousThreadKeepsConfirmedNeighborWithoutGeneralWarning() throws {
         try withRoot { root in
             let codex = root.appendingPathComponent("codex", isDirectory: true)
             let sessions = codex.appendingPathComponent("sessions", isDirectory: true)
@@ -262,7 +262,7 @@ final class CodexRevertSafetyTests: XCTestCase {
             waitForCodexRead(store)
             XCTAssertTrue(store.codexPartiallyUnavailable)
             XCTAssertFalse(store.unavailableSources.contains(.codex))
-            XCTAssertTrue(store.unavailableMessage.contains("Codex"))
+            XCTAssertFalse(store.unavailableMessage.contains("Codex"))
             XCTAssertTrue(store.tasks.contains { $0.id == other && $0.isActive && !$0.isUnconfirmed })
             XCTAssertFalse(store.tasks.contains { $0.id == thread })
             try FileManager.default.removeItem(at: old)
@@ -275,7 +275,7 @@ final class CodexRevertSafetyTests: XCTestCase {
     }
 
     @MainActor
-    func testFirstCompressedOnlyDisplaysPartialWarningWhenNoCardWasObserved() throws {
+    func testFirstCompressedOnlyAvoidsClaimingAnyObservedCard() throws {
         try withRoot { root in
             let codex = root.appendingPathComponent("codex", isDirectory: true)
             let sessions = codex.appendingPathComponent("sessions", isDirectory: true)
@@ -290,7 +290,7 @@ final class CodexRevertSafetyTests: XCTestCase {
             XCTAssertTrue(store.codexPartiallyUnavailable)
             XCTAssertFalse(store.unavailableSources.contains(.codex))
             XCTAssertTrue(store.tasks.isEmpty)
-            XCTAssertTrue(store.unavailableMessage.contains("Codex"))
+            XCTAssertFalse(store.unavailableMessage.contains("Codex"))
         }
     }
 

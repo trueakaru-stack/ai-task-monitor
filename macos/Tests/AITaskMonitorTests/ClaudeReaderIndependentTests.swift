@@ -40,6 +40,25 @@ final class ClaudeReaderIndependentTests: XCTestCase {
                           observedSince: since.map { base.addingTimeInterval($0) })
     }
 
+    func testAttemptAndCompletedHookAreNotShownAsCurrentOperations() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        var pending = event(1, "PreToolUse")
+        pending["activity"] = "tool"
+        pending["tool_name"] = "Bash"
+        var finished = event(2, "PostToolUse")
+        finished["activity"] = "tool"
+        finished["tool_name"] = "Bash"
+        let during = try XCTUnwrap(snapshot([event(0, "UserPromptSubmit"), pending], now: 3).tasks.first)
+        XCTAssertTrue(during.isActive)
+        XCTAssertEqual(during.displayedActivity, "Last: Tool requested: Bash", "PreToolUse can precede an approval")
+        let after = try XCTUnwrap(snapshot([event(0, "UserPromptSubmit"), pending, finished], now: 3).tasks.first)
+        XCTAssertTrue(after.isActive)
+        XCTAssertEqual(after.displayedActivity, "Last: Tool response: Bash", "A completed tool is not the current operation")
+        let retained = try XCTUnwrap(TaskSnapshotMerger.merge(previous: [after], current: [], terminalIDs: []).first)
+        XCTAssertEqual(retained.displayedActivity, "", "A read failure must not reuse an unverified record")
+    }
+
     func testFutureStopSuppressesTerminalAcrossTolerance() throws {
         for offset in [0.001, 1.0, 60.0, 60.001] {
             let result = try snapshot([event(0, "UserPromptSubmit"), event(offset, "Stop", active: false)], now: 0, since: 0)

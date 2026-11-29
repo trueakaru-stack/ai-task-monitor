@@ -57,6 +57,13 @@ struct CodexAgentDetail: Identifiable, Codable, Equatable {
     let isActive: Bool
     let isUnconfirmed: Bool
     var loopWarning: LoopWarning?
+
+    var displayedActivity: String {
+        guard !activity.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !activity.hasPrefix("Статус не подтверждён"),
+              !activity.hasPrefix("Status unconfirmed") else { return "" }
+        return tr("Последнее: ", "Last: ") + activity
+    }
 }
 
 struct CodexFileIdentity: Codable, Hashable {
@@ -115,12 +122,14 @@ struct MonitoredTask: Identifiable, Codable, Equatable {
     var lastActivityIdentityConfirmed: Bool? = nil
     var lastActivityFileIdentity: CodexFileIdentity? = nil
     var usesDerivedCodexParentTitle: Bool? = nil
+    var titleIsFallback: Bool? = nil
+    var verifiedTitleHeaderDigest: Data? = nil
 
     var compactSelectionKey: CompactTaskSelectionKey {
         CompactTaskSelectionKey(provider: provider, id: id, file: lastActivityFileIdentity, startKey: startKey)
     }
 
-    func codexAgentCountLabel(includingStatus: Bool) -> String? {
+    private var codexAgentCountWords: (count: Int, russian: String, english: String)? {
         guard let count = codexAgentCount, count > 0 else { return nil }
         let lastHundred = count % 100, last = count % 10
         let russian: String
@@ -129,41 +138,28 @@ struct MonitoredTask: Identifiable, Codable, Equatable {
         else if (2...4).contains(last) { russian = "агента" }
         else { russian = "агентов" }
         let english = count == 1 ? "agent" : "agents"
-        if includingStatus && codexAgentCountUnconfirmed == true && codexAgentsUnconfirmed == true {
-            return tr("(\(count) \(russian), число и статус не подтверждены)",
-                      "(\(count) \(english), count and status unconfirmed)")
-        }
-        if includingStatus && codexAgentCountUnconfirmed == true {
-            return tr("(\(count) \(russian), число не подтверждено)",
-                      "(\(count) \(english), count unconfirmed)")
-        }
-        if includingStatus && codexAgentsUnconfirmed == true {
-            return tr("(\(count) \(russian), статус не подтверждён)",
-                      "(\(count) \(english), status unconfirmed)")
-        }
-        return tr("(\(count) \(russian))", "(\(count) \(english))")
+        return (count, russian, english)
     }
 
-    var codexAgentCountLabel: String? { codexAgentCountLabel(includingStatus: true) }
-    var codexAgentStatusLabel: String? {
-        guard (codexAgentCount ?? 0) > 0 else { return nil }
-        if codexAgentCountUnconfirmed == true && codexAgentsUnconfirmed == true {
-            return tr("Число и статус агентов не подтверждены", "Agent count and status unconfirmed")
-        }
-        if codexAgentCountUnconfirmed == true {
-            return tr("Число агентов не подтверждено", "Agent count unconfirmed")
-        }
-        guard codexAgentsUnconfirmed == true else { return nil }
-        if codexAgentCount == 1 { return tr("Статус агента не подтверждён", "Agent status unconfirmed") }
-        return tr("Статус агентов не подтверждён", "Agent status unconfirmed")
+    var codexAgentCountLabel: String? {
+        guard let words = codexAgentCountWords else { return nil }
+        return tr("(\(words.count) \(words.russian))", "(\(words.count) \(words.english))")
+    }
+
+    var codexAgentWorkingLabel: String? {
+        guard let words = codexAgentCountWords else { return nil }
+        let singular = words.count % 10 == 1 && !(11...14).contains(words.count % 100)
+        let verb = singular ? "Работает" : "Работают"
+        return tr("\(verb) \(words.count) \(words.russian)", "\(words.count) \(words.english) working")
     }
 
     var displayedActivity: String {
-        guard provider == .codex, isUnconfirmed,
-              ["Статус не подтверждён", "Status unconfirmed"].contains(activity),
-              lastActivityIdentityConfirmed == true,
-              let last = lastKnownActivity, !last.isEmpty else { return activity }
-        return tr("Статус не подтверждён. Последнее: \(last)", "Status unconfirmed. Last: \(last)")
+        if provider != .codex && provider != .claude { return activity }
+        if !isUnconfirmed, (isActive || isWaiting), !activity.isEmpty,
+           !["Статус не подтверждён", "Status unconfirmed"].contains(activity) { return activity }
+        guard [.codex, .claude].contains(provider), lastActivityIdentityConfirmed == true,
+              let last = lastKnownActivity, !last.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        return tr("Последнее: ", "Last: ") + last
     }
 
     var planStatusNote: String? {
@@ -226,7 +222,7 @@ struct MonitoredTask: Identifiable, Codable, Equatable {
 
     var compactAgentStepLabel: String? {
         guard let step = activeAgentStepBaseLabel,
-              let count = codexAgentCountLabel(includingStatus: false) else { return nil }
+              let count = codexAgentCountLabel else { return nil }
         return step + " " + count
     }
 
@@ -313,17 +309,37 @@ enum TaskSnapshotMerger {
 
     static func merge(previous: [MonitoredTask], current: [MonitoredTask], terminalIDs: Set<String>) -> [MonitoredTask] {
         let currentIDs = Set(current.map(\.id))
-        var result = current
+        let previousCodex = Dictionary(grouping: previous.filter { $0.provider == .codex }, by: { $0.id })
+        let currentCodex = Dictionary(grouping: current.filter { $0.provider == .codex }, by: { $0.id })
+        var result = current.map { task -> MonitoredTask in
+            guard task.provider == .codex, task.titleIsFallback == true,
+                  currentCodex[task.id]?.count == 1,
+                  let old = previousCodex[task.id], old.count == 1,
+                  let file = task.lastActivityFileIdentity,
+                  task.lastActivityIdentityConfirmed == true,
+                  old[0].lastActivityIdentityConfirmed == true,
+                  old[0].lastActivityFileIdentity == file,
+                  let digest = task.verifiedTitleHeaderDigest, digest.count == 32,
+                  old[0].verifiedTitleHeaderDigest == digest,
+                  !task.startKey.isEmpty, task.startKey == old[0].startKey,
+                  old[0].titleIsFallback != true, old[0].usesDerivedCodexParentTitle != true,
+                  !old[0].title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return task }
+            var retained = task
+            retained.title = old[0].title
+            retained.titleIsFallback = false
+            return retained
+        }
         for task in previous where !currentIDs.contains(task.id) && !terminalIDs.contains(task.id) {
             var uncertain = task
             if uncertain.provider == .codex && uncertain.lastKnownActivity == nil &&
                 !task.activity.isEmpty && !["Статус не подтверждён", "Status unconfirmed", "Выполняется", "Working"].contains(task.activity) {
                 uncertain.lastKnownActivity = task.activity
             }
-            if uncertain.provider == .codex { uncertain.lastActivityIdentityConfirmed = false }
+            if [.codex, .claude].contains(uncertain.provider) { uncertain.lastActivityIdentityConfirmed = false }
             if uncertain.provider == .codex && uncertain.usesDerivedCodexParentTitle == true {
                 uncertain.title = tr("Задача Codex", "Codex task")
                 uncertain.usesDerivedCodexParentTitle = false
+                uncertain.titleIsFallback = true
             }
             uncertain.isActive = false
             uncertain.isUnconfirmed = true

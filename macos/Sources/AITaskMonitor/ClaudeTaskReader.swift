@@ -768,12 +768,18 @@ struct ClaudeTaskReader {
             }
             let steps = planConfirmed ? liveSteps : historical + liveSteps
             let progress = planConfirmed ? MonitoredTask.progress(for: steps) : nil
+            let lastActivity = FileHelpers.normalized(state.activity, limit: 600)
+            let lastActivityUsable = !unconfirmed && !sourceUncertain && !channelSessionUncertain
             result.tasks.append(MonitoredTask(
                 id: "claude:\(state.id)", provider: .claude, title: tr("Задача Claude Code", "Claude Code task"),
-                activity: unconfirmed ? tr("Статус не подтверждён", "Status unconfirmed") : state.activity, isActive: !unconfirmed, progress: progress,
+                // Hook records describe attempts and completed calls; they do
+                // not prove which operation is executing at this instant.
+                activity: unconfirmed ? tr("Статус не подтверждён", "Status unconfirmed") : "", isActive: !unconfirmed, progress: progress,
                 progressKind: progress == nil ? .none : .approximate,
                 steps: steps, updatedAt: state.updatedAt, isUnconfirmed: unconfirmed,
-                startedAt: state.startedAt, startKey: state.startKey, planConfirmed: planConfirmed
+                startedAt: state.startedAt, startKey: state.startKey, planConfirmed: planConfirmed,
+                lastKnownActivity: lastActivityUsable && !lastActivity.isEmpty ? lastActivity : nil,
+                lastActivityIdentityConfirmed: lastActivityUsable
             ))
         }
         result.tasks.sort { $0.updatedAt > $1.updatedAt }
@@ -831,16 +837,13 @@ struct ClaudeTaskReader {
         let tool = event.string("tool_name")
         let subject = event.string("task_subject")
         switch event.string("event") {
-        case "UserPromptSubmit": return tr("Обрабатывает новый запрос", "Processing a new request")
-        case "PreToolUse": return tool.isEmpty ? tr("Выполняет действие", "Running an action") : tr("Выполняет: \(tool)", "Running: \(tool)")
+        case "UserPromptSubmit": return tr("Получен новый запрос", "New request received")
+        case "PreToolUse": return tool.isEmpty ? tr("Запрос действия", "Action requested") : tr("Запрос действия: \(tool)", "Tool requested: \(tool)")
         case "PostToolUse":
-            let phase = phaseOf(event)
-            if phase.kind == "uncertain" || phase.kind == "legacy" {
-                return tr("Действие не подтверждено", "Action unconfirmed")
-            }
-            return tool.isEmpty ? tr("Действие завершено", "Action completed") : tr("Завершено: \(tool)", "Completed: \(tool)")
+            return tool.isEmpty ? tr("Получен ответ инструмента", "Tool response received") : tr("Ответ инструмента: \(tool)", "Tool response: \(tool)")
         case "PostToolUseFailure": return tool.isEmpty ? tr("Ошибка действия", "Action failed") : tr("Ошибка: \(tool)", "Failed: \(tool)")
-        case "TaskCreated", "TaskCompleted": return subject.isEmpty ? tr("Обрабатывает этап", "Processing step") : tr("Обрабатывает этап: \(subject)", "Processing step: \(subject)")
+        case "TaskCreated": return subject.isEmpty ? tr("Создан этап", "Step created") : tr("Создан этап: \(subject)", "Step created: \(subject)")
+        case "TaskCompleted": return subject.isEmpty ? tr("Завершён этап", "Step completed") : tr("Завершён этап: \(subject)", "Step completed: \(subject)")
         case "SubagentStart": return tr("Запущен дополнительный агент", "Subagent started")
         case "SubagentStop": return tr("Дополнительный агент завершён", "Subagent finished")
         default: return ""

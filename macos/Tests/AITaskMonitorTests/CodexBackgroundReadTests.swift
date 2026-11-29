@@ -428,7 +428,7 @@ final class CodexBackgroundReadTests: XCTestCase {
         XCTAssertEqual(Array(observed.values.prefix(2)), ["English", "English"])
         let current = try XCTUnwrap(store.tasks.first { $0.id == id })
         XCTAssertEqual(current.title, "Задача Codex")
-        XCTAssertEqual(current.activity, "Выполняется")
+        XCTAssertEqual(current.activity, "")
         XCTAssertEqual(AppLanguage.current, .ru, "Worker language must not leak to the main thread")
     }
 

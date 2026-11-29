@@ -17,7 +17,7 @@ enum CodexAgentListPlacement: Equatable {
             return
         }
         if let index = task.activeAgentPlanStepIndex,
-           task.codexAgentCountLabel(includingStatus: false) != nil {
+           task.codexAgentCountLabel != nil {
             self = .step(task.steps[index].id)
         } else {
             self = .title
@@ -70,11 +70,7 @@ struct TaskCardView: View {
                 }
             }
             if !task.displayedActivity.isEmpty {
-                ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive, fontSize: 12)
-                    .padding(.top, 4)
-            }
-            if let status = task.codexAgentStatusLabel {
-                Text(status).font(.system(size: 11.5)).foregroundStyle(MonitorTheme.secondary)
+                ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 12)
                     .padding(.top, 4)
             }
             if agentPlacement == .title, let agents = task.codexAgents, !agents.isEmpty {
@@ -106,11 +102,13 @@ struct TaskCardView: View {
                                         StepMark(status: hidesUnconfirmedPlanStatus ? .pending : step.status)
                                     }
                                     if task.activeAgentPlanStepIndex != nil, step.status == .active,
-                                       task.codexAgentCountLabel(includingStatus: false) != nil {
-                                        HStack(spacing: 0) {
+                                       task.codexAgentWorkingLabel != nil {
+                                        HStack(spacing: 4) {
                                             TruncatingText(text: step.title, font: .systemFont(ofSize: 12), color: .labelColor)
                                                 .frame(maxWidth: measuredTaskLabelWidth(step.title, font: .systemFont(ofSize: 12)), minHeight: 16, alignment: .leading)
-                                            CodexAgentDisclosureButton(task: task, compact: false, fontSize: 12)
+                                            CodexAgentDisclosureButton(task: task, compact: false, fontSize: 12, inPlan: true)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                                .layoutPriority(1)
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     } else {
@@ -127,7 +125,7 @@ struct TaskCardView: View {
                     }
                     .background(OverlayScrollerProbe().frame(width: 0, height: 0))
                 }
-                .frame(height: 116 + (agentPlacement.isStep ? CodexAgentList.expandedHeight(for: task.codexAgents?.count ?? 0) : 0))
+                .frame(height: 116 + (agentPlacement.isStep ? CodexAgentList.expandedHeight(for: task.codexAgents ?? []) : 0))
                 .padding(.top, 16)
                 Text("\(task.planStatusNote ?? tr("План задачи", "Task plan")) · \(task.stepCountLabel)")
                     .font(.system(size: 11))
@@ -149,12 +147,13 @@ struct CodexAgentDisclosureButton: View {
     let task: MonitoredTask
     let compact: Bool
     var fontSize: CGFloat = 16
+    var inPlan = false
 
     var body: some View {
-        if let label = task.codexAgentCountLabel(includingStatus: false) {
+        if let label = inPlan ? task.codexAgentWorkingLabel : task.codexAgentCountLabel {
             Button { store.toggleCodexGroup(task.id) } label: {
                 HStack(spacing: 4) {
-                    Text(" " + label).font(.system(size: fontSize, weight: .semibold)).lineLimit(1)
+                    Text((inPlan ? "" : " ") + label).font(.system(size: fontSize, weight: .semibold)).lineLimit(1)
                     Image(systemName: store.isCodexGroupExpanded(task.id) ? "chevron.up" : "chevron.down")
                         .font(.system(size: 11.5, weight: .medium))
                 }
@@ -178,8 +177,12 @@ struct CodexAgentList: View {
     let compact: Bool
     var embeddedInPlan = false
 
-    static func expandedHeight(for count: Int) -> CGFloat {
-        min(CGFloat(count) * 60, 180) + 12
+    static func expandedHeight(for agents: [CodexAgentDetail]) -> CGFloat {
+        let count = agents.count
+        let rows = CGFloat(count) * 16 + CGFloat(max(0, count - 1)) * 9
+        // A warning may wrap, so reserve a scrollable region when one is present.
+        let content = agents.contains { $0.loopWarning != nil } ? max(rows, 180) : rows
+        return min(content, 180) + 12
     }
 
     var body: some View {
@@ -192,7 +195,7 @@ struct CodexAgentList: View {
                         rows
                             .background(OverlayScrollerProbe(alwaysVisible: true).frame(width: 0, height: 0))
                     }
-                    .frame(height: Self.expandedHeight(for: agents.count) - 12)
+                    .frame(height: Self.expandedHeight(for: agents) - 12)
                 }
             }
             .padding(.top, 12)
@@ -203,15 +206,13 @@ struct CodexAgentList: View {
         LazyVStack(alignment: .leading, spacing: 9) {
             ForEach(agents) { agent in
                 VStack(alignment: .leading, spacing: 2) {
-                    TruncatingText(text: agent.title, font: .systemFont(ofSize: 12, weight: .medium), color: .labelColor)
-                        .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
-                    if agent.isUnconfirmed {
-                        Text(tr("Статус не подтверждён", "Status unconfirmed"))
-                            .font(.system(size: 11.5)).foregroundStyle(MonitorTheme.secondary)
-                    }
-                    if !agent.activity.isEmpty && agent.activity != "Статус не подтверждён" && agent.activity != "Status unconfirmed" {
-                        let text = agent.isUnconfirmed ? tr("Последнее: ", "Last: ") + agent.activity : agent.activity
-                        ActivityStatusRow(text: text, isActive: agent.isActive, fontSize: compact ? 11.5 : 12)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        TruncatingText(text: agent.title, font: .systemFont(ofSize: 12, weight: .medium), color: .labelColor)
+                            .frame(maxWidth: measuredTaskLabelWidth(agent.title, font: .systemFont(ofSize: 12, weight: .medium)), minHeight: 16, alignment: .leading)
+                        if !agent.displayedActivity.isEmpty {
+                            TruncatingText(text: agent.displayedActivity, font: .systemFont(ofSize: compact ? 11.5 : 12), color: .secondaryLabelColor)
+                                .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                        }
                     }
                     if let warning = agent.loopWarning {
                         LoopWarningView(task: MonitoredTask(id: agent.id, provider: .codex, title: agent.title,

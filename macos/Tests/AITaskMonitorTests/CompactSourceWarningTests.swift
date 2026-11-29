@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class CompactSourceWarningTests: XCTestCase {
-    func testCodexPartialIsVisibleOnlyInExpandedMode() {
+    func testCodexPartialDoesNotProduceAGeneralWarning() {
         defer { AppLanguage.previewOverride = nil }
         for language in [AppLanguage.ru, .en] {
             AppLanguage.previewOverride = language
@@ -11,8 +11,7 @@ final class CompactSourceWarningTests: XCTestCase {
             let originalTasks = store.tasks
             store.setPreviewCodexPartial()
 
-            XCTAssertEqual(store.unavailableMessage, language == .ru
-                ? "Часть данных Codex недоступна" : "Some Codex data is unavailable")
+            XCTAssertEqual(store.unavailableMessage, "")
             XCTAssertEqual(store.compactUnavailableMessage, "")
             XCTAssertEqual(store.tasks, originalTasks, "Changing warning presentation must not change task data")
         }
@@ -28,7 +27,7 @@ final class CompactSourceWarningTests: XCTestCase {
             store.setPreviewCodexPartial()
             XCTAssertEqual(store.compactEmptyMessage, language == .ru
                 ? "Нет отображаемых задач" : "No tasks to display")
-            XCTAssertFalse(store.unavailableMessage.isEmpty)
+            XCTAssertEqual(store.unavailableMessage, "")
         }
     }
 
@@ -44,9 +43,7 @@ final class CompactSourceWarningTests: XCTestCase {
                 : "No data from Claude Code. Some DeepSeek Harness data is unavailable"
             XCTAssertEqual(store.unavailableMessage, otherWarnings)
             store.setPreviewCodexPartial()
-            let codexWarning = language == .ru
-                ? "Часть данных Codex недоступна" : "Some Codex data is unavailable"
-            XCTAssertEqual(store.unavailableMessage, otherWarnings + ". " + codexWarning)
+            XCTAssertEqual(store.unavailableMessage, otherWarnings)
             XCTAssertEqual(store.compactUnavailableMessage, otherWarnings)
             XCTAssertEqual(store.compactEmptyMessage, otherWarnings)
         }

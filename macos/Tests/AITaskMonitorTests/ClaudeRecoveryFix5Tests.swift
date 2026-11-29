@@ -154,6 +154,7 @@ final class ClaudeRecoveryFix5Tests: XCTestCase {
         let during = try XCTUnwrap(store?.testClaudeChannel)
         XCTAssertTrue(before === during, "A transient busy journal must not replace the channel or its phase key")
         XCTAssertTrue(store?.unavailableSources.contains(.claude) == true)
+        XCTAssertTrue(store?.unavailableMessage.contains("Claude Code") == true, "An actual read failure remains visible")
         XCTAssertEqual(flock(descriptor, LOCK_UN), 0)
         store?.refresh()
         waitForClaudeRead(try XCTUnwrap(store))

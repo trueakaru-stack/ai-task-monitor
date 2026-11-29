@@ -4,6 +4,64 @@ import XCTest
 @testable import AITaskMonitor
 
 final class CompactWindowLayoutTests: XCTestCase {
+    func testCompactGrowthStaysWithinVisibleScreenAtBottomEdge() {
+        let visible = NSRect(x: -1440, y: 25, width: 1440, height: 875)
+        let size = NSSize(width: 372, height: 260)
+        let fitted = compactWindowFrame(size: size, anchoredAt: NSPoint(x: -50, y: 175), visibleFrame: visible)
+        XCTAssertEqual(fitted.minY, visible.minY, accuracy: 0.01)
+        XCTAssertEqual(fitted.maxX, -50, accuracy: 0.01)
+        XCTAssertTrue(visible.contains(fitted))
+
+        let clear = compactWindowFrame(size: size, anchoredAt: NSPoint(x: -50, y: 600), visibleFrame: visible)
+        XCTAssertEqual(clear.maxY, 600, accuracy: 0.01)
+        XCTAssertEqual(clear.maxX, -50, accuracy: 0.01)
+        XCTAssertTrue(visible.contains(clear))
+    }
+
+    func testCompactFrameClampsSideAndKeepsTitleReachableForOversizedContent() {
+        let visible = NSRect(x: 0, y: 25, width: 500, height: 400)
+        let fitted = compactWindowFrame(size: NSSize(width: 372, height: 200),
+                                        anchoredAt: NSPoint(x: 600, y: 600), visibleFrame: visible)
+        XCTAssertEqual(fitted.maxX, visible.maxX, accuracy: 0.01)
+        XCTAssertEqual(fitted.maxY, visible.maxY, accuracy: 0.01)
+        XCTAssertTrue(visible.contains(fitted))
+
+        let oversized = compactWindowFrame(size: NSSize(width: 372, height: 500),
+                                           anchoredAt: NSPoint(x: 400, y: 200), visibleFrame: visible)
+        XCTAssertEqual(oversized.maxY, visible.maxY, accuracy: 0.01)
+        XCTAssertLessThan(oversized.minY, visible.minY)
+    }
+
+    @MainActor
+    func testNativeCompactGrowthNearBottomRemainsVisible() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let visible = screen.visibleFrame
+        guard visible.width >= 372, visible.height >= 400 else {
+            throw XCTSkip("The hosted display is too small for this window check")
+        }
+        let store = TaskStore.loopPreview(unavailableSources: [.claude])
+        store.isCompact = true
+        store.compactIndex = 1
+        let host = NSHostingView(rootView: RootView().environmentObject(store))
+        let origin = NSPoint(x: visible.minX + 20, y: visible.minY + 10)
+        let window = NSWindow(contentRect: NSRect(origin: origin, size: NSSize(width: 372, height: 200)),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        window.setFrameOrigin(NSPoint(x: visible.minX + 20, y: visible.minY + 4))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        let shorterHeight = window.frame.height
+        store.compactIndex = 0
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        XCTAssertGreaterThan(window.frame.height, shorterHeight + 10)
+        XCTAssertGreaterThanOrEqual(window.frame.minY, visible.minY - 1)
+        XCTAssertLessThanOrEqual(window.frame.maxY, visible.maxY + 1)
+    }
+
     @MainActor
     func testTitledWindowHasNoExtraTitleBarArea() {
         _ = NSApplication.shared
@@ -31,7 +89,7 @@ final class CompactWindowLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testCompactWindowSizesToContentAndKeepsItsBottomEdge() throws {
+    func testCompactWindowSizesToContentAndKeepsItsTopEdge() throws {
         _ = NSApplication.shared
         let store = TaskStore.loopPreview(unavailableSources: [.claude])
         store.isCompact = true
@@ -50,7 +108,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(title.font).pointSize, 16, accuracy: 0.01)
         XCTAssertGreaterThanOrEqual(title.bounds.height, title.intrinsicContentSize.height - 1)
         let warningHeight = window.frame.height
-        let bottom = window.frame.minY
+        let top = window.frame.maxY
         let right = window.frame.maxX
         XCTAssertGreaterThan(warningHeight, 150)
 
@@ -58,7 +116,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.75))
         XCTAssertLessThan(window.frame.height, warningHeight - 10, "Removing a warning must remove its reserved height")
         XCTAssertLessThan(window.frame.height, 182, "Compact content must not leave the old empty area below")
-        XCTAssertEqual(window.frame.minY, bottom, accuracy: 1)
+        XCTAssertEqual(window.frame.maxY, top, accuracy: 1)
         XCTAssertEqual(window.frame.maxX, right, accuracy: 1)
         let nextTitle = try XCTUnwrap(descendants(host).compactMap { $0 as? TruncatingTextField }
             .first { $0.stringValue == store.tasks[1].title })
@@ -67,13 +125,13 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertTrue(host.bounds.insetBy(dx: 0, dy: -1).contains(titleRect), "The task title must remain visible after resizing")
 
         window.setFrameOrigin(NSPoint(x: 120, y: 200))
-        let movedBottom = window.frame.minY
+        let movedTop = window.frame.maxY
         let movedRight = window.frame.maxX
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         store.compactIndex = 0
         RunLoop.current.run(until: Date().addingTimeInterval(0.75))
         XCTAssertGreaterThan(window.frame.height, 182, "Restoring a warning must restore its required height")
-        XCTAssertEqual(window.frame.minY, movedBottom, accuracy: 1, "Resizing must respect a manually moved window")
+        XCTAssertEqual(window.frame.maxY, movedTop, accuracy: 1, "Resizing must preserve the top edge after a manual move")
         XCTAssertEqual(window.frame.maxX, movedRight, accuracy: 1)
     }
 }

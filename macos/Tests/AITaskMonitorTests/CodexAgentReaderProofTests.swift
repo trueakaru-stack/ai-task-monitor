@@ -670,12 +670,78 @@ final class CodexAgentReaderProofTests: XCTestCase {
         XCTAssertEqual(store.testRetainedAgentCount(root: rootID), 1, "A missing child is not proof of its exit")
         XCTAssertTrue(store.compactTasks.isEmpty, "The retained child must not become a separate compact task")
         XCTAssertEqual(store.compactEmptyMessage,
-                       tr("Список задач Codex может быть неполным", "The Codex task list may be incomplete"))
+                       tr("Нет отображаемых задач", "No tasks to display"))
         store.refresh(); waitForCodexRead(store); waitForClaudeRead(store)
         XCTAssertFalse(store.tasks.contains { $0.id == rootID || $0.id == "codex-retained:" + rootID })
         XCTAssertEqual(store.testRetainedAgentCount(root: rootID), 1)
         XCTAssertTrue(store.compactTasks.isEmpty)
         XCTAssertEqual(store.compactEmptyMessage,
-                       tr("Список задач Codex может быть неполным", "The Codex task list may be incomplete"))
+                       tr("Нет отображаемых задач", "No tasks to display"))
+    }
+
+    @MainActor
+    func testFinishedAgentRecordAndFinishedRootWithLiveChild() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let (root, ids, files) = try fixture(children: 1)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reader = CodexTaskReader(codexHome: root)
+        let store = TaskStore(codexReader: reader,
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("no-claude")),
+                              previewTasks: [])
+        Thread.sleep(forTimeInterval: 0.02)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func append(_ payload: [String: Any], to file: URL, offset: TimeInterval) throws {
+            let row: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(offset)),
+                                      "type": "event_msg", "payload": payload]
+            var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+            data.append(10)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd(); try handle.write(contentsOf: data); try handle.close()
+        }
+        for file in files.values {
+            try append(["type": "task_started", "turn_id": "store-turn"], to: file, offset: 1)
+        }
+        var found = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 1 { found = true; break }
+        }
+        XCTAssertTrue(found)
+        guard found else { return }
+        let childFile = try XCTUnwrap(files[ids[0]])
+        let parentFile = try XCTUnwrap(files[rootID])
+        try append(["type": "agent_message", "phase": "commentary", "message": "Checked fixtures"],
+                   to: childFile, offset: 2)
+        try append(["type": "task_complete", "turn_id": "store-turn"], to: childFile, offset: 3)
+        var lastShown = false
+        for _ in 0..<12 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgents?.first?.displayedActivity == "Last: Checked fixtures" {
+                lastShown = true; break
+            }
+        }
+        XCTAssertTrue(lastShown, "The final observation survives an agent turn ending")
+        XCTAssertEqual(store.tasks.first(where: { $0.id == rootID })?.codexAgentCount, 1)
+
+        try append(["type": "task_started", "turn_id": "child-next"], to: childFile, offset: 4)
+        try append(["type": "task_complete", "turn_id": "store-turn"], to: parentFile, offset: 5)
+        var parentEnded = false
+        for _ in 0..<12 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if !store.tasks.contains(where: { $0.id == rootID || $0.id.hasSuffix(rootID) }) &&
+                store.tasks.contains(where: { $0.id == ids[0] }) {
+                parentEnded = true; break
+            }
+        }
+        XCTAssertTrue(parentEnded, "A live child cannot recreate the finished parent card")
+        try append(["type": "task_started", "turn_id": "parent-next"], to: parentFile, offset: 6)
+        var resumed = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 1 { resumed = true; break }
+        }
+        XCTAssertTrue(resumed, "A newly verified parent turn becomes visible")
     }
 }

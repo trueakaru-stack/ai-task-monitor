@@ -8,6 +8,16 @@ struct CodexVerifiedAgentIdentity: Equatable {
     let headerDigest: Data
     let parentID: String?
     let isRoot: Bool
+    let nickname: String?
+
+    init(file: CodexFileIdentity, headerDigest: Data, parentID: String?, isRoot: Bool,
+         nickname: String? = nil) {
+        self.file = file
+        self.headerDigest = headerDigest
+        self.parentID = parentID
+        self.isRoot = isRoot
+        self.nickname = nickname
+    }
 }
 
 /// A conservative in-memory projection for the source owner; not connected to
@@ -18,6 +28,7 @@ struct CodexAgentRetention {
         let parentID: String
         let identity: CodexVerifiedAgentIdentity
         let title: String
+        let lastKnownActivity: String?
         /// A verified observation in this snapshot, not proof of a continuous lifetime.
         let current: Bool
         let active: Bool
@@ -34,6 +45,7 @@ struct CodexAgentRetention {
         let rootBinding: UUID?
         let rootCardRetained: Bool
         let conflictIDs: Set<String>
+        let rootTurnEnded: Bool
         var knownCount: Int { members.count }
         let countUnconfirmed = true
         let coverageUnconfirmed = true
@@ -66,6 +78,8 @@ struct CodexAgentRetention {
         let rootID: String
         let ancestry: [String]
         var title: String
+        var lastKnownActivity: String?
+        var lastStartKey: String
     }
 
     private struct RootBinding {
@@ -81,6 +95,7 @@ struct CodexAgentRetention {
     private var agents: [String: Agent] = [:]
     private var roots: [String: CodexVerifiedAgentIdentity] = [:]
     private var rootBindings: [String: RootBinding] = [:]
+    private var endedRootTurns: [String: CodexTerminalEvidence] = [:]
     private var conflicts: Set<String> = []
     private var capacityExceeded = false
 
@@ -112,11 +127,13 @@ struct CodexAgentRetention {
     /// ID. No timeout, turn completion, failed read or missing file removes a member.
     mutating func observe(tasks: [MonitoredTask], identities: [String: CodexVerifiedAgentIdentity],
                           sourcePartial: Bool = false, sourceUnavailable: Bool = false,
-                          conflictedIDs: Set<String> = [], retainedRootBindings: [String: UUID] = [:]) -> Snapshot {
+                          conflictedIDs: Set<String> = [], retainedRootBindings: [String: UUID] = [:],
+                          terminalEvidence: [String: CodexTerminalEvidence] = [:],
+                          terminalActivities: [String: CodexTerminalActivity] = [:]) -> Snapshot {
         var taskByID: [String: MonitoredTask] = [:]
         var duplicateIDs: Set<String> = []
         let overInputLimit = tasks.count > 2048 || identities.count > 2048 || conflictedIDs.count > 2048 ||
-            retainedRootBindings.count > 2048
+            retainedRootBindings.count > 2048 || terminalEvidence.count > 2048 || terminalActivities.count > 2048
         var transientConflicts = Set(conflictedIDs.prefix(2048).compactMap(Self.normalizedID))
         var missing: Set<String> = []
         let boundedTasks = overInputLimit ? [] : tasks
@@ -150,8 +167,17 @@ struct CodexAgentRetention {
                     missing.insert(id)
                     continue
                 }
+                if let nickname = proof.nickname {
+                    guard !proof.isRoot, !nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          nickname.utf16.count <= 256,
+                          !nickname.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                        missing.insert(id)
+                        continue
+                    }
+                }
                 let normalizedProof = CodexVerifiedAgentIdentity(file: proof.file, headerDigest: proof.headerDigest,
-                                                                  parentID: parent, isRoot: proof.isRoot)
+                                                                  parentID: parent, isRoot: proof.isRoot,
+                                                                  nickname: proof.nickname)
                 let node = Node(id: id, parentID: parent, identity: normalizedProof)
                 if currentNodes[id] != nil { markConflict(id); continue }
                 currentNodes[id] = node
@@ -171,6 +197,20 @@ struct CodexAgentRetention {
 
         var current: Set<String> = []
         if !sourceUnavailable && !overInputLimit {
+            for (rawID, evidence) in terminalEvidence {
+                guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
+                      let binding = rootBindings[id], roots[id] != nil,
+                      evidence.file == binding.file, evidence.startKey == binding.startKey else { continue }
+                endedRootTurns[id] = evidence
+            }
+            for (rawID, observation) in terminalActivities {
+                guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
+                      let agent = agents[id], observation.file == agent.identity.file,
+                      observation.headerDigest == agent.identity.headerDigest,
+                      !agent.lastStartKey.isEmpty, observation.startKey == agent.lastStartKey,
+                      (observation.activity?.utf16.count ?? 0) <= 4096 else { continue }
+                agents[id]?.lastKnownActivity = observation.activity
+            }
             for id in taskByID.keys.sorted() {
                 guard !duplicateIDs.contains(id), !conflicts.contains(id), !transientConflicts.contains(id),
                       let task = taskByID[id], task.isActive || task.isUnconfirmed || task.isWaiting else { continue }
@@ -232,13 +272,22 @@ struct CodexAgentRetention {
                     guard !node.identity.isRoot, let parent = node.parentID else { continue }
                     if agents[node.id] == nil {
                         agents[node.id] = Agent(id: node.id, parentID: parent, identity: node.identity,
-                                                rootID: root.id, ancestry: chain[index...].map(\.id), title: "")
+                                                rootID: root.id, ancestry: chain[index...].map(\.id), title: "",
+                                                lastKnownActivity: nil, lastStartKey: "")
                     }
                 }
                 current.insert(id)
-                if task.title.utf16.count <= 4096 &&
-                    !task.title.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-                    agents[id]?.title = task.title
+                if !task.startKey.isEmpty, task.startKey.utf8.count <= 512 {
+                    agents[id]?.lastStartKey = task.startKey
+                }
+                if task.verifiedTitleHeaderDigest == first.identity.headerDigest,
+                   (task.lastKnownActivity?.utf16.count ?? 0) <= 4096 {
+                    agents[id]?.lastKnownActivity = task.lastKnownActivity
+                }
+                let title = first.identity.nickname ?? task.title
+                if title.utf16.count <= 4096 &&
+                    !title.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+                    agents[id]?.title = title
                 }
             }
         }
@@ -255,6 +304,7 @@ struct CodexAgentRetention {
                 let present = current.contains(agent.id) && !conflicts.contains(agent.id)
                 let task = present ? taskByID[agent.id] : nil
                 return Member(id: agent.id, parentID: agent.parentID, identity: agent.identity, title: agent.title,
+                              lastKnownActivity: agent.lastKnownActivity,
                               current: present, active: present && (task?.isActive == true) && (task?.isUnconfirmed != true),
                               statusUnconfirmed: !present || (task?.isUnconfirmed == true),
                               conflict: conflicts.contains(agent.id) || transientConflicts.contains(agent.id))
@@ -272,6 +322,12 @@ struct CodexAgentRetention {
             }
             if rootMatches && groupConflicts.isEmpty, let rootCard, !rootCard.startKey.isEmpty,
                rootCard.startKey.utf8.count <= 512 {
+                if let ended = endedRootTurns[rootID], rootCard.startKey != ended.startKey,
+                   rootCard.lastActivityIdentityConfirmed == true,
+                   rootCard.lastActivityFileIdentity == ended.file,
+                   rootCard.verifiedTitleHeaderDigest == rootIdentity.headerDigest {
+                    endedRootTurns.removeValue(forKey: rootID)
+                }
                 let old = rootBindings[rootID]
                 if old == nil || old?.file != rootIdentity.file || old?.startKey != rootCard.startKey {
                     rootBindings[rootID] = RootBinding(token: UUID(), file: rootIdentity.file, startKey: rootCard.startKey)
@@ -291,7 +347,8 @@ struct CodexAgentRetention {
             let binding = canAttach && rootCard != nil ? rootBindings[rootID]?.token : nil
             groups.append(Group(rootID: rootID, rootIdentity: rootIdentity, members: members,
                                 canAttach: canAttach, rootBinding: binding,
-                                rootCardRetained: canAttach && rootCardRetained, conflictIDs: groupConflicts))
+                                rootCardRetained: canAttach && rootCardRetained, conflictIDs: groupConflicts,
+                                rootTurnEnded: endedRootTurns[rootID] != nil))
         }
         return Snapshot(groups: groups, conflictIDs: conflicts.union(transientConflicts), missingIdentityIDs: missing,
                         sourcePartial: sourcePartial || overInputLimit, sourceUnavailable: sourceUnavailable,

@@ -1,7 +1,7 @@
 name: Synthetic macOS capacity regressions
 on:
   push:
-    branches: ['macos', 'codex/macos-kimi-scope-fix-20261116', 'codex/macos-activity-ci-20261123', 'codex/macos-icon-fallback-ci-20261123', 'codex/macos-compact-ci-20261124']
+    branches: ['macos', 'codex/macos-kimi-scope-fix-20261116', 'codex/macos-activity-ci-20261123', 'codex/macos-icon-fallback-ci-20261123', 'codex/macos-compact-ci-20261124', 'codex/macos-monitor-status-20261129']
     paths: ['.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
 permissions:
   contents: read
@@ -283,7 +283,7 @@ jobs:
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
           task_helper="$task_root/source/.github/macos-image-fallback-20261123/create-hybrid-ci.sh"
           task_app="$task_root/source/macos/dist/AI Task Monitor.app"
-          task_output="$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.13.dmg"
+          task_output="$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.14.dmg"
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /bin/bash -n "$task_helper"
           if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "AITM_RELEASE_ROOT=$task_root" \
             /bin/bash "$task_helper" "$task_app" >"$task_root/temp/image-guard-count.log" 2>&1; then
@@ -417,7 +417,7 @@ jobs:
         run: |
           set -euo pipefail
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
-          for suite in CodexAgentRetentionTests CodexRetainedProjectionTests CodexSourceStalePlanTests CodexRevertSafetyTests CodexCloudStoreTests CompactTaskSelectionTests ClaudeSourceWorkerTests ClaudeTaskStoreBackgroundTests ParserTests; do
+          for suite in CodexAgentRetentionTests CodexRetainedProjectionTests CodexSourceStalePlanTests CodexRevertSafetyTests CodexCloudStoreTests CompactTaskSelectionTests ClaudeSourceWorkerTests ClaudeTaskStoreBackgroundTests ClaudeReaderIndependentTests ParserTests; do
             log="$AITM_TEST_TASK_ROOT/source-$suite.log"
             AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$suite" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
             if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo "Source test skipped: $suite" >&2; exit 1; fi
@@ -426,6 +426,9 @@ jobs:
           AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CompactWindowEventTests "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/window-events.log"
           if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$AITM_TEST_TASK_ROOT/window-events.log"; then echo 'Window test skipped.' >&2; exit 1; fi
           grep -Eq 'Executed 2 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/window-events.log"
+          AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CompactWindowLayoutTests "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/window-layout.log"
+          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$AITM_TEST_TASK_ROOT/window-layout.log"; then echo 'Window layout test skipped.' >&2; exit 1; fi
+          grep -Eq 'Executed 5 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/window-layout.log"
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CodexGroupingVisualTests/testAgentCountFollowsConfirmedStepAndPause "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/count-placement.log"
           grep -Eq 'Executed 1 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/count-placement.log"
       - name: Verify offline Codex discovery
@@ -467,8 +470,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for suite in CodexActiveOperationTests CompactSourceWarningTests; do
-            "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$suite" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest"
+          for spec in 'CodexActiveOperationTests:25' 'CompactSourceWarningTests:4'; do
+            suite="${spec%:*}"
+            count="${spec##*:}"
+            log="$AITM_TEST_TASK_ROOT/activity-$suite.log"
+            "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$suite" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
+            if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo "Activity test skipped: $suite" >&2; exit 1; fi
+            grep -Eq "Executed $count tests?, with 0 failures" "$log"
           done
           "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.ParserTests/testActivityReadsCurrentSummaryWithoutExposingRawReasoning "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest"
       - name: Verify Codex rollout selection offline
@@ -495,7 +503,7 @@ jobs:
           set -euo pipefail
           task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
-          for spec in 'CodexTaskGroupingTests:12' 'CodexSubagentMetadataWorkerTests:3' 'CodexAmbiguousRootMetadataWorkerTests:1' 'CodexExecDiscoveryTests/testVerifiedParentIDReachesSnapshotForIndexedAndUnindexedChild:1' 'CodexExecDiscoveryTests/testIndexedChildWithConflictingParentMetadataHasNoLink:1' 'CodexExecDiscoveryTests/testConflictingNicknameKeepsSeparateCard:1' 'CodexExecDiscoveryTests/testUnknownIntermediateMetadataNeverCreatesRoot:1' 'CodexExecDiscoveryTests/testOnlyExplicitCompatibleRootMetadataEnablesGrouping:1' 'CodexExecDiscoveryTests/testTwoRootRolloutsCanConfirmLineageButNeverActivity:1' 'CodexExecDiscoveryTests/testThreadSourceMustAgreeWithSubagentMetadata:1' 'CodexExecDiscoveryTests/testStringSourceWithSubagentClassificationRemainsSeparate:1' 'CodexExecDiscoveryTests/testDuplicateMetadataKeysNeverCreateRelationship:1' 'CodexExecDiscoveryTests/testReplacementAtSamePathInvalidatesCachedRelationship:1' 'CodexExecDiscoveryTests/testReplacementBetweenIndexedAttributesAndTailCannotMixRelationship:1' 'CodexExecDiscoveryTests/testTruncationBetweenIndexedAttributesAndTailIsRejected:1' 'CodexExecDiscoveryTests/testAppendsKeepVerifiedGroupWithoutPartialWarning:1' 'CodexExecDiscoveryTests/testLargeHistoryEventuallyGroupsUnindexedChildAndRejectsConflict:1' 'CodexExecDiscoveryTests/testNewUnindexedAssistantIsNotStarvedBySixteenRetainedSessions:1' 'CodexExecDiscoveryTests/testFairSelectionAdvancesWhenPreviouslySelectedNewIDsLeaveQueue:1' 'CodexExecDiscoveryTests/testRewrittenHeaderOnSameInodeInvalidatesRelationship:1' 'CodexExecDiscoveryTests/testCachedUniquePathDoesNotConfirmTerminalDuringNextIncompleteSweep:1' 'CodexExecDiscoveryTests/testPagedHistoryDuplicatePreventsFalseCompletion:1' 'CodexExecDiscoveryTests/testIndexedCompletedIntermediateIsDiscoveredForActiveGrandchild:1' 'CodexExecDiscoveryTests/testUnavailableOldIntermediateLeavesGrandchildSeparate:1' 'CodexExecDiscoveryTests/testTaskStoreGroupsVerifiedChildAndKeepsSelectionAndDisclosure:1'; do
+          for spec in 'CodexTaskGroupingTests:14' 'CodexSubagentMetadataWorkerTests:3' 'CodexAmbiguousRootMetadataWorkerTests:1' 'CodexExecDiscoveryTests/testVerifiedParentIDReachesSnapshotForIndexedAndUnindexedChild:1' 'CodexExecDiscoveryTests/testIndexedChildWithConflictingParentMetadataHasNoLink:1' 'CodexExecDiscoveryTests/testConflictingNicknameKeepsSeparateCard:1' 'CodexExecDiscoveryTests/testUnknownIntermediateMetadataNeverCreatesRoot:1' 'CodexExecDiscoveryTests/testOnlyExplicitCompatibleRootMetadataEnablesGrouping:1' 'CodexExecDiscoveryTests/testTwoRootRolloutsCanConfirmLineageButNeverActivity:1' 'CodexExecDiscoveryTests/testThreadSourceMustAgreeWithSubagentMetadata:1' 'CodexExecDiscoveryTests/testStringSourceWithSubagentClassificationRemainsSeparate:1' 'CodexExecDiscoveryTests/testDuplicateMetadataKeysNeverCreateRelationship:1' 'CodexExecDiscoveryTests/testReplacementAtSamePathInvalidatesCachedRelationship:1' 'CodexExecDiscoveryTests/testReplacementBetweenIndexedAttributesAndTailCannotMixRelationship:1' 'CodexExecDiscoveryTests/testTruncationBetweenIndexedAttributesAndTailIsRejected:1' 'CodexExecDiscoveryTests/testAppendsKeepVerifiedGroupWithoutPartialWarning:1' 'CodexExecDiscoveryTests/testLargeHistoryEventuallyGroupsUnindexedChildAndRejectsConflict:1' 'CodexExecDiscoveryTests/testNewUnindexedAssistantIsNotStarvedBySixteenRetainedSessions:1' 'CodexExecDiscoveryTests/testFairSelectionAdvancesWhenPreviouslySelectedNewIDsLeaveQueue:1' 'CodexExecDiscoveryTests/testRewrittenHeaderOnSameInodeInvalidatesRelationship:1' 'CodexExecDiscoveryTests/testCachedUniquePathDoesNotConfirmTerminalDuringNextIncompleteSweep:1' 'CodexExecDiscoveryTests/testPagedHistoryDuplicatePreventsFalseCompletion:1' 'CodexExecDiscoveryTests/testIndexedCompletedIntermediateIsDiscoveredForActiveGrandchild:1' 'CodexExecDiscoveryTests/testUnavailableOldIntermediateLeavesGrandchildSeparate:1' 'CodexExecDiscoveryTests/testTaskStoreGroupsVerifiedChildAndKeepsSelectionAndDisclosure:1'; do
             suite="${spec%:*}"
             count="${spec##*:}"
             log="$AITM_TEST_TASK_ROOT/grouping-${count}-$(printf '%s' "$suite" | /usr/bin/shasum | cut -c 1-12).log"
@@ -509,7 +517,7 @@ jobs:
         run: |
           set -euo pipefail
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
-          for test in testExpandedAgentsFollowStepAndReturnToTitleWhenPlanCannotBeConfirmed testExpandedAgentsSharePlanScrollerAndCanReachTheEnd; do
+          for test in testExpandedAgentsFollowStepAndReturnToTitleWhenPlanCannotBeConfirmed testLongStepAndAgentDisclosureShareOneLine testExpandedAgentsSharePlanScrollerAndCanReachTheEnd; do
             log="$AITM_TEST_TASK_ROOT/agent-placement-$test.log"
             AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.CodexGroupingVisualTests/$test" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
             if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo "Agent placement test skipped: $test" >&2; exit 1; fi
@@ -789,9 +797,9 @@ jobs:
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env \
             "PATH=$task_path" "AITM_RELEASE_ROOT=$task_root" "CFFIXED_USER_HOME=$task_root/synthetic-home" /bin/bash ./scripts/build-app.sh
           task_app="$task_source/dist/AI Task Monitor.app"
-          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$task_app/Contents/Info.plist")" = 0.3.13
-          test "$(/usr/bin/plutil -extract AITaskMonitorReleaseVersion raw -o - "$task_app/Contents/Info.plist")" = 0.3.13
-          test "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$task_app/Contents/Info.plist")" = 17
+          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$task_app/Contents/Info.plist")" = 0.3.14
+          test "$(/usr/bin/plutil -extract AITaskMonitorReleaseVersion raw -o - "$task_app/Contents/Info.plist")" = 0.3.14
+          test "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$task_app/Contents/Info.plist")" = 18
           test "$(/usr/bin/plutil -extract LSMinimumSystemVersion raw -o - "$task_app/Contents/Info.plist")" = 13.0
           task_binary="$task_app/Contents/MacOS/AITaskMonitor"
           task_lipo="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/lipo"
@@ -839,7 +847,7 @@ jobs:
         if: ${{ !cancelled() && steps.app_candidate.outcome == 'success' && matrix.runner == 'macos-15' }}
         uses: actions/upload-artifact@v4
         with:
-          name: macos-0.3.13-diagnostic-app-${{ github.sha }}
+          name: macos-0.3.14-diagnostic-app-${{ github.sha }}
           path: ${{ runner.temp }}/aitm-card-tests.*/validated-app/*
           if-no-files-found: error
           retention-days: 7
@@ -854,7 +862,7 @@ jobs:
           task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
           task_path="$task_root/release-tools:$AITM_TASK_PATH"
           task_app="$task_source/dist/AI Task Monitor.app"
-          task_dmg="$task_source/dist/AITaskMonitor-macOS-0.3.13.dmg"
+          task_dmg="$task_source/dist/AITaskMonitor-macOS-0.3.14.dmg"
           test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "$GITHUB_SHA"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
@@ -872,7 +880,7 @@ jobs:
         if: ${{ !cancelled() && steps.dmg_candidate.outcome == 'success' && matrix.runner == 'macos-15' }}
         uses: actions/upload-artifact@v4
         with:
-          name: macos-0.3.13-candidate-${{ github.sha }}
+          name: macos-0.3.14-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/aitm-card-tests.*/release-artifacts/*
           if-no-files-found: error
           retention-days: 7

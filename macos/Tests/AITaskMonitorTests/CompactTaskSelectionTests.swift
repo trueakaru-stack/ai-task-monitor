@@ -65,7 +65,7 @@ final class CompactTaskSelectionTests: XCTestCase {
         onlyAssistant.testSetCompactSnapshot(snapshot)
         XCTAssertTrue(onlyAssistant.compactTasks.isEmpty)
         XCTAssertEqual(onlyAssistant.compactEmptyMessage,
-                       tr("Список задач Codex может быть неполным", "The Codex task list may be incomplete"))
+                       tr("Нет отображаемых задач", "No tasks to display"))
         XCTAssertEqual(onlyAssistant.tasks.count, 1, "The full view still has the assistant card")
 
         // A remembered derived title alone is not current identity evidence.
@@ -103,7 +103,7 @@ final class CompactTaskSelectionTests: XCTestCase {
         XCTAssertNil(store.testGroupingParent(child), "A conflicting parent must not group tasks")
         XCTAssertTrue(store.compactTasks.isEmpty, "A current child observation still identifies an assistant")
         XCTAssertEqual(store.compactEmptyMessage,
-                       tr("Список задач Codex может быть неполным", "The Codex task list may be incomplete"))
+                       tr("Нет отображаемых задач", "No tasks to display"))
 
         store.testSetCompactSnapshot(CodexTaskSnapshot())
         XCTAssertEqual(store.compactTasks.map(\.id), [child], "Missing current evidence must not hide the task")
