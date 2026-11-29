@@ -15,6 +15,8 @@ AI Task Monitor — бесплатное приложение для Windows 11 
 
 ### Установка
 
+**Предупреждение для Windows 0.2.13:** на одном компьютере Microsoft Defender обнаружил `Trojan:Win32/Wacatac.B!ml` при загрузке установщика этого релиза. Причина и безопасность файла выясняются. До окончания проверки не запускайте этот установщик и не отключайте защиту.
+
 Сборки для Windows и macOS доступны в [Releases](https://github.com/trueakaru-stack/ai-task-monitor/releases); перед установкой проверьте прилагаемую контрольную сумму SHA-256.
 
 Установщик Windows не подписан доверенным сертификатом, поэтому SmartScreen может показать предупреждение. Сборка macOS подписана ad hoc и не нотарифицирована Apple; Gatekeeper может предупредить или заблокировать запуск.
@@ -41,6 +43,8 @@ AI Task Monitor is a free Windows 11 and macOS app for following local Codex and
 - A local diagnostic journal and a possible-loop warning help monitor activity. The warning is heuristic and does not stop a task.
 
 ### Installation
+
+**Windows 0.2.13 warning:** on one computer Microsoft Defender detected `Trojan:Win32/Wacatac.B!ml` when downloading this release's installer. The cause and safety of the file are under investigation. Until the investigation is complete, do not run this installer or disable protection.
 
 Windows and macOS packages are available in [Releases](https://github.com/trueakaru-stack/ai-task-monitor/releases); verify the accompanying SHA-256 checksum before installation.
 
