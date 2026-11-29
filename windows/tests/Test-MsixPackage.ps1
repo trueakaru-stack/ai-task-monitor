@@ -107,10 +107,10 @@ try{
    if(-not [string]::Equals([IO.Directory]::GetParent($standardFixture).FullName,$standardBuild,[StringComparison]::OrdinalIgnoreCase) -or
       [IO.Path]::GetFileName($standardFixture) -cnotmatch '^synthetic-source-ui-[a-f0-9]{32}$' -or
       (([IO.File]::GetAttributes($standardFixture) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){throw 'Unexpected synthetic standard host fixture.'}
-   foreach($name in @('worker-stage.log','worker-collector-stage.log','pending-before.png','pending-after.png','compact.png')){
+   foreach($name in @('worker-startup-stage.log','worker-stage.log','worker-collector-stage.log','pending-before.png','pending-after.png','compact.png')){
     try{Copy-PartialSyntheticEvidence (Join-Path $standardFixture $name) (Join-Path $failureEvidence ('standard-'+$name))}catch{Write-Output ('Could not preserve standard synthetic evidence: '+$name)}
    }
-   foreach($name in @('standard-worker-stage.log','standard-worker-collector-stage.log')){
+   foreach($name in @('standard-worker-startup-stage.log','standard-worker-stage.log','standard-worker-collector-stage.log')){
     $standardStages=Join-Path $failureEvidence $name
     if([IO.File]::Exists($standardStages)){Write-Output ('Standard synthetic stages: '+$name);Get-Content -LiteralPath $standardStages}
    }
@@ -189,13 +189,13 @@ try{
   $failureEvidence=Join-Path $env:RUNNER_TEMP 'aitm-msix-evidence'
   if(Test-Path -LiteralPath $failureEvidence){throw 'Unexpected existing MSIX evidence directory.'}
   [void][IO.Directory]::CreateDirectory($failureEvidence)
-  foreach($name in @('worker.stdout.log','worker.stderr.log','worker-stage.log','worker-collector-stage.log','worker-ready.flag','worker-ready.flag.result.json','pending-before.png','pending-after.png','compact.png')){
+  foreach($name in @('worker.stdout.log','worker.stderr.log','worker-startup-stage.log','worker-stage.log','worker-collector-stage.log','worker-ready.flag','worker-ready.flag.result.json','pending-before.png','pending-after.png','compact.png')){
    $path=Join-Path $sourceFixture $name
    if([IO.File]::Exists($path)){
     try{Copy-PartialSyntheticEvidence $path (Join-Path $failureEvidence $name)}catch{Write-Output ('Could not preserve synthetic evidence: '+$name)}
    }
   }
-  foreach($name in @('worker-stage.log','worker-collector-stage.log')){
+  foreach($name in @('worker-startup-stage.log','worker-stage.log','worker-collector-stage.log')){
    $stages=Join-Path $failureEvidence $name
    if([IO.File]::Exists($stages)){Write-Output ('Store synthetic stages: '+$name);Get-Content -LiteralPath $stages}
   }

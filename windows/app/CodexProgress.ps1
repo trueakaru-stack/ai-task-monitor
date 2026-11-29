@@ -191,7 +191,18 @@ if($PreviewStartupReadyFile){
  $temporaryRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
  if(-not $probePath.StartsWith($temporaryRoot,[StringComparison]::OrdinalIgnoreCase)){throw "A startup probe must be inside the temporary folder."}
 }
+if($PreviewCompactPendingSourceUiTest){$script:previewStartupClock=[Diagnostics.Stopwatch]::StartNew()}
+function Write-PreviewStartupStage([string]$stage){
+ if(-not $PreviewCompactPendingSourceUiTest -or -not $PreviewSourceWorker -or -not $PreviewSourceFixtureRoot){return}
+ try{
+  $path=Join-Path $PreviewSourceFixtureRoot 'worker-startup-stage.log'
+  if([IO.File]::Exists($path) -and (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){return}
+  [IO.File]::AppendAllText($path,($stage+' elapsed-ms='+$script:previewStartupClock.ElapsedMilliseconds+"`n"),[Text.UTF8Encoding]::new($false))
+ }catch{}
+}
+Write-PreviewStartupStage 'assemblies-before'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
+Write-PreviewStartupStage 'assemblies-after'
 
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex" }
 $sessionIndex = Join-Path $codexHome "session_index.jsonl"
@@ -234,6 +245,7 @@ $script:codexRolloutPaths = @{}
 $script:codexRolloutSnapshot = $null
 $script:codexObservedStarts = @{}
 $script:codexTerminalChecks = @{}
+Write-PreviewStartupStage 'codex-reader-before'
 try {
  if(-not ('AITaskMonitor.CodexTitles.Reader' -as [type])){
   Add-Type -TypeDefinition @'
@@ -660,6 +672,7 @@ namespace AITaskMonitor.CodexTitles {
  $script:codexTitleReader=[AITaskMonitor.CodexTitles.Reader]::new()
  $script:codexRolloutReader=[AITaskMonitor.CodexTitles.RolloutReader]::new()
 }catch{}
+Write-PreviewStartupStage 'codex-reader-after'
 $script:codexRecentEventObserver=$null
 $script:codexRootEvidenceReader=$null
 try{
@@ -669,6 +682,7 @@ try{
  $script:codexRecentEventObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory)
  $script:codexRootEvidenceReader=[AITaskMonitor.CodexObservation.CodexRootEvidenceReader]::new($codexHome)
 }catch{}
+Write-PreviewStartupStage 'observer-after'
 $script:lastClaudeTasks = @()
 $script:sourceErrors = @()
 $script:sourcePartialConnections = @()
@@ -6083,15 +6097,19 @@ if($script:diagnosticModulesAvailable -and (($PreviewActiveTasks -lt 0 -and -not
  catch{$script:diagnosticError="Журнал недоступен";if($PreviewStartupReadyFile){$script:previewDiagnosticFailure=$_.Exception.ToString()}}
 }
 $initialLanguage=if($LanguageOverride){$LanguageOverride}elseif($SnapshotFile -or $PreviewActiveTasks -ge 0){'ru'}else{Load-LanguageMode}
+Write-PreviewStartupStage 'worker-before'
 if(($PreviewActiveTasks -lt 0 -and -not $SnapshotFile) -or $PreviewSourceWorker){
  $script:resolvedLanguage=Resolve-Language $initialLanguage
  try{Start-SourceWorker}catch{$script:sourceWorkerActive=$false}
 }
+Write-PreviewStartupStage 'worker-after'
 Apply-Language $initialLanguage $false
 Schedule-ClaudeRetention
 if($PreviewStartupReadyFile){
+ Write-PreviewStartupStage 'ready-before'
  $probe=[IO.File]::Open($probePath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
  try{$probe.WriteByte(1)}finally{$probe.Dispose()}
+ Write-PreviewStartupStage 'ready-after'
  Start-Sleep -Milliseconds $PreviewStartupDelayMilliseconds
 }
 Refresh-ActivityMotion

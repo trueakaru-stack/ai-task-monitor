@@ -36,23 +36,29 @@ $arguments=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Sta','
 $start.Arguments=$arguments -join ' ';$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
 $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
 $process=[Diagnostics.Process]::Start($start);$stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
+function Fail-SyntheticPreview([string]$reason){
+ if(-not $process.HasExited){$process.Kill();[void]$process.WaitForExit(3000)}
+ $stdoutText=if($stdout.Wait(2000)){$stdout.Result}else{'output still open'}
+ $stderrText=if($stderr.Wait(2000)){$stderr.Result}else{'error output still open'}
+ throw ($reason+'; exit='+$process.ExitCode+'; stdout='+$stdoutText+'; stderr='+$stderrText)
+}
 try{
  $watch=[Diagnostics.Stopwatch]::StartNew()
  while(-not [IO.File]::Exists($ready) -and -not $process.HasExited -and $watch.ElapsedMilliseconds -lt 30000){Start-Sleep -Milliseconds 25}
- if(-not [IO.File]::Exists($ready)){throw 'The synthetic application did not reach startup.'}
+ if(-not [IO.File]::Exists($ready)){Fail-SyntheticPreview 'The synthetic application did not reach startup.'}
  $watch.Restart();$collectorStages=''
  while(-not $process.HasExited -and $watch.ElapsedMilliseconds -lt 15000){
   if([IO.File]::Exists($collectorLog)){try{$collectorStages=[IO.File]::ReadAllText($collectorLog)}catch{$collectorStages=''}}
   if($collectorStages.Contains('claude-end') -and $collectorStages.Contains('snapshot-end')){break}
   Start-Sleep -Milliseconds 25
  }
- if(-not $collectorStages.Contains('claude-end') -or -not $collectorStages.Contains('snapshot-end')){throw 'The synthetic application did not finish its baseline snapshot.'}
+ if(-not $collectorStages.Contains('claude-end') -or -not $collectorStages.Contains('snapshot-end')){Fail-SyntheticPreview 'The synthetic application did not finish its baseline snapshot.'}
  if((([IO.File]::GetAttributes($claude)) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'The synthetic Claude event file is redirected.'}
  $freshTime=[DateTime]::UtcNow.ToString('o')
  $freshPrompt=@{timestamp=$freshTime;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
  $freshAction=@{timestamp=$freshTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
  [IO.File]::AppendAllText($claude,($freshPrompt+"`n"+$freshAction+"`n"),[Text.UTF8Encoding]::new($false))
- if(-not $process.WaitForExit(30000)){throw 'The synthetic application did not exit.'}
+ if(-not $process.WaitForExit(30000)){Fail-SyntheticPreview 'The synthetic application did not exit.'}
  $outputText=$stdout.GetAwaiter().GetResult();$errorText=$stderr.GetAwaiter().GetResult()
  if($process.ExitCode -ne 0){throw ('The synthetic application check failed: '+$errorText)}
 }finally{
