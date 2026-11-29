@@ -4,11 +4,9 @@ $build=[IO.Path]::GetFullPath((Join-Path $workspace 'build'))
 $fixture=[IO.Path]::GetFullPath((Join-Path $build ('synthetic-source-ui-'+[guid]::NewGuid().ToString('N'))))
 if(-not $fixture.StartsWith($build+'\',[StringComparison]::OrdinalIgnoreCase) -or [IO.Directory]::Exists($fixture)){throw 'Unsafe synthetic fixture.'}
 for($item=[IO.DirectoryInfo]::new($build);$null -ne $item;$item=$item.Parent){if($item.Exists -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)){throw 'Synthetic fixture parent is redirected.'}}
-function PathDigest([string]$scope){
- $algorithm=[Security.Cryptography.SHA256]::Create()
- try{return [Convert]::ToBase64String($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes([string][Environment]::GetEnvironmentVariable('Path',$scope))))}finally{$algorithm.Dispose()}
-}
-$userPath=PathDigest 'User';$machinePath=PathDigest 'Machine'
+. (Join-Path $PSScriptRoot 'Path-State.ps1')
+$userPath=Get-PersistentPathState 'User';$machinePath=Get-PersistentPathState 'Machine'
+try{
 [void][IO.Directory]::CreateDirectory($fixture)
 $env:USERPROFILE=Join-Path $fixture 'profile';$env:LOCALAPPDATA=Join-Path $fixture 'local';$env:APPDATA=Join-Path $fixture 'roaming';$env:CODEX_HOME=Join-Path $fixture 'codex';$env:TEMP=$fixture;$env:TMP=$fixture;$env:PSModuleAnalysisCachePath=Join-Path $fixture 'module-analysis.cache'
 foreach($folder in @($env:USERPROFILE,$env:LOCALAPPDATA,$env:APPDATA,$env:CODEX_HOME)){[void][IO.Directory]::CreateDirectory($folder)}
@@ -31,36 +29,37 @@ $snapshot=Join-Path $fixture 'compact.png'
 $powershell=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
 $app=Join-Path $workspace 'windows\app\CodexProgress.ps1'
 $ready=Join-Path $fixture 'worker-ready.flag';$collectorLog=Join-Path $fixture 'worker-collector-stage.log'
-$seeder=@'
-$ErrorActionPreference='Stop'
-$watch=[Diagnostics.Stopwatch]::StartNew()
-while($watch.ElapsedMilliseconds -lt 30000){
- if([IO.File]::Exists($env:AITM_SYNTHETIC_READY) -and [IO.File]::Exists($env:AITM_SYNTHETIC_COLLECTOR_LOG)){
-  try{$stages=[IO.File]::ReadAllText($env:AITM_SYNTHETIC_COLLECTOR_LOG)}catch{$stages=''}
-  if($stages.Contains('claude-end') -and $stages.Contains('snapshot-end')){break}
- }
- Start-Sleep -Milliseconds 25
-}
-if(-not $stages -or -not $stages.Contains('claude-end') -or -not $stages.Contains('snapshot-end')){exit 2}
-if((([IO.File]::GetAttributes($env:AITM_SYNTHETIC_CLAUDE)) -band [IO.FileAttributes]::ReparsePoint) -ne 0){exit 3}
-$when=[DateTime]::UtcNow.ToString('o')
-$prompt=@{timestamp=$when;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
-$action=@{timestamp=$when;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
-[IO.File]::AppendAllText($env:AITM_SYNTHETIC_CLAUDE,($prompt+"`n"+$action+"`n"),[Text.UTF8Encoding]::new($false))
-'@
-$seedStart=New-Object Diagnostics.ProcessStartInfo;$seedStart.FileName=$powershell
-$seedStart.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($seeder))
-$seedStart.UseShellExecute=$false;$seedStart.CreateNoWindow=$true;$seedStart.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
-$seedStart.EnvironmentVariables['AITM_SYNTHETIC_READY']=$ready;$seedStart.EnvironmentVariables['AITM_SYNTHETIC_COLLECTOR_LOG']=$collectorLog;$seedStart.EnvironmentVariables['AITM_SYNTHETIC_CLAUDE']=$claude
-$seedProcess=[Diagnostics.Process]::Start($seedStart)
+$start=New-Object Diagnostics.ProcessStartInfo;$start.FileName=$powershell
+$arguments=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Sta','-File',('"'+$app+'"'),'-PreviewActiveTasks','2','-PreviewOffscreen','-CompactMode','-PreviewSourceWorker','-PreviewCompactPendingSourceUiTest',
+ '-PreviewSourceFixtureRoot',('"'+$fixture+'"'),'-SnapshotFile',('"'+$snapshot+'"'),'-PreferencesFile',('"'+(Join-Path $fixture 'preferences.json')+'"'),
+ '-DiagnosticDirectory',('"'+(Join-Path $fixture 'diagnostics')+'"'),'-ClaudeEventFile',('"'+$claude+'"'),'-PreviewStartupReadyFile',('"'+$ready+'"'),'-PreviewStartupDelayMilliseconds','1')
+$start.Arguments=$arguments -join ' ';$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+$process=[Diagnostics.Process]::Start($start);$stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
 try{
- $output=@(& $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Sta -File $app -PreviewActiveTasks 2 -PreviewOffscreen -CompactMode -PreviewSourceWorker -PreviewCompactPendingSourceUiTest -PreviewSourceFixtureRoot $fixture -SnapshotFile $snapshot -PreferencesFile (Join-Path $fixture 'preferences.json') -DiagnosticDirectory (Join-Path $fixture 'diagnostics') -ClaudeEventFile $claude -PreviewStartupReadyFile $ready -PreviewStartupDelayMilliseconds 1)
- $appExit=$LASTEXITCODE
+ $watch=[Diagnostics.Stopwatch]::StartNew()
+ while(-not [IO.File]::Exists($ready) -and -not $process.HasExited -and $watch.ElapsedMilliseconds -lt 30000){Start-Sleep -Milliseconds 25}
+ if(-not [IO.File]::Exists($ready)){throw 'The synthetic application did not reach startup.'}
+ $watch.Restart();$collectorStages=''
+ while(-not $process.HasExited -and $watch.ElapsedMilliseconds -lt 15000){
+  if([IO.File]::Exists($collectorLog)){try{$collectorStages=[IO.File]::ReadAllText($collectorLog)}catch{$collectorStages=''}}
+  if($collectorStages.Contains('claude-end') -and $collectorStages.Contains('snapshot-end')){break}
+  Start-Sleep -Milliseconds 25
+ }
+ if(-not $collectorStages.Contains('claude-end') -or -not $collectorStages.Contains('snapshot-end')){throw 'The synthetic application did not finish its baseline snapshot.'}
+ if((([IO.File]::GetAttributes($claude)) -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'The synthetic Claude event file is redirected.'}
+ $freshTime=[DateTime]::UtcNow.ToString('o')
+ $freshPrompt=@{timestamp=$freshTime;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
+ $freshAction=@{timestamp=$freshTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
+ [IO.File]::AppendAllText($claude,($freshPrompt+"`n"+$freshAction+"`n"),[Text.UTF8Encoding]::new($false))
+ if(-not $process.WaitForExit(30000)){throw 'The synthetic application did not exit.'}
+ $outputText=$stdout.GetAwaiter().GetResult();$errorText=$stderr.GetAwaiter().GetResult()
+ if($process.ExitCode -ne 0){throw ('The synthetic application check failed: '+$errorText)}
 }finally{
- if(-not $seedProcess.WaitForExit(3000)){$seedProcess.Kill();[void]$seedProcess.WaitForExit(3000)}
+ if(-not $process.HasExited){$process.Kill();[void]$process.WaitForExit(3000)}
+ $process.Dispose()
 }
-if($appExit -ne 0 -or $seedProcess.ExitCode -ne 0){throw 'The synthetic application or event seeder failed.'}
-$seedProcess.Dispose()
+$output=@($outputText -split "`r?`n" | Where-Object {$_})
 if(-not [IO.File]::Exists($snapshot) -or -not [IO.File]::Exists((Join-Path $fixture 'pending-before.png')) -or -not [IO.File]::Exists((Join-Path $fixture 'pending-after.png')) -or
    -not @($output|Where-Object {$_ -like 'Pending source UI: compact click and rendered title switch *'}).Count -or
    -not @($output|Where-Object {$_ -ceq 'Pending source UI: window close preserved worker-owned readers, cancelled delivery and stopped the collector.'}).Count){throw 'The pending-source click, reader ownership, close, or snapshot was not verified.'}
@@ -68,5 +67,8 @@ $stages=@([IO.File]::ReadAllLines((Join-Path $fixture 'worker-stage.log')))
 if(@($stages|Where-Object {$_ -like 'first-tick active=True error=False*'}).Count -ne 2 -or
    @($stages|Where-Object {$_ -ceq 'wait-exit'}).Count -ne 2 -or
    @($stages|Where-Object {$_ -ceq 'capture-after-finish'}).Count -ne 1){throw 'The isolated worker diagnostic stages were not observed.'}
-if((PathDigest 'User') -cne $userPath -or (PathDigest 'Machine') -cne $machinePath){throw 'A persistent PATH changed during the synthetic check.'}
 $output
+}finally{
+ if(-not (Test-RawPathStateEqual $userPath (Get-PersistentPathState 'User')) -or
+    -not (Test-RawPathStateEqual $machinePath (Get-PersistentPathState 'Machine'))){throw 'A persistent PATH changed during the synthetic check.'}
+}

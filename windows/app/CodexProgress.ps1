@@ -6153,17 +6153,29 @@ if ($SnapshotFile) {
    # may precede them; wait for both actual synthetic sources to be rendered.
    $fixtureTasksVar=Get-Variable -Scope Script -Name lastAllTasks
    $fixtureErrorVar=Get-Variable -Scope Script -Name sourceWorkerError
-   $fixtureDots=$compactDotsPanel;$fixtureResult=[PSCustomObject]@{Ready=$false}
+   $fixtureDots=$compactDotsPanel;$fixtureResult=[PSCustomObject]@{Ready=$false;Error='';Ticks=0}
    $fixtureFrame=New-Object Windows.Threading.DispatcherFrame;$fixtureWatch=[Diagnostics.Stopwatch]::StartNew()
    $fixturePoll=New-Object Windows.Threading.DispatcherTimer;$fixturePoll.Interval=[TimeSpan]::FromMilliseconds(25)
    $fixturePoll.Add_Tick(({param($sender,$eventArgs)
-    $current=@($fixtureTasksVar.Value|Where-Object {$null -ne $_})
-    $hasCodex=@($current|Where-Object {[string]$_.Provider -ceq 'codex'}).Count -gt 0
-    $hasClaude=@($current|Where-Object {[string]$_.Provider -ceq 'claude'}).Count -gt 0
-    if($hasCodex -and $hasClaude -and $fixtureDots.Children.Count -eq 2){$fixtureResult.Ready=$true}
-    if($fixtureResult.Ready -or $fixtureErrorVar.Value -or $fixtureWatch.ElapsedMilliseconds -ge 15000){$sender.Stop();$fixtureFrame.Continue=$false}
+    try{
+     $fixtureResult.Ticks++
+     $codexCount=0;$claudeCount=0
+     foreach($task in $fixtureTasksVar.Value){
+      if($null -eq $task){continue};$provider=$task.PSObject.Properties['Provider']
+      if($null -eq $provider){continue}
+      if([string]$provider.Value -ceq 'codex'){$codexCount++}elseif([string]$provider.Value -ceq 'claude'){$claudeCount++}
+     }
+     if($fixtureResult.Ticks -eq 1){Write-PreviewWorkerStage ('fixture-first-tick codex='+$codexCount+' claude='+$claudeCount+' dots='+$fixtureDots.Children.Count)}
+     if($codexCount -gt 0 -and $claudeCount -gt 0 -and $fixtureDots.Children.Count -eq 2){$fixtureResult.Ready=$true}
+     if($fixtureResult.Ready -or $fixtureErrorVar.Value -or $fixtureWatch.ElapsedMilliseconds -ge 15000){$sender.Stop();$fixtureFrame.Continue=$false}
+    }catch{
+     $fixtureResult.Error=$_.Exception.GetType().Name
+     try{Write-PreviewWorkerStage ('fixture-tick-error '+$fixtureResult.Error)}catch{}
+     $sender.Stop();$fixtureFrame.Continue=$false
+    }
    }).GetNewClosure())
    Write-PreviewWorkerStage 'fixture-sources-wait';$fixturePoll.Start();[Windows.Threading.Dispatcher]::PushFrame($fixtureFrame);Write-PreviewWorkerStage 'fixture-sources-wait-end'
+   if($fixtureResult.Error){throw ('The synthetic fixture wait failed: '+$fixtureResult.Error)}
    if(-not $fixtureResult.Ready){Write-PreviewWorkerStage 'fixture-sources-timeout'}
   }
  }
