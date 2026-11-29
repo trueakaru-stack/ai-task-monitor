@@ -102,6 +102,20 @@ internal static class TestRegistrationRegistryRace
             using (RegistryKey existing = software.OpenSubKey(leaf, false)) Check(existing == null, "The hosted fixture already exists.");
             using (RegistryKey parent = software.CreateSubKey(leaf))
             {
+                // A clean user profile may not yet have an Uninstall parent.
+                // Exercise creation beneath this disposable fixture, and check
+                // that a read-only removal check does not create it.
+                string missingParent = parentPath + @"\initially-missing\Uninstall";
+                IRegistrationStore missingStore = Store(missingParent, "fixture");
+                using (IRegistrationEntry absent = missingStore.OpenExisting()) Check(absent == null, "A missing parent unexpectedly contained an entry.");
+                using (RegistryKey absent = parent.OpenSubKey("initially-missing", false)) Check(absent == null, "A read created the missing parent.");
+                parent.SetValue("UnrelatedFixture", "preserve", RegistryValueKind.String);
+                AppRegistration.Register(missingStore, @"C:\CI Fixture\AITaskMonitor", @"C:\Windows\System32", "1.2.3");
+                using (RegistryKey created = parent.OpenSubKey(@"initially-missing\Uninstall\fixture", false))
+                    Check(created != null && (string)created.GetValue("DisplayVersion") == "1.2.3", "A missing registration parent was not created.");
+                Check((string)parent.GetValue("UnrelatedFixture") == "preserve", "Creating the parent changed unrelated registry data.");
+                AppRegistration.Remove(missingStore, @"C:\CI Fixture\AITaskMonitor");
+                using (RegistryKey removed = parent.OpenSubKey(@"initially-missing\Uninstall\fixture", false)) Check(removed == null, "The entry under the new parent was not removed.");
                 IRegistrationStore store = Store(parentPath, "normal");
                 AppRegistration.Register(store, @"C:\CI Fixture\AITaskMonitor", @"C:\Windows\System32", "1.2.3");
                 using (RegistryKey key = parent.OpenSubKey("normal", false))

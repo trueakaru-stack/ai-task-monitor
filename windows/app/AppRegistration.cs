@@ -65,7 +65,11 @@ namespace AITaskMonitor.Registration
             if (parent == null)
             {
                 if (!create) return null;
-                throw new IOException("The Windows application list is unavailable.");
+                // A new Windows user profile may not have the per-user
+                // Uninstall key yet. Creating its standard container does
+                // not alter other application entries.
+                parent = Registry.CurrentUser.CreateSubKey(parentPath, true);
+                if (parent == null) throw new IOException("The Windows application list is unavailable.");
             }
             SafeFileHandle transaction = null;
             SafeRegistryHandle handle = null;

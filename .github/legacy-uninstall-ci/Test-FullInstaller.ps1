@@ -155,6 +155,9 @@ function Read-Registration {
     }}finally{$key.Dispose()}
 }
 Check ($null -eq (Read-Registration)) 'The disposable runner already has the application registration.'
+$registrationParent=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall',$false)
+try{Write-Output ('Hosted per-user installed-apps parent exists: '+($null -ne $registrationParent))}
+finally{if($null -ne $registrationParent){$registrationParent.Dispose()}}
 $runnerProfile=[IO.Path]::GetFullPath($env:USERPROFILE)
 Check ([string]::Equals($runnerProfile,[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)),[StringComparison]::OrdinalIgnoreCase)) 'The disposable runner profile identity is inconsistent.'
 $values=@{}
@@ -321,7 +324,27 @@ try{
     }
     $legacyMonitor=Find-LaunchedMonitor $legacyScript $upgradeStarted 30
     Dismiss-Dialog $upgradeDialog $legacySetup
-    Check ($legacySetup.WaitForExit(10000) -and $legacySetup.ExitCode -eq 0) 'The upgrade from 0.2.7 did not finish successfully.'
+    $legacySetupExited=$legacySetup.WaitForExit(10000)
+    if($legacySetupExited -and $legacySetup.ExitCode -ne 0){
+        # The installer deliberately reports a generic registration error to
+        # the user. On this disposable runner only, repeat the same four-arg
+        # registration and log the exception type/code, not private paths.
+        try{
+            $storeType=$payloadAssembly.GetType('AITaskMonitor.Registration.WindowsRegistrationStore',$true)
+            $registrationType=$payloadAssembly.GetType('AITaskMonitor.Registration.AppRegistration',$true)
+            $register=@($registrationType.GetMethods()|Where-Object {$_.Name -ceq 'Register' -and $_.GetParameters().Count -eq 4})
+            if($register.Count -ne 1){throw 'The registration diagnostic method is unavailable.'}
+            $store=[Activator]::CreateInstance($storeType)
+            $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($Installer).ProductVersion
+            [void]$register[0].Invoke($null,@($store,$install,[Environment]::GetFolderPath([Environment+SpecialFolder]::System),$version))
+            Write-Output 'Hosted registration retry succeeded after the installer error.'
+        }catch{
+            $registrationError=$_.Exception
+            while($null -ne $registrationError.InnerException){$registrationError=$registrationError.InnerException}
+            Write-Output ('Hosted registration retry failed: '+$registrationError.GetType().FullName+'; HResult='+('0x{0:X8}' -f ([uint32]([int64]$registrationError.HResult -band 0xffffffffL))))
+        }
+    }
+    Check ($legacySetupExited -and $legacySetup.ExitCode -eq 0) 'The upgrade from 0.2.7 did not finish successfully.'
     $legacySetup.Dispose();$legacySetup=$null
     $updatedWindow=Find-Window $legacyMonitor 90
     Check ($updatedWindow.Current.Name -ceq 'AI task monitor') 'The upgraded application did not open.'
