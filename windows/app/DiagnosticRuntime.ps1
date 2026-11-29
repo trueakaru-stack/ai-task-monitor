@@ -24,7 +24,7 @@ function New-DiagnosticRuntime {
  $runtime=[PSCustomObject]@{
   Directory=$Directory;Settings=$settings;Key=$key;Since=$Since.ToUniversalTime();RunId=[Guid]::NewGuid().ToString("N")
   Seen=$seen;SeenOrder=$order;TaskStates=@{};SourceStates=@{};Cursors=@{};NextCleanup=[DateTimeOffset]::MaxValue
-  LoopKey=$loopKey;LoopStates=@{}
+  LoopKey=$loopKey;LoopStates=@{};LoopSources=@{}
  }
  Set-DiagnosticNextCleanup $runtime $existing
  return $runtime
@@ -36,19 +36,23 @@ function New-DiagnosticRuntimeEvent($Runtime,[string]$Provider,[string]$TaskKey,
  return [PSCustomObject][ordered]@{version=1;time=$Now.ToUniversalTime().ToString("o");source=$Provider;task=$task;type=$Type;id=$id}
 }
 
-function Read-DiagnosticTaskBatch($Runtime,[string]$Path,[string]$TaskKey,[hashtable]$NextCursors,$LoopTracker=$null,[DateTimeOffset]$Now=[DateTimeOffset]::UtcNow) {
+function Read-DiagnosticTaskBatch($Runtime,[string]$Path,[string]$TaskKey,[hashtable]$NextCursors,$LoopTracker=$null,[DateTimeOffset]$Now=[DateTimeOffset]::UtcNow,[scriptblock]$OnOpen=$null) {
  $cursorKey=$Path+"|"+$TaskKey
  if($NextCursors.ContainsKey($cursorKey)){
   $old=$NextCursors[$cursorKey]
   $cursor=[PSCustomObject]@{Offset=$old.Offset;Skipping=$old.Skipping;Anchor=$old.Anchor;CreationTicks=$old.CreationTicks;Calls=$old.Calls.Clone()}
  }else{$cursor=New-CodexDiagnosticCursor -Path $Path}
  $observer=$null;$reset=$null
+ $validator=$null
  if($null -ne $LoopTracker){
   $updater=${function:Update-CodexLoopTracker};$resetter=${function:Reset-CodexLoopSequence}
   $observer={param($record) & $updater $LoopTracker $record $Now}.GetNewClosure()
   $reset={& $resetter $LoopTracker}.GetNewClosure()
+  if([bool]$LoopTracker.VerifiedSource){
+   $validator={param($line) $reader='AITaskMonitor.CodexObservation.CodexRecentEventObserver' -as [type];if($null -eq $reader){return $false};return $reader::IsUnambiguousJsonObject([string]$line)}
+  }
  }
- $events=@(Read-CodexToolEventsIncremental -Path $Path -Cursor $cursor -TaskKey $TaskKey -Key $Runtime.Key -Since $Runtime.Since -OnRecord $observer -OnReset $reset)
+ $events=@(Read-CodexToolEventsIncremental -Path $Path -Cursor $cursor -TaskKey $TaskKey -Key $Runtime.Key -Since $Runtime.Since -OnRecord $observer -OnReset $reset -OnOpen $OnOpen -ValidateRecord $validator)
  $NextCursors[$cursorKey]=$cursor
  return $events
 }
@@ -60,7 +64,8 @@ function Update-DiagnosticRuntime {
   [AllowEmptyCollection()][string[]]$Unavailable=@(),
   [Parameter(Mandatory=$true)][DateTimeOffset]$Now,
   [Parameter(Mandatory=$true)][scriptblock]$SessionResolver,
-  [Parameter(Mandatory=$true)][scriptblock]$StateResolver
+  [Parameter(Mandatory=$true)][scriptblock]$StateResolver,
+  [scriptblock]$IdentityResolver=$null
  )
  $limit=[long]$Runtime.Settings.MaximumMB*1000000
  if($Now -ge $Runtime.NextCleanup){
@@ -72,6 +77,7 @@ function Update-DiagnosticRuntime {
  $current=@{}
  $nextCursors=$Runtime.Cursors.Clone()
  $nextLoops=@{}
+ $nextSources=$Runtime.LoopSources.Clone()
  foreach($task in $Tasks){
   $provider=[string](Get-DiagnosticProperty $task "Provider" "")
   $id=[string](Get-DiagnosticProperty $task "Id" "")
@@ -88,16 +94,85 @@ function Update-DiagnosticRuntime {
   }
   if($provider -eq "codex"){
    $loop=$null
-   if($state -eq "active"){
+   $requiresIdentity=[bool](Get-DiagnosticProperty $task 'RequireLoopIdentity' $false)
+   $path=& $SessionResolver $id
+   if($requiresIdentity){
+    $expectedPath=[string](Get-DiagnosticProperty $task 'ActivityPath' '')
+    $sourceIdentity=[string](Get-DiagnosticProperty $task 'ActivityIdentity' '')
+    $startKey=[string](Get-DiagnosticProperty $task 'StartKey' '')
+    $started=Get-DiagnosticTimestamp (Get-DiagnosticProperty $task 'Started' $null)
+    if($null -ne $started -and ($started -eq [DateTimeOffset]::MinValue -or $started -gt $Now.AddMinutes(5))){$started=$null}
+    $turn=if($startKey.StartsWith('turn:',[StringComparison]::Ordinal)){$startKey.Substring(5)}else{''}
+    $priorLoop=if($Runtime.LoopStates.ContainsKey($identity)){$Runtime.LoopStates[$identity]}else{$null}
+    $priorSource=if($nextSources.ContainsKey($identity)){$nextSources[$identity]}elseif($null -ne $priorLoop -and [bool]$priorLoop.VerifiedSource){[PSCustomObject]@{Path=$priorLoop.SourcePath;Identity=$priorLoop.SourceIdentity}}else{$null}
+    $conflict=$null -ne $priorLoop -and [bool]$priorLoop.VerifiedSource -and
+     (($startKey -and $startKey -cne [string]$priorLoop.StartKey) -or
+      ($sourceIdentity -and $sourceIdentity -cne [string]$priorLoop.SourceIdentity) -or
+      ($expectedPath -and -not [string]::Equals($expectedPath,[string]$priorLoop.SourcePath,[StringComparison]::OrdinalIgnoreCase)))
+    $fileConflict=$null -ne $priorSource -and
+     (($sourceIdentity -and $sourceIdentity -cne [string]$priorSource.Identity) -or
+      ($expectedPath -and -not [string]::Equals($expectedPath,[string]$priorSource.Path,[StringComparison]::OrdinalIgnoreCase)))
+    if($fileConflict){
+     foreach($oldPath in @([string]$priorSource.Path,[string]$expectedPath)){if($oldPath){[void]$nextCursors.Remove($oldPath+'|'+$taskKey)}}
+    }
+    $verified=$path -and $expectedPath -and $sourceIdentity -and $startKey -and ($null -ne $started -or $turn) -and
+     [string]::Equals([string]$path,$expectedPath,[StringComparison]::OrdinalIgnoreCase) -and $null -ne $IdentityResolver
+    if($verified){try{$verified=([string](& $IdentityResolver $path $id) -ceq $sourceIdentity)}catch{$verified=$false}}
+    if(-not $verified){
+     # Keep a proven sequence privately during a transient read failure, but
+     # do not expose it or advance its cursor until the same source is proven.
+     if($null -ne $priorLoop -and [bool]$priorLoop.VerifiedSource){
+      $loop=Copy-CodexLoopTracker $priorLoop
+      if($conflict){Reset-CodexLoopSequence $loop}
+      $loop.CanShow=$false;Refresh-CodexLoopTracker $loop $Now;$nextLoops[$identity]=$loop
+     }
+     continue
+    }
+    $same=$null -ne $priorLoop -and [bool]$priorLoop.VerifiedSource -and -not $conflict
+    if($same){$loop=Copy-CodexLoopTracker $priorLoop}
+    else{
+     # Reusing a path for a different file must start a new cursor.
+     $hasUnprovenCursor=$false
+     if($null -eq $priorSource){foreach($cursorKey in @($nextCursors.Keys)){if(([string]$cursorKey).EndsWith('|'+$taskKey,[StringComparison]::Ordinal)){$hasUnprovenCursor=$true;break}}}
+     if($fileConflict -or $hasUnprovenCursor){
+      $baseline=New-CodexDiagnosticCursor -Path $path
+      $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+      try{
+       if([string](& $IdentityResolver $path $id) -cne $sourceIdentity){throw 'The baseline diagnostic source changed.'}
+       $baseline.Offset=$stream.Length;$baseline.Skipping=$false;$baseline.Anchor=Get-CodexDiagnosticAnchor $stream $baseline.Offset
+      }finally{$stream.Dispose()}
+      $nextCursors[([string]$path)+'|'+$taskKey]=$baseline
+     }
+     $since=if($null -ne $started -and $started -gt $Runtime.Since){$started}else{$Runtime.Since}
+     $loop=New-CodexLoopTracker -Key $Runtime.LoopKey -Since $since -Threshold $Runtime.Settings.LoopThreshold -WindowMinutes $Runtime.Settings.LoopWindowMinutes
+     $loop.VerifiedSource=$true;$loop.SourcePath=$expectedPath;$loop.SourceIdentity=$sourceIdentity;$loop.StartKey=$startKey
+     $loop.ExpectedThreadId=$id;$loop.ExpectedTurnId=$turn;$loop.RequireEventTurn=($null -eq $started)
+    }
+    $loop.CanShow=$true
+    if(-not $nextSources.ContainsKey($identity) -and $nextSources.Count -ge 4096){
+     $oldest=@($nextSources.Keys | Sort-Object {$nextSources[$_].LastSeen} | Select-Object -First 1)
+     if($oldest.Count){[void]$nextSources.Remove([string]$oldest[0])}
+    }
+    $nextSources[$identity]=[PSCustomObject]@{Path=$expectedPath;Identity=$sourceIdentity;LastSeen=$Now}
+   }elseif($state -eq "active"){
     $loop=if($Runtime.LoopStates.ContainsKey($identity)){Copy-CodexLoopTracker $Runtime.LoopStates[$identity]}else{New-CodexLoopTracker -Key $Runtime.LoopKey -Since $Runtime.Since -Threshold $Runtime.Settings.LoopThreshold -WindowMinutes $Runtime.Settings.LoopWindowMinutes}
+   }
+   if($null -ne $loop){
     if($loop.Threshold -ne $Runtime.Settings.LoopThreshold -or $loop.WindowMinutes -ne $Runtime.Settings.LoopWindowMinutes){
      Reset-CodexLoopSequence $loop;$loop.Threshold=$Runtime.Settings.LoopThreshold;$loop.WindowMinutes=$Runtime.Settings.LoopWindowMinutes
     }
     $nextLoops[$identity]=$loop
    }
-   $path=& $SessionResolver $id
    if($path -and (Test-Path -LiteralPath $path)){
-    foreach($event in @(Read-DiagnosticTaskBatch $Runtime $path $taskKey $nextCursors $loop $Now)){$events.Add($event)}
+    $verifyOpen=if($requiresIdentity){({if([string](& $IdentityResolver $path $id) -cne $sourceIdentity){throw 'The opened diagnostic source changed.'}}).GetNewClosure()}else{$null}
+    foreach($event in @(Read-DiagnosticTaskBatch $Runtime $path $taskKey $nextCursors $loop $Now $verifyOpen)){$events.Add($event)}
+    if($requiresIdentity -and [string](& $IdentityResolver $path $id) -cne $sourceIdentity){throw 'The diagnostic source changed while reading.'}
+    if($requiresIdentity -and $null -ne $loop -and $loop.TurnEnded){
+     # A later turn can start before the next snapshot. Replay this batch
+     # after the source confirms that turn instead of dropping its events.
+     $cursorKey=([string]$path)+'|'+$taskKey
+     if($Runtime.Cursors.ContainsKey($cursorKey)){$nextCursors[$cursorKey]=$Runtime.Cursors[$cursorKey]}else{[void]$nextCursors.Remove($cursorKey)}
+    }
    }
    if($null -ne $loop){Refresh-CodexLoopTracker $loop $Now}
   }
@@ -141,4 +216,5 @@ function Update-DiagnosticRuntime {
  $Runtime.SourceStates=$newSources
  $Runtime.Cursors=$nextCursors
  $Runtime.LoopStates=$nextLoops
+ $Runtime.LoopSources=$nextSources
 }

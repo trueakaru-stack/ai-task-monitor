@@ -54,6 +54,7 @@ $script:codexCloudModulesAvailable=$false;$script:externalProviderModulesAvailab
 $initial=Source-Snapshot
 if(@($initial.Unavailable) -contains 'Codex'){throw 'Synthetic readers failed to produce the initial snapshot.'}
 Expect (@($initial.Tasks).Count -eq 1 -and [string]$initial.Tasks[0].Id -ceq $script:fixtureParent -and [int]$initial.Tasks[0].RelatedAgentCount -eq 1) 'Initial verified parent and assistant did not form one card.'
+Expect (@($initial.DiagnosticTasks).Count -eq 2 -and @($initial.DiagnosticTasks|Where-Object {[string]$_.Id -ceq $script:fixtureParent}).Count -eq 1 -and @($initial.DiagnosticTasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 1) 'Diagnostics did not receive the separate parent and assistant before grouping.'
 $script:fixtureRootProof=$false
 $temporary=Source-Snapshot
 Expect (@($temporary.Tasks).Count -eq 1 -and [string]$temporary.Tasks[0].Id -ceq $script:fixtureParent -and [int]$temporary.Tasks[0].RelatedAgentCount -eq 1) 'A temporary loss of the root proof split a known chat into separate cards.'

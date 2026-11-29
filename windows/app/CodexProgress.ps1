@@ -62,6 +62,9 @@
  [string]$PreviewSourceFixtureRoot = '',
  [switch]$PreviewRelatedAgentsShowcase,
  [switch]$PreviewRelatedAgentsSelectClaude,
+ [switch]$PreviewRelatedAgentLoopUiTest,
+ [ValidateRange(0,2)][int]$PreviewRelatedAgentLoopIndex = 0,
+ [switch]$PreviewRelatedAgentLoopNarrow,
  [ValidateSet('','partial-data','partial-connection','partial-both','unavailable')][string]$PreviewSourceWarning = '',
  [ValidateSet('deepseek','codex')][string]$PreviewWarningProvider = 'deepseek',
  [switch]$PreviewTabsUiTest,
@@ -180,6 +183,8 @@ if($PreviewSourceWorker){
 if($PreviewCompactPendingSourceUiTest -and (-not $PreviewSourceWorker -or -not $CompactMode)){throw 'The pending source check requires an isolated compact preview.'}
 if($PreviewRelatedAgentsShowcase -and -not $PreviewRelatedAgents){throw 'The agent showcase requires synthetic grouped agents.'}
 if($PreviewRelatedAgentsSelectClaude -and (-not $PreviewRelatedAgentsShowcase -or -not $CompactMode)){throw 'Claude selection requires a compact synthetic agent showcase.'}
+if($PreviewRelatedAgentLoopUiTest -and (-not $PreviewRelatedAgentsShowcase -or -not $PreviewRelatedAgentsExpanded -or -not $PreviewOffscreen -or $CompactMode -or -not $DiagnosticDirectory)){throw 'Agent loop checks require an expanded, isolated synthetic showcase.'}
+if($PreviewRelatedAgentLoopNarrow -and -not $PreviewRelatedAgentLoopUiTest){throw 'Narrow agent loop previews require the isolated agent warning check.'}
 if($PreviewRelatedAgentsUiTest -and (-not $PreviewRelatedAgents -or -not $PreviewOffscreen -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_ACTIONS -cne 'true')){throw 'Agent grouping UI checks require a disposable hosted Windows preview.'}
 if($PreviewOffscreen -and (-not $SnapshotFile -or $PreviewActiveTasks -lt 0)){throw "Offscreen previews require synthetic tasks and a snapshot."}
 if(($PreviewAbout -or $PreviewAboutUiTest) -and (-not $PreviewAbout -or -not $SnapshotFile -or $PreviewActiveTasks -lt 0)){throw "About previews require synthetic tasks and a snapshot."}
@@ -1243,8 +1248,8 @@ function Tr([string]$text){
      </StackPanel>
     </Grid>
 
-     <Border Grid.Row="1" BorderBrush="{DynamicResource Divider}" BorderThickness="0,0,0,1">
-     <Grid Margin="20,18,20,17">
+     <Border Grid.Row="1">
+     <Grid Margin="20,18,20,0">
       <StackPanel x:Name="TaskHeaderStack">
        <TextBlock Text="Ход выполнения" FontFamily="Segoe UI Variable Display Semibold" FontSize="22" Foreground="{DynamicResource TextPrimary}"/>
        <Grid x:Name="ProviderTabsHost" Visibility="Collapsed" Margin="0,16,0,0" HorizontalAlignment="Stretch" MaxWidth="{Binding ActualWidth, ElementName=TaskHeaderStack}">
@@ -1266,7 +1271,7 @@ function Tr([string]$text){
       <StackPanel Orientation="Horizontal">
        <Grid Width="16" Height="16" VerticalAlignment="Center">
         <Path Data="M 5.50,3.67 L 6.37,3.27 L 6.40,1.60 L 9.60,1.60 L 9.63,3.27 L 10.50,3.67 L 11.28,4.23 L 12.75,3.42 L 14.34,6.18 L 12.91,7.05 L 13,8 L 12.91,8.95 L 14.34,9.82 L 12.75,12.58 L 11.28,11.77 L 10.50,12.33 L 9.63,12.73 L 9.60,14.40 L 6.40,14.40 L 6.37,12.73 L 5.50,12.33 L 4.72,11.77 L 3.25,12.58 L 1.66,9.82 L 3.09,8.95 L 3,8 L 3.09,7.05 L 1.66,6.18 L 3.25,3.42 L 4.72,4.23 Z" Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.15" StrokeLineJoin="Round" Fill="Transparent"/>
-        <Ellipse Width="4.5" Height="4.5" HorizontalAlignment="Center" VerticalAlignment="Center" Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.15" Fill="Transparent"/>
+        <Ellipse Width="5" Height="5" HorizontalAlignment="Center" VerticalAlignment="Center" SnapsToDevicePixels="False" UseLayoutRounding="False" Stroke="{DynamicResource TextSecondary}" StrokeThickness="1.15" Fill="Transparent"/>
        </Grid>
        <TextBlock Text="Настройки" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
       </StackPanel>
@@ -1295,12 +1300,13 @@ function Tr([string]$text){
      </StackPanel>
     </Grid>
     <Border Grid.Row="1" BorderThickness="0">
-     <ScrollViewer x:Name="CompactContentScroll" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-     <StackPanel Margin="16,10,16,12">
-      <StackPanel x:Name="CompactTasksPanel"/>
-      <StackPanel x:Name="CompactDotsPanel" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,0"/>
-      <TextBlock x:Name="CompactMoreText" Visibility="Collapsed" Margin="0,6,0,0" FontFamily="Segoe UI Variable Text" FontSize="11.5" Foreground="{DynamicResource TextMuted}"/>
-     </StackPanel>
+     <ScrollViewer x:Name="CompactContentScroll" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Stretch" Focusable="False">
+     <Grid Margin="16,10,16,12">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <StackPanel x:Name="CompactTasksPanel" Grid.Row="0"/>
+      <StackPanel x:Name="CompactDotsPanel" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,0"/>
+      <TextBlock x:Name="CompactMoreText" Grid.Row="3" Visibility="Collapsed" Margin="0,6,0,0" FontFamily="Segoe UI Variable Text" FontSize="11.5" Foreground="{DynamicResource TextMuted}"/>
+     </Grid>
      </ScrollViewer>
     </Border>
    </Grid>
@@ -1809,9 +1815,9 @@ $script:expandedBounds = $null
 $script:selectedProvider = $PreviewProvider
 $script:providerTabsFingerprint = ""
 $script:providerLastSelected = ""
-$script:cardRadius = 12.0
-$script:planMarkerColumnWidth = 22.0
-$script:planTextInset = 4.0
+$script:cardRadius = 14.0
+$script:planMarkerColumnWidth = 16.0
+$script:planTextInset = 7.0
 $script:tabPadding = 4.0
 $script:providerTabsRadius = 14.0
 $script:providerTabRadius = 10.0
@@ -1872,8 +1878,14 @@ function Squircle-Geometry([double]$width,[double]$height,[double]$radius,[doubl
 function Add-ProviderTabCubic($figure,[double]$x1,[double]$y1,[double]$x2,[double]$y2,[double]$x3,[double]$y3) {
  $figure.Segments.Add([Windows.Media.BezierSegment]::new([Windows.Point]::new($x1,$y1),[Windows.Point]::new($x2,$y2),[Windows.Point]::new($x3,$y3),$true))
 }
-function Provider-TabGeometry([double]$width,[double]$height,[double]$radius) {
- if($height -eq 42 -and $radius -eq 14){
+function Provider-TabGeometry([double]$width,[double]$height,[double]$radius,[double]$inset = 0) {
+ if($inset -gt 0){
+  $innerWidth=[Math]::Max(0,$width-2*$inset);$innerHeight=[Math]::Max(0,$height-2*$inset)
+  $geometry=Provider-TabGeometry $innerWidth $innerHeight $radius
+  $geometry.Transform=[Windows.Media.TranslateTransform]::new($inset,$inset)
+  return $geometry
+ }
+ if($height -ge 42 -and $radius -eq 14){
   $xl=21.401309251785278;$yl=21.0;$xc1=15.238860130310059;$xc2=12.157698154449463
   $yc1=15.14132285118103;$yc2=12.120952486991882;$n=1.0487596094608307;$f=8.84091579914093
   $dn=2.3668400943279266;$df=5.2195361852645874;$fallback=0.56
@@ -4133,12 +4145,22 @@ function Source-Snapshot {
   if($null -ne $terminalState -and $null -ne $terminalState.Value){$confirmedTerminations=$terminalState.Value}
  }catch{$codexIncomplete=$false;[void]$unavailable.Add("Codex");$codex=@(Unconfirmed-Tasks $script:lastCodexTasks)}
  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'codex-end'}
+ # Diagnostics must see source tasks before child agents are grouped into cards.
+ $diagnosticCodex=@($codex)
  $links=Get-Variable -Scope Script -Name codexGroupLinks -ErrorAction SilentlyContinue
  $titles=Get-Variable -Scope Script -Name codexGroupTitles -ErrorAction SilentlyContinue
  $hasRelation=$false
  if($null -ne $links -and $null -ne $links.Value){foreach($reference in $links.Value.Values){if(-not [bool](Prop $reference 'Conflict' $false) -and -not [bool](Prop $reference 'IsRoot' $false)){$hasRelation=$true;break}}}
  if($hasRelation -and $null -ne $titles -and $null -ne $titles.Value){
   $codex=@(Group-CodexTasks $codex $links.Value $titles.Value $confirmedTerminations)
+  # Exclude members hidden by a confirmed parent ending, while keeping each
+  # remaining source task separate for per-agent diagnostics.
+  $diagnosticIds=New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach($card in $codex){
+   [void]$diagnosticIds.Add([string](Prop $card 'Id' ''))
+   foreach($memberId in @(Prop $card 'RelatedAgentIds' @())){[void]$diagnosticIds.Add([string]$memberId)}
+  }
+  $diagnosticCodex=@($diagnosticCodex | Where-Object {$diagnosticIds.Contains([string](Prop $_ 'Id' ''))})
  }
  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'claude-start'}
  try{
@@ -4219,7 +4241,7 @@ function Source-Snapshot {
   if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'group-end'}
  }
  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'external-end'}
- return [PSCustomObject]@{Tasks=@($codex+$claude+$external+$cloud);Unavailable=$unavailable.ToArray();PartialConnection=$partialConnection.ToArray();PartialData=$partialData.ToArray();CodexIncomplete=$codexIncomplete;ClaudeConnection=$claudeConnection}
+ return [PSCustomObject]@{Tasks=@($codex+$claude+$external+$cloud);DiagnosticTasks=@($diagnosticCodex+$claude);Unavailable=$unavailable.ToArray();PartialConnection=$partialConnection.ToArray();PartialData=$partialData.ToArray();CodexIncomplete=$codexIncomplete;ClaudeConnection=$claudeConnection}
 }
 
 function Start-SourceWorker {
@@ -4369,12 +4391,13 @@ function Refresh-Diagnostics($tasks) {
   if($provider -eq "claude" -and $id.StartsWith("claude:")){$id=$id.Substring(7)}
   $status=[string](Prop $task "Status" "")
   $state=if([bool](Prop $task "Active" $false)){"active"}elseif($status -eq "Статус не подтверждён"){"unknown"}else{""}
-  if($state){[PSCustomObject]@{Provider=$provider;Id=$id;State=$state}}
+  if($state){[PSCustomObject]@{Provider=$provider;Id=$id;State=$state;RequireLoopIdentity=($provider -eq 'codex');ActivityPath=[string](Prop $task 'ActivityPath' '');ActivityIdentity=[string](Prop $task 'ActivityIdentity' '');StartKey=[string](Prop $task 'StartKey' '');Started=(Prop $task 'Started' $null)}}
  })
  $resolver=if($PreviewActiveTasks -ge 0){{param($id) return ""}}else{{param($id) return (Session-File $id)}}
  $stateResolver=if($PreviewActiveTasks -ge 0){{param($id) return [PSCustomObject]@{State="unknown"}}}else{{param($id) return (Thread-State $id)}}
+ $identityResolver={param($path,$id) $reader='AITaskMonitor.CodexObservation.CodexRecentEventObserver' -as [type];if($null -eq $reader){return ''};return $reader::CaptureHeaderIdentity($path,$id)}
  try{
-  Update-DiagnosticRuntime -Runtime $script:diagnosticRuntime -Tasks $observations -Unavailable $script:sourceErrors -Now ([DateTimeOffset]::UtcNow) -SessionResolver $resolver -StateResolver $stateResolver
+  Update-DiagnosticRuntime -Runtime $script:diagnosticRuntime -Tasks $observations -Unavailable $script:sourceErrors -Now ([DateTimeOffset]::UtcNow) -SessionResolver $resolver -StateResolver $stateResolver -IdentityResolver $identityResolver
   $script:diagnosticError=""
  }catch{
   $script:diagnosticError="Не удалось обновить журнал"
@@ -4611,7 +4634,7 @@ function Localized-CompactTaskActivity($task) {
 }
 
 function Get-LoopWarning($task) {
- if(-not $task.Active){return $null}
+ if(-not (Task-VisualActive $task)){return $null}
  $provider=[string]$task.Provider
  if($provider -eq 'claude'){
   $session=[string]$task.Id
@@ -4629,6 +4652,10 @@ function Get-LoopWarning($task) {
  $key="codex:"+[string]$task.Id
  if(-not $script:diagnosticRuntime.LoopStates.ContainsKey($key)){return $null}
  $loop=$script:diagnosticRuntime.LoopStates[$key]
+ if([bool](Prop $loop 'VerifiedSource' $false) -and
+    (-not [bool](Prop $loop 'CanShow' $false) -or [string](Prop $task 'StartKey' '') -cne [string](Prop $loop 'StartKey' '') -or
+     [string](Prop $task 'ActivityIdentity' '') -cne [string](Prop $loop 'SourceIdentity' '') -or
+     -not [string]::Equals([string](Prop $task 'ActivityPath' ''),[string](Prop $loop 'SourcePath' ''),[StringComparison]::OrdinalIgnoreCase))){return $null}
  if(-not $loop.Warning -or $loop.Dismissed){return $null}
  return $loop
 }
@@ -4675,7 +4702,7 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
   $empty.Margin=New-Object Windows.Thickness(0,11,0,0); $container.Children.Add($empty)|Out-Null
   return
  }
- $scroll = New-Object Windows.Controls.ScrollViewer; $scroll.Height=110; $scroll.Margin=New-Object Windows.Thickness(0,11,0,0); $scroll.VerticalScrollBarVisibility='Auto'; $scroll.HorizontalScrollBarVisibility="Disabled"
+ $scroll = New-Object Windows.Controls.ScrollViewer; $scroll.Height=110+$(if($null -ne $task){Related-InlineLoopHeight $task}else{0}); $scroll.Margin=New-Object Windows.Thickness(0,11,0,0); $scroll.VerticalScrollBarVisibility='Auto'; $scroll.HorizontalScrollBarVisibility="Disabled"
  [Windows.Automation.AutomationProperties]::SetAutomationId($scroll,'plan-steps-scroll')
  $rail = New-Object Windows.Controls.StackPanel
  $activeIndex=-1; $pendingIndex=-1; $stepIndex=0
@@ -4690,6 +4717,7 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
   if($state -eq "active" -and $activeIndex -lt 0){$activeIndex=$stepIndex}
   if($state -eq "pending" -and $pendingIndex -lt 0){$pendingIndex=$stepIndex}
   if($hidePlanState){$state="pending"}
+  $markerCanvas=New-Object Windows.Controls.Grid; $markerCanvas.Width=16; $markerCanvas.Height=16; $markerCanvas.HorizontalAlignment="Left"; $markerCanvas.VerticalAlignment="Center"
   $marker=New-Object Windows.Controls.Border; $marker.Width=14; $marker.Height=14; $marker.CornerRadius=New-Object Windows.CornerRadius(7); $marker.HorizontalAlignment="Center"; $marker.VerticalAlignment="Center"
   if($state -eq "done"){
    $marker.Background=Brush $script:palette.Raised
@@ -4697,14 +4725,15 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
   }elseif($state -eq "active"){
    $marker.Background=Brush $script:accentHex
   }else{$marker.Background=Brush $script:palette.Surface; $marker.BorderBrush=Brush $script:palette.Muted; $marker.BorderThickness=New-Object Windows.Thickness(1)}
-  [Windows.Controls.Grid]::SetColumn($marker,0)
+  $markerCanvas.Children.Add($marker)|Out-Null;[Windows.Controls.Grid]::SetColumn($markerCanvas,0)
   $labelColor=if($state -eq "active"){$script:palette.Primary}elseif($state -eq "done"){$script:palette.Done}else{$script:palette.Pending}
   $stepTitle=[string](Prop $step "title" (Tr "Без названия"))
   if($script:resolvedLanguage -eq 'en' -and [bool](Prop $step 'generated' $false)){$stepTitle='Step '+[string](Prop $step 'id' '')}
   $label=Text $stepTitle 15 $labelColor 'SemiBold'
   [Windows.Automation.AutomationProperties]::SetAutomationId($label,'plan-step-title')
-  $label.Margin=New-Object Windows.Thickness($script:planTextInset,0,0,0); $label.TextWrapping="NoWrap"; $label.TextTrimming="CharacterEllipsis"; Add-ConditionalHint $label $stepTitle "line"; $label.VerticalAlignment="Center"; [Windows.Controls.Grid]::SetColumn($label,1)
-  $row.Children.Add($marker)|Out-Null; $row.Children.Add($label)|Out-Null; $rail.Children.Add($row)|Out-Null
+  $labelRightInset=if($showAgentCount){6}else{0}
+  $label.Margin=New-Object Windows.Thickness($script:planTextInset,0,$labelRightInset,0); $label.TextWrapping="NoWrap"; $label.TextTrimming="CharacterEllipsis"; Add-ConditionalHint $label $stepTitle "line"; $label.VerticalAlignment="Center"; [Windows.Controls.Grid]::SetColumn($label,1)
+  $row.Children.Add($markerCanvas)|Out-Null; $row.Children.Add($label)|Out-Null; $rail.Children.Add($row)|Out-Null
   if($showAgentCount){$agentButton=New-RelatedAgentButton $task 'expanded' $true;[Windows.Controls.Grid]::SetColumn($agentButton,2);$row.Children.Add($agentButton)|Out-Null}
   if($showAgentCount){
    $agentDetails=New-Object Windows.Controls.StackPanel;$agentDetails.Margin=New-Object Windows.Thickness(($script:planMarkerColumnWidth+$script:planTextInset),0,0,0)
@@ -4715,6 +4744,7 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
  }
  $focusIndex=if($activeIndex -ge 0){$activeIndex}elseif($pendingIndex -ge 0){$pendingIndex}else{[Math]::Max(0,$all.Count-2)}
  $scroll.Tag=[double]($focusIndex*22)
+ $scroll.ScrollToVerticalOffset([double]$scroll.Tag)
  $scroll.Add_Loaded({param($sender,$args) $sender.ScrollToVerticalOffset([double]$sender.Tag)})
  $scroll.Add_PreviewMouseWheel({
   param($sender,$eventArgs)
@@ -4742,22 +4772,31 @@ function Task-VisualActive($task) {
 }
 
 function New-ActivityIndicator([bool]$active) {
- $track=New-Object Windows.Controls.Canvas; $track.Width=16; $track.Height=4; $track.ClipToBounds=$true; $track.IsHitTestVisible=$false; $track.Tag="ActivityIndicator"
- $geometry=New-Object Windows.Media.RectangleGeometry; $geometry.Rect=[Windows.Rect]::new(0,0,4,4); $geometry.RadiusX=2; $geometry.RadiusY=2
- $mark=New-Object Windows.Shapes.Path; $mark.Width=16; $mark.Height=4; $mark.Stretch="None"; $mark.Data=$geometry
+ $track=New-Object Windows.Controls.Canvas; $track.Width=16; $track.Height=16; $track.ClipToBounds=$true; $track.IsHitTestVisible=$false; $track.Tag="ActivityIndicator"
+ [Windows.Automation.AutomationProperties]::SetAutomationId($track,'task-activity-indicator')
+ $geometry=New-Object Windows.Media.RectangleGeometry; $geometry.Rect=[Windows.Rect]::new(0,6,4,4); $geometry.RadiusX=2; $geometry.RadiusY=2
+ $mark=New-Object Windows.Shapes.Path; $mark.Width=16; $mark.Height=16; $mark.Stretch="None"; $mark.Data=$geometry
  $mark.Fill=Brush $(if($active){$script:accentHex}else{$script:palette.Muted})
  $track.Children.Add($mark)|Out-Null
  if($active -and $script:motionEnabled){
   $ease=New-Object Windows.Media.Animation.SineEase; $ease.EasingMode="EaseInOut"
   $animation=New-Object Windows.Media.Animation.RectAnimationUsingKeyFrames
   $animation.Duration=[Windows.Duration]::new([TimeSpan]::FromMilliseconds(900));$animation.AutoReverse=$true;$animation.RepeatBehavior=[Windows.Media.Animation.RepeatBehavior]::Forever
-  foreach($entry in @(@([Windows.Rect]::new(0,0,16,4),450),@([Windows.Rect]::new(12,0,4,4),900))){
+  foreach($entry in @(@([Windows.Rect]::new(0,6,16,4),450),@([Windows.Rect]::new(12,6,4,4),900))){
    $key=New-Object Windows.Media.Animation.EasingRectKeyFrame; $key.Value=$entry[0]; $key.KeyTime=[Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds([int]$entry[1])); $key.EasingFunction=$ease
    $animation.KeyFrames.Add($key)|Out-Null
   }
   $geometry.BeginAnimation([Windows.Media.RectangleGeometry]::RectProperty,$animation)
  }
  return $track
+}
+
+function New-ActivityIndicatorHost([bool]$active) {
+ $hostCanvas=New-Object Windows.Controls.Canvas; $hostCanvas.Width=16; $hostCanvas.Height=0; $hostCanvas.VerticalAlignment="Top"; $hostCanvas.HorizontalAlignment="Left"; $hostCanvas.IsHitTestVisible=$false
+ $indicator=New-ActivityIndicator $active
+ [Windows.Controls.Canvas]::SetTop($indicator,1)
+ $hostCanvas.Children.Add($indicator)|Out-Null
+ return $hostCanvas
 }
 
 function New-TaskTitleLine($task,[double]$rightMargin,[bool]$fixedHeight) {
@@ -4817,10 +4856,22 @@ function New-RelatedAgentButton($task,[string]$mode,[bool]$activeStep=$false) {
  return $button
 }
 
+function Related-FirstLoopIndex($task) {
+ $agents=@(Prop $task 'RelatedAgents' @())
+ for($index=0;$index -lt $agents.Count;$index++){if($null -ne (Get-LoopWarning $agents[$index])){return $index}}
+ return -1
+}
+
+function Related-InlineLoopHeight($task) {
+ if((Related-AgentCountAtStep $task) -and $script:relatedAgentsExpanded.ContainsKey([string](Prop $task 'Id' '')) -and (Related-FirstLoopIndex $task) -ge 0){return 44}
+ return 0
+}
+
 function Related-ContentHeight($task) {
  $status=if(Related-AgentStatus $task){20}else{0}
  $id=[string](Prop $task 'Id' '');$count=@(Prop $task 'RelatedAgents' @()).Count
- $list=if($count -gt 0 -and $script:relatedAgentsExpanded.ContainsKey($id) -and -not (Related-AgentCountAtStep $task)){5+[Math]::Min(110,$count*22)}else{0}
+ $warning=(Related-FirstLoopIndex $task) -ge 0
+ $list=if($count -gt 0 -and $script:relatedAgentsExpanded.ContainsKey($id) -and -not (Related-AgentCountAtStep $task)){5+$(if($warning){110}else{[Math]::Min(110,$count*22)})}else{0}
  return ($status+$list)
 }
 
@@ -4843,9 +4894,10 @@ function Add-RelatedAgentContent($container,$task,[bool]$compact=$false,[bool]$a
  $id=[string](Prop $task 'Id' '')
  $agents=@(Prop $task 'RelatedAgents' @())
  if(-not $script:relatedAgentsExpanded.ContainsKey($id) -or $agents.Count -eq 0){return}
- $scroll=New-Object Windows.Controls.ScrollViewer;$scroll.Height=[Math]::Min(110,$agents.Count*22)
+ $warningIndex=Related-FirstLoopIndex $task;$hasAgentWarning=$warningIndex -ge 0
+ $scroll=New-Object Windows.Controls.ScrollViewer;$scroll.Height=if($hasAgentWarning){110}else{[Math]::Min(110,$agents.Count*22)}
  $scroll.Margin=if($atActiveStep){New-Object Windows.Thickness(0,0,0,5)}else{New-Object Windows.Thickness(0,5,0,0)}
- $scroll.VerticalScrollBarVisibility=if($agents.Count -gt 5){'Auto'}else{'Hidden'};$scroll.HorizontalScrollBarVisibility='Disabled'
+ $scroll.VerticalScrollBarVisibility=if($agents.Count -gt 5 -or $hasAgentWarning){'Auto'}else{'Hidden'};$scroll.HorizontalScrollBarVisibility='Disabled'
  [Windows.Automation.AutomationProperties]::SetAutomationId($scroll,'related-agent-actions')
  $rows=New-Object Windows.Controls.StackPanel
  foreach($agent in $agents){
@@ -4862,20 +4914,27 @@ function Add-RelatedAgentContent($container,$task,[bool]$compact=$false,[bool]$a
   $activityBlock=Text $activity 12 $script:palette.Activity;$activityBlock.Margin=New-Object Windows.Thickness(3,0,0,0);$activityBlock.TextWrapping='NoWrap';$activityBlock.TextTrimming='CharacterEllipsis';$activityBlock.VerticalAlignment='Center'
   [Windows.Controls.Grid]::SetColumn($activityBlock,1);Add-ConditionalHint $activityBlock $activity 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($activityBlock,'related-agent-action');$row.Children.Add($activityBlock)|Out-Null
   $rows.Children.Add($row)|Out-Null
+  Add-LoopWarning $rows $agent $false
  }
- $scroll.Content=$rows;$container.Children.Add($scroll)|Out-Null
+ $scroll.Content=$rows
+ if($hasAgentWarning){
+  $scroll.Tag=[double]($warningIndex*22)
+  $scroll.ScrollToVerticalOffset([double]$scroll.Tag)
+  $scroll.Add_Loaded({param($sender,$eventArgs) $sender.ScrollToVerticalOffset([double]$sender.Tag)})
+ }
+ $container.Children.Add($scroll)|Out-Null
 }
 
 function Add-Card($task) {
  $stepCount=@($task.Steps).Count
  $hideClaudePlanState=([string]$task.Provider -in @("claude","codex") -and (-not [bool](Prop $task "PlanConfirmed" $true) -or [string](Prop $task "Status" "") -eq "Статус не подтверждён"))
  $hasLoopWarning=$null -ne (Get-LoopWarning $task)
- $card=New-Object Windows.Controls.Grid; if($stepCount -gt 0){$card.Height=$(if($script:showProviderLabels){278}else{258})+$(if($hasLoopWarning){64}else{0})+(Related-ContentHeight $task)}; $card.Margin=New-Object Windows.Thickness(0,0,0,12)
+ $card=New-Object Windows.Controls.Grid; if($stepCount -gt 0){$card.Height=$(if($script:showProviderLabels){278}else{258})+$(if($hasLoopWarning){64}else{0})+(Related-ContentHeight $task)+(Related-InlineLoopHeight $task)}; $card.Margin=New-Object Windows.Thickness(0,0,0,12)
  $cardShape=New-Object Windows.Shapes.Path; $cardShape.Fill=Brush $script:palette.Raised; $cardShape.Stroke=Brush $(if(Task-VisualActive $task){$script:palette.CardBorder}else{$script:palette.Border}); $cardShape.StrokeThickness=1; $cardShape.IsHitTestVisible=$false
  $cardContent=New-Object Windows.Controls.Border; $cardContent.Padding=New-Object Windows.Thickness(16,15,16,14)
  $card.Children.Add($cardShape)|Out-Null; $card.Children.Add($cardContent)|Out-Null
  $card.Tag=$cardShape
- $card.Add_SizeChanged({param($sender,$args) if($sender.ActualWidth -gt 0 -and $sender.ActualHeight -gt 0){$sender.Tag.Data=Squircle-Geometry $sender.ActualWidth $sender.ActualHeight $script:cardRadius 0.5}})
+ $card.Add_SizeChanged({param($sender,$args) if($sender.ActualWidth -gt 0 -and $sender.ActualHeight -gt 0){$sender.Tag.Data=Provider-TabGeometry $sender.ActualWidth $sender.ActualHeight $script:cardRadius 0.5}})
  $stack=New-Object Windows.Controls.StackPanel
  if($script:showProviderLabels){$providerLabel=Text ([string]$task.ProviderName) 11.5 $script:accentHex "SemiBold";$providerLabel.Margin=New-Object Windows.Thickness(0,0,0,3);$stack.Children.Add($providerLabel)|Out-Null}
  $header=New-Object Windows.Controls.Grid
@@ -4898,7 +4957,7 @@ function Add-Card($task) {
  if($activityText){Add-ConditionalHint $activity $activityText "wrap"}
  $activityRow=New-Object Windows.Controls.Grid; $activityRow.Margin=if($activityText){New-Object Windows.Thickness(0,5,14,0)}else{New-Object Windows.Thickness(0)}
  $activityMarkColumn=New-Object Windows.Controls.ColumnDefinition; $activityMarkColumn.Width=New-Object Windows.GridLength($script:planMarkerColumnWidth); $activityTextColumn=New-Object Windows.Controls.ColumnDefinition; $activityTextColumn.Width=New-Object Windows.GridLength(1,"Star"); $activityRow.ColumnDefinitions.Add($activityMarkColumn); $activityRow.ColumnDefinitions.Add($activityTextColumn)
- if($activityText){$indicator=New-ActivityIndicator (Task-VisualActive $task);$indicator.Margin=New-Object Windows.Thickness(0,7,6,0);$indicator.VerticalAlignment="Top";$indicator.HorizontalAlignment="Left";$activityRow.Children.Add($indicator)|Out-Null}
+ if($activityText){$indicatorHost=New-ActivityIndicatorHost (Task-VisualActive $task);$activityRow.Children.Add($indicatorHost)|Out-Null}
  [Windows.Controls.Grid]::SetColumn($activity,1);$activityRow.Children.Add($activity)|Out-Null;$titleStack.Children.Add($activityRow)|Out-Null
  if(-not $CompactMode -and $PreviewActiveTasks -ge 0 -and $null -eq $script:previewHintTarget -and $activityText){$script:previewHintTarget=$activity}
  $progressLabel=Progress-Label $task
@@ -4947,7 +5006,7 @@ function Add-CompactTask($task) {
  [Windows.Automation.AutomationProperties]::SetAutomationId($activity,'compact-task-activity')
  $activityRow=New-Object Windows.Controls.Grid; $activityRow.Margin=New-Object Windows.Thickness(0,2,0,0)
  $activityMarkColumn=New-Object Windows.Controls.ColumnDefinition; $activityMarkColumn.Width=New-Object Windows.GridLength(22); $activityTextColumn=New-Object Windows.Controls.ColumnDefinition; $activityTextColumn.Width=New-Object Windows.GridLength(1,"Star"); $activityRow.ColumnDefinitions.Add($activityMarkColumn); $activityRow.ColumnDefinitions.Add($activityTextColumn)
- if($activityText){$indicator=New-ActivityIndicator (Task-VisualActive $task);$indicator.Margin=New-Object Windows.Thickness(0,7,6,0);$indicator.VerticalAlignment="Top";$indicator.HorizontalAlignment="Left";$activityRow.Children.Add($indicator)|Out-Null}
+ if($activityText){$indicatorHost=New-ActivityIndicatorHost (Task-VisualActive $task);$activityRow.Children.Add($indicatorHost)|Out-Null}
  [Windows.Controls.Grid]::SetColumn($activity,1);$activityRow.Children.Add($activity)|Out-Null
  if($CompactMode -and $PreviewActiveTasks -ge 0 -and $null -eq $script:previewHintTarget){$script:previewHintTarget=$activity}
  [Windows.Controls.Grid]::SetRow($activityRow,1); $container.Children.Add($activityRow)|Out-Null
@@ -5689,8 +5748,9 @@ function Preview-Text([string]$russian,[string]$english) {
 function Related-AgentFingerprint($task) {
  $parts=New-Object 'Collections.Generic.List[string]'
  foreach($agent in @(Prop $task 'RelatedAgents' @())){
+  $agentLoop=Get-LoopWarning $agent;$agentLoopState=if($null -eq $agentLoop){''}else{[string]$agentLoop.Threshold+':'+[string]$agentLoop.WindowMinutes}
   foreach($value in @([string](Prop $agent 'Id' ''),[string](Prop $agent 'AgentNickname' ''),[string](Prop $agent 'Status' ''),
-                     [string](Prop $agent 'Activity' ''),[string](Prop $agent 'AgentLastActivity' ''),[string][bool](Prop $agent 'Active' $false),[string][bool](Prop $agent 'Paused' $false),[string][bool](Prop $agent 'ActivityObserved' $false),[string][bool](Prop $agent 'ActivityIsLast' $false))){
+                     [string](Prop $agent 'Activity' ''),[string](Prop $agent 'AgentLastActivity' ''),[string][bool](Prop $agent 'Active' $false),[string][bool](Prop $agent 'Paused' $false),[string][bool](Prop $agent 'ActivityObserved' $false),[string][bool](Prop $agent 'ActivityIsLast' $false),$agentLoopState)){
    $parts.Add(([string]$value).Length.ToString()+':'+[string]$value)
   }
  }
@@ -5864,7 +5924,7 @@ function Update-View {
   $allTasks=@($ordered.Tasks);$script:compactTaskId=[string]$ordered.SelectedId
   $script:lastAllTasks=$allTasks
   Sync-ClaudeLoopChannel
-  if(-not $script:sourceWorkerActive){Refresh-Diagnostics $allTasks}
+  if(-not $script:sourceWorkerActive){$diagnosticTasks=if($PreviewActiveTasks -ge 0){$allTasks}else{@($sourceSnapshot.DiagnosticTasks)};Refresh-Diagnostics $diagnosticTasks}
   Render-ProviderTabs $allTasks
   $tasks=@(Filtered-Tasks $allTasks)
   $script:lastTasks=$tasks
@@ -6086,6 +6146,7 @@ $window.Add_Closed({
   $cursorVariable=Get-Variable -Scope Script -Name unindexedCursor -ErrorAction SilentlyContinue;if($null -ne $cursorVariable -and $null -ne $cursorVariable.Value -and $null -ne $cursorVariable.Value.Enumerator){try{$cursorVariable.Value.Enumerator.Dispose()}catch{}}
   if($null -ne $script:externalProviderController){try{Stop-ExternalProviderController $script:externalProviderController}catch{}}
   if($script:kimiModulesAvailable){Stop-KimiMonitorController $script:kimiController}
+  if($script:deepSeekModulesAvailable){try{Stop-DeepSeekMonitorController $script:deepSeekController}catch{}}
   if($script:hermesModulesAvailable -and -not $PreviewSources){try{Stop-HermesMonitorController $script:hermesController}catch{}}
   if($script:codexCloudModulesAvailable){Set-CodexCloudControllerEnabled $script:codexCloudController $false}
   foreach($name in @('codexTitleReader','codexRolloutReader','codexRecentEventObserver','codexRootEvidenceReader')){
@@ -6143,6 +6204,7 @@ if($PreviewAbout){Show-AboutView}
 if($PreviewUpdate){$script:availableUpdate=[PSCustomObject]@{Version='0.3.0-alpha';Url='https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.3.0-alpha/AITaskMonitor.exe'};Show-PendingUpdate}
 if ($SnapshotFile) {
  if($PreviewOffscreen){$window.WindowStartupLocation="Manual";$window.Left=-10000;$window.Top=-10000;$window.ShowActivated=$false;$window.ShowInTaskbar=$false}
+ if($PreviewRelatedAgentLoopNarrow){$window.Width=500}
  Write-PreviewWorkerStage 'show-before';$window.Show();Write-PreviewWorkerStage 'show-after'
  Write-PreviewWorkerStage 'layout-before';$window.UpdateLayout();Write-PreviewWorkerStage 'layout-after'
  if($PreviewSourceWorker){
@@ -6214,7 +6276,9 @@ if ($SnapshotFile) {
   if($labels.Count -ne 3){throw 'The synthetic completed, active and pending plan steps were not all rendered.'}
   foreach($label in $labels){
    if($label.FontSize -ne 15 -or $label.FontWeight -ne [Windows.FontWeights]::SemiBold -or $label.TextTrimming -ne [Windows.TextTrimming]::CharacterEllipsis -or $label.ActualHeight -gt $label.Parent.ActualHeight){throw 'A plan step lost its size, weight or clipping protection.'}
-   $marker=$label.Parent.Children[0]
+   $markerCanvas=$label.Parent.Children[0]
+   if($markerCanvas -isnot [Windows.Controls.Grid] -or $markerCanvas.ActualWidth -ne 16 -or $markerCanvas.ActualHeight -ne 16 -or $markerCanvas.Children.Count -ne 1){throw 'A plan marker lost its 16 by 16 canvas.'}
+   $marker=$markerCanvas.Children[0]
    $markerCenter=$marker.TranslatePoint([Windows.Point]::new(0,$marker.ActualHeight/2),$label.Parent).Y
    $labelCenter=$label.TranslatePoint([Windows.Point]::new(0,$label.ActualHeight/2),$label.Parent).Y
    if([Math]::Abs($markerCenter-$labelCenter) -gt 0.5 -or $marker.ActualWidth -ne 14 -or $marker.ActualHeight -ne 14){throw 'A plan marker is not centered or changed size.'}
@@ -6224,7 +6288,7 @@ if ($SnapshotFile) {
     if($sibling -is [Windows.Controls.Button]){
      $labelRight=$label.TranslatePoint([Windows.Point]::new($label.ActualWidth,0),$label.Parent).X
      $buttonLeft=$sibling.TranslatePoint([Windows.Point]::new(0,0),$label.Parent).X
-     if($labelRight -gt ($buttonLeft+0.5)){throw 'The plan title overlapped its agent count.'}
+     if(($buttonLeft-$labelRight) -lt 5.5){throw 'The plan title is too close to its agent count.'}
      $count=$sibling.Content.Children[0]
      if($count.Tag -cne 'related-agent-count' -or $count.FontSize -ge $label.FontSize -or $count.Foreground.Color -ne (Brush $script:palette.Secondary).Color){throw 'The plan agent count must be smaller and use the secondary text color.'}
      $countCenter=$count.TranslatePoint([Windows.Point]::new(0,$count.ActualHeight/2),$label.Parent).Y
@@ -6238,8 +6302,11 @@ if ($SnapshotFile) {
    return $null
   }
   $parentActivity=Find-PlanPreviewElement $tasksPanel 'related-parent-activity'
+  $activityIndicator=Find-PlanPreviewElement $tasksPanel 'task-activity-indicator'
   $stepLeft=$labels[0].TranslatePoint([Windows.Point]::new(0,0),$tasksPanel).X
   if($null -eq $parentActivity -or [Math]::Abs($parentActivity.TranslatePoint([Windows.Point]::new(0,0),$tasksPanel).X-$stepLeft) -gt 0.5){throw 'The task activity is not aligned with the plan title.'}
+  $markerCanvas=$labels[0].Parent.Children[0]
+  if($null -eq $activityIndicator -or $activityIndicator.ActualWidth -ne 16 -or $activityIndicator.ActualHeight -ne 16 -or [Math]::Abs($activityIndicator.TranslatePoint([Windows.Point]::new(0,0),$tasksPanel).X-$markerCanvas.TranslatePoint([Windows.Point]::new(0,0),$tasksPanel).X) -gt 0.5){throw 'The task activity and plan markers do not share a 16 by 16 column.'}
   if($PreviewRelatedAgentsExpanded){
    $agentName=Find-PlanPreviewElement $tasksPanel 'related-agent-name'
    $agentAction=Find-PlanPreviewElement $tasksPanel 'related-agent-action'
@@ -6544,11 +6611,97 @@ if ($SnapshotFile) {
   $demoStatus=Find-ShowcaseAgentStatus $demoSurface
   if($CompactMode -and $null -ne $demoStatus){throw 'Compact showcase exposed agent uncertainty.'}
   if(-not $CompactMode -and $null -ne $demoStatus){throw 'The showcase exposed an obsolete agent status.'}
+  if($PreviewRelatedAgentLoopUiTest){
+   if($null -eq $script:diagnosticRuntime){throw 'The synthetic diagnostic runtime is unavailable.'}
+   $agent=@(Prop $demoCodex[0] 'RelatedAgents' @() | Select-Object -Skip $PreviewRelatedAgentLoopIndex -First 1)
+   if($agent.Count -ne 1){throw 'The synthetic agent is unavailable.'}
+   $sampleTime=[DateTimeOffset]::UtcNow;$sample=New-CodexLoopTracker -Key ([byte[]](0..31)) -Since $sampleTime.AddSeconds(-1)
+   foreach($number in 1..5){
+    $item=[PSCustomObject]@{type='CommandExecution';id=('fixture-'+$number);status='failed';exit_code=1;command=@('synthetic-command');cwd='/synthetic'}
+    $record=[PSCustomObject]@{type='event_msg';timestamp=$sampleTime.AddMilliseconds($number);payload=[PSCustomObject]@{type='item_completed';item=$item}}
+    Update-CodexLoopTracker $sample $record $sampleTime.AddSeconds(1)
+   }
+   if(-not $sample.Warning){throw 'Repeated synthetic failures did not create an agent warning.'}
+   $agentLoopKey='codex:'+[string]$agent[0].Id;$script:diagnosticRuntime.LoopStates[$agentLoopKey]=$sample
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   function Find-AgentLoopDismiss($parent,[string]$id){
+    if($parent -is [Windows.Controls.Button] -and $null -ne $parent.Tag -and
+       [string](Prop $parent.Tag 'Id' '') -ceq $id -and [string](Prop $parent.Tag 'Provider' '') -ceq 'codex'){return $parent}
+    for($i=0;$i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$i++){
+     $found=Find-AgentLoopDismiss ([Windows.Media.VisualTreeHelper]::GetChild($parent,$i)) $id;if($null -ne $found){return $found}
+    }
+    return $null
+   }
+   function Assert-AgentLoopViewport($button){
+    $warning=[Windows.Media.VisualTreeHelper]::GetParent($button)
+    if($button.ActualWidth -lt 1 -or $button.ActualHeight -lt 1 -or $warning.ActualWidth -lt 1 -or $warning.ActualHeight -lt 1){throw 'The agent warning or its action has no rendered size.'}
+    $buttonPoint=$button.TranslatePoint([Windows.Point]::new(0,0),$window)
+    Write-Output ('Agent warning bounds: row='+[Math]::Round($warning.ActualWidth,1)+'x'+[Math]::Round($warning.ActualHeight,1)+' button='+[Math]::Round($button.ActualWidth,1)+'x'+[Math]::Round($button.ActualHeight,1)+' at '+[Math]::Round($buttonPoint.X,1)+','+[Math]::Round($buttonPoint.Y,1))
+    $cursor=$button;$checked=0
+    while($null -ne $cursor){
+     if($cursor -is [Windows.Controls.ScrollViewer]){
+      $viewport=$cursor.Template.FindName('PART_ScrollContentPresenter',$cursor)
+      Write-Output ('Agent warning viewport: offset='+[Math]::Round($cursor.VerticalOffset,1)+' max='+[Math]::Round($cursor.ScrollableHeight,1)+' height='+[Math]::Round($cursor.ActualHeight,1))
+      if($null -eq $viewport -or $viewport.ActualHeight -le 0){throw 'The agent warning viewport is unavailable.'}
+      foreach($element in @($warning,$button)){
+       $point=$element.TranslatePoint([Windows.Point]::new(0,0),$viewport)
+       if($point.X -lt -0.5 -or $point.Y -lt -0.5 -or $point.X+$element.ActualWidth -gt $viewport.ActualWidth+0.5 -or $point.Y+$element.ActualHeight -gt $viewport.ActualHeight+0.5){throw ('The agent warning or its action is clipped by a viewport: x='+[Math]::Round($point.X,1)+' y='+[Math]::Round($point.Y,1)+' width='+[Math]::Round($element.ActualWidth,1)+' height='+[Math]::Round($element.ActualHeight,1)+' viewport='+[Math]::Round($viewport.ActualWidth,1)+'x'+[Math]::Round($viewport.ActualHeight,1))}
+      }
+      $checked++
+     }
+     $cursor=[Windows.Media.VisualTreeHelper]::GetParent($cursor)
+    }
+    if($checked -lt 2){throw 'The agent warning viewport hierarchy is incomplete.'}
+   }
+   function Find-ActivePlanTitle($parent,[string]$title){
+    if($parent -is [Windows.Controls.TextBlock] -and $parent.Text -ceq $title -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq 'plan-step-title'){return $parent}
+    for($i=0;$i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$i++){
+     $found=Find-ActivePlanTitle ([Windows.Media.VisualTreeHelper]::GetChild($parent,$i)) $title;if($null -ne $found){return $found}
+    }
+    return $null
+   }
+   function Assert-ActivePlanViewport {
+    $active=@($demoCodex[0].Steps | Where-Object {[string](Prop $_ 'status' '') -eq 'active'} | Select-Object -First 1)
+    if($active.Count -ne 1){throw 'The synthetic active plan step is unavailable.'}
+    $label=Find-ActivePlanTitle $tasksPanel ([string](Prop $active[0] 'title' ''))
+    if($null -eq $label){throw 'The active plan step is missing.'}
+    $parent=[Windows.Media.VisualTreeHelper]::GetParent($label)
+    while($null -ne $parent -and $parent -isnot [Windows.Controls.ScrollViewer]){$parent=[Windows.Media.VisualTreeHelper]::GetParent($parent)}
+    if($null -eq $parent){throw 'The active plan viewport is missing.'}
+    $viewport=$parent.Template.FindName('PART_ScrollContentPresenter',$parent)
+    $point=$label.TranslatePoint([Windows.Point]::new(0,0),$viewport)
+    if($point.Y -lt -0.5 -or $point.Y+$label.ActualHeight -gt $viewport.ActualHeight+0.5){throw 'The active plan step was clipped while showing an agent warning.'}
+   }
+   $dismiss=Find-AgentLoopDismiss $tasksPanel ([string]$agent[0].Id)
+   if($null -eq $dismiss -or -not $dismiss.IsVisible -or $null -ne (Get-LoopWarning $demoCodex[0])){throw 'The agent loop warning did not appear on the correct agent.'}
+   Assert-AgentLoopViewport $dismiss
+   Assert-ActivePlanViewport
+   $dismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
+   if(-not $sample.Dismissed -or $null -ne (Find-AgentLoopDismiss $tasksPanel ([string]$agent[0].Id))){throw 'The agent loop warning did not dismiss.'}
+   $sample.Dismissed=$false;$script:diagnosticRuntime.LoopStates[$agentLoopKey]=$sample
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   $restored=Find-AgentLoopDismiss $tasksPanel ([string]$agent[0].Id)
+   if($null -eq $restored){throw 'The agent loop warning could not be restored.'}
+   Assert-AgentLoopViewport $restored
+   Assert-ActivePlanViewport
+   Write-Output 'Agent loop UI: repeated failures, per-agent display and dismissal verified.'
+  }
   if($PreviewRelatedAgentsSelectClaude){
-   $demoDot=@($compactDotsPanel.Children|Where-Object {[string]$_.Tag -ceq [string]$demoClaude[0].Id})
-   if($demoDot.Count -ne 1){throw 'The Claude task switch is missing.'}
-   $demoDot[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
+   $demoCodexDot=@($compactDotsPanel.Children|Where-Object {[string]$_.Tag -ceq [string]$demoCodex[0].Id})
+   $demoClaudeDot=@($compactDotsPanel.Children|Where-Object {[string]$_.Tag -ceq [string]$demoClaude[0].Id})
+   if($demoCodexDot.Count -ne 1 -or $demoClaudeDot.Count -ne 1){throw 'The showcase task switches are missing.'}
+   if($demoCodex[0].ProgressKind -eq 'none' -or $demoClaude[0].ProgressKind -ne 'none'){throw 'The compact showcase must include a task with progress and one without.'}
+   $demoCodexDot[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
+   $demoHeight=$window.Height;$demoWidth=$window.Width;$demoTop=$window.Top;$demoLeft=$window.Left
+   $demoDotBorder=$demoCodexDot[0].Content
+   $demoAxis=$demoDotBorder.TranslatePoint([Windows.Point]::new(0,0),$window).Y+$demoDotBorder.ActualHeight/2
+   foreach($target in @($demoClaudeDot[0],$demoCodexDot[0],$demoClaudeDot[0])){
+    $target.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
+    $nextAxis=$demoDotBorder.TranslatePoint([Windows.Point]::new(0,0),$window).Y+$demoDotBorder.ActualHeight/2
+    if([Math]::Abs($nextAxis-$demoAxis) -gt 0.25 -or $window.Height -ne $demoHeight -or $window.Width -ne $demoWidth -or $window.Top -ne $demoTop -or $window.Left -ne $demoLeft){throw 'Switching a compact task moved the dots or changed the window bounds.'}
+   }
    if($script:compactTaskId -cne [string]$demoClaude[0].Id){throw 'The Claude task switch failed.'}
+   Write-Output ('Compact showcase dot axis: '+[Math]::Round($demoAxis,2)+'; window bounds and both switch directions verified.')
   }
  }
  if($PreviewProviderLabelsUiTest){
@@ -6708,9 +6861,10 @@ if ($SnapshotFile) {
   if($geometry -isnot [Windows.Media.RectangleGeometry] -or $geometry.RadiusX -ne 2 -or $geometry.RadiusY -ne 2 -or -not $mark.RenderTransform.Value.IsIdentity){throw "The activity indicator must retain circular ends while moving."}
   if($geometry.HasAnimatedProperties -ne $expectAnimation){throw "The activity animation does not match task state."}
   $markPoint=$indicator.TranslatePoint([Windows.Point]::new(0,0),$window);$textPoint=$activity.TranslatePoint([Windows.Point]::new(0,0),$window);$titlePoint=$title.TranslatePoint([Windows.Point]::new(0,0),$window)
-  if([Math]::Abs($indicator.Width-16) -gt 0.01 -or [Math]::Abs($indicator.Height-4) -gt 0.01 -or [Math]::Abs($markPoint.X-$titlePoint.X) -gt 0.5 -or [Math]::Abs(($markPoint.X+22)-$textPoint.X) -gt 0.5 -or $markPoint.Y -le $titlePoint.Y){throw "The 16 by 4 px activity indicator must align under the title and precede the action."}
+  $expectedTextOffset=if($script:isCompact){22}else{$script:planMarkerColumnWidth+$script:planTextInset}
+  if([Math]::Abs($indicator.Width-16) -gt 0.01 -or [Math]::Abs($indicator.Height-16) -gt 0.01 -or [Math]::Abs($markPoint.X-$titlePoint.X) -gt 0.5 -or [Math]::Abs(($markPoint.X+$expectedTextOffset)-$textPoint.X) -gt 0.5 -or $markPoint.Y -le $titlePoint.Y){throw "The activity indicator must use a 16 by 16 canvas aligned under the title and before the action."}
   $opticalCenter=$textPoint.Y+[Math]::Min($activity.ActualHeight,$activity.LineHeight)/2+1
-  if([Math]::Abs(($markPoint.Y+2)-$opticalCenter) -gt 1){throw "The activity indicator is not optically aligned with the first text line."}
+  if([Math]::Abs(($markPoint.Y+8)-$opticalCenter) -gt 1){throw "The activity indicator is not optically aligned with the first text line."}
   Write-Output "Activity motion UI: placement, task state and motion preference verified."
  }
  if($PreviewActivityUiTest){

@@ -1,4 +1,5 @@
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot 'ProviderDiscovery.ps1')
 
 # Discover only npm installations with an identifiable executable and manifest.
 function Get-KimiRuntimeContext {
@@ -49,6 +50,10 @@ function Receive-KimiRuntimeRequest {
   if(([DateTimeOffset]::UtcNow-$Request.Started).TotalSeconds -lt 30){return $null}
   try{$Request.Process.Kill()}catch{};$Request.Process.Dispose();throw 'Kimi source check timed out.'
  }
+ if(-not $Request.Output.IsCompleted -or -not $Request.Errors.IsCompleted){
+  if(([DateTimeOffset]::UtcNow-$Request.Started).TotalSeconds -lt 30){return $null}
+  $Request.Process.Dispose();throw 'Kimi source output timed out.'
+ }
  try{
   $output=$Request.Output.GetAwaiter().GetResult();$errors=$Request.Errors.GetAwaiter().GetResult()
   if($output.Length -gt 131072 -or $errors.Length -gt 0){throw 'Kimi source check returned invalid output.'}
@@ -61,8 +66,8 @@ function Receive-KimiRuntimeRequest {
 }
 
 function New-KimiMonitorController {
- param([Parameter(Mandatory=$true)][string]$AppRoot,$FixtureContext=$null)
- return [PSCustomObject]@{AppRoot=$AppRoot;FixtureContext=$FixtureContext;Context=$null;Request=$null;State='disconnected';Scope='';SeenScope='';Scanned=$false;LastError='';NextScan=[DateTimeOffset]::MinValue}
+ param([Parameter(Mandatory=$true)][string]$AppRoot,$FixtureContext=$null,$FixtureDiscoveryGate=$null)
+ return [PSCustomObject]@{AppRoot=$AppRoot;FixtureContext=$FixtureContext;FixtureDiscoveryGate=$FixtureDiscoveryGate;Discovery=$null;Context=$null;Request=$null;State='disconnected';Scope='';SeenScope='';Scanned=$false;LastError='';NextScan=[DateTimeOffset]::MinValue}
 }
 
 function Update-KimiMonitorController {
@@ -86,7 +91,15 @@ function Update-KimiMonitorController {
  }
  if($null -eq $Controller.Request -and $Now -ge $Controller.NextScan){
   try{
-   $Controller.Context=if($null -ne $Controller.FixtureContext){$Controller.FixtureContext}else{Get-KimiRuntimeContext -AppRoot $Controller.AppRoot}
+   if($null -ne $Controller.FixtureContext){$Controller.Context=$Controller.FixtureContext}
+   else{
+    if($null -eq $Controller.Discovery){$Controller.Discovery=Start-ProviderDiscovery -Provider 'kimi' -AppRoot $Controller.AppRoot -FixtureGate $Controller.FixtureDiscoveryGate;return}
+    $found=Receive-ProviderDiscovery $Controller.Discovery
+    if($null -eq $found){if(($Now-$Controller.Discovery.Started).TotalSeconds -ge 30){$Controller.LastError='operation-failed'};return}
+    $Controller.Discovery=$null
+    if($found.Failed){throw 'Kimi discovery failed.'}
+    $Controller.Context=$found.Context
+   }
    if($null -eq $Controller.Context){$Controller.LastError='installation-unconfirmed';$Controller.NextScan=$Now.AddSeconds(15);return}
    $Controller.Request=Start-KimiRuntimeRequest $Controller.Context
   }catch{$Controller.LastError='operation-failed';$Controller.NextScan=$Now.AddSeconds(15)}
@@ -113,6 +126,7 @@ function Get-KimiUncertainScopes {
 
 function Stop-KimiMonitorController {
  param([Parameter(Mandatory=$true)]$Controller)
+ Stop-ProviderDiscovery $Controller.Discovery;$Controller.Discovery=$null
  if($null -eq $Controller.Request){return}
  $process=$Controller.Request.Process
  try{if(-not $process.HasExited){$process.Kill()}}catch{}

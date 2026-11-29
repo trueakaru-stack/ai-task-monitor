@@ -1,7 +1,7 @@
 param([string]$InstallerPath='')
 $ErrorActionPreference='Stop'
 $app=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\app'))
-$names=@('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1')
+$names=@('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1','LoopDetection.ps1','DiagnosticCollector.ps1','DiagnosticRuntime.ps1')
 $build=[IO.File]::ReadAllText((Join-Path $app 'Build-Installer-v2.ps1'))
 $extractor=[IO.File]::ReadAllText((Join-Path $app 'CodexProgressInstaller.cs'))
 $store=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\msix\Build-StorePackage.ps1'))
@@ -43,5 +43,5 @@ if($InstallerPath){
   $entries=@($manifest.files.PSObject.Properties|Where-Object {$_.Name -ceq $name})
   if($entries.Count -ne 1 -or [string]$entries[0].Value -cne $resourceHashes[$name]){throw ('The uninstall digest differs from the packaged resource: '+$name)}
  }
- Write-Output 'Application, observer and background collection resources, sources and embedded uninstall digests match.'
-}else{Write-Output 'Application, observer and background collection are declared in installer, Store and uninstall inventories; built payload not checked.'}
+ Write-Output 'Application, background collection and loop diagnostics resources, sources and embedded uninstall digests match.'
+}else{Write-Output 'Application, background collection and loop diagnostics are declared in installer, Store and uninstall inventories; built payload not checked.'}

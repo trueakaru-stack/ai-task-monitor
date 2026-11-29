@@ -10,13 +10,17 @@ function New-CodexLoopTracker {
   Key=$Key;Since=$Since.ToUniversalTime();Threshold=$Threshold;WindowMinutes=$WindowMinutes
   Fingerprint="";ExitCode=$null;Times=(New-Object 'Collections.Generic.List[DateTimeOffset]')
   Seen=(New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal));SeenOrder=(New-Object 'Collections.Generic.Queue[string]')
-  Warning=$false;Dismissed=$false
+  Warning=$false;Dismissed=$false;VerifiedSource=$false;CanShow=$true
+  SourcePath='';SourceIdentity='';StartKey='';ExpectedThreadId='';ExpectedTurnId='';RequireEventTurn=$false;TurnEnded=$false
  }
 }
 
 function Copy-CodexLoopTracker($Tracker) {
  $copy=New-CodexLoopTracker -Key $Tracker.Key -Since $Tracker.Since -Threshold $Tracker.Threshold -WindowMinutes $Tracker.WindowMinutes
  $copy.Fingerprint=$Tracker.Fingerprint;$copy.ExitCode=$Tracker.ExitCode;$copy.Warning=$Tracker.Warning;$copy.Dismissed=$Tracker.Dismissed
+ $copy.VerifiedSource=$Tracker.VerifiedSource;$copy.CanShow=$Tracker.CanShow
+ $copy.SourcePath=$Tracker.SourcePath;$copy.SourceIdentity=$Tracker.SourceIdentity;$copy.StartKey=$Tracker.StartKey
+ $copy.ExpectedThreadId=$Tracker.ExpectedThreadId;$copy.ExpectedTurnId=$Tracker.ExpectedTurnId;$copy.RequireEventTurn=$Tracker.RequireEventTurn;$copy.TurnEnded=$Tracker.TurnEnded
  foreach($time in $Tracker.Times){$copy.Times.Add($time)}
  foreach($id in $Tracker.SeenOrder){if($copy.Seen.Add($id)){$copy.SeenOrder.Enqueue($id)}}
  return $copy
@@ -55,13 +59,29 @@ function Update-CodexLoopTracker($Tracker,$Record,[DateTimeOffset]$Now) {
  if([string](Get-DiagnosticProperty $Record "type" "") -cne "event_msg"){return}
  $payload=Get-DiagnosticProperty $Record "payload"
  $eventType=[string](Get-DiagnosticProperty $payload "type" "")
+ $time=Get-DiagnosticTimestamp (Get-DiagnosticProperty $Record "timestamp")
+ if($null -eq $time -or $time -lt $Tracker.Since -or $time -gt $Now.ToUniversalTime().AddMinutes(5)){return}
+ $eventThread=[string](Get-DiagnosticProperty $payload 'thread_id' '')
+ if($Tracker.ExpectedThreadId -and $eventThread -and -not [string]::Equals($eventThread,$Tracker.ExpectedThreadId,[StringComparison]::OrdinalIgnoreCase)){return}
+ $eventTurn=[string](Get-DiagnosticProperty $payload 'turn_id' '')
+ if($eventType -cin @('task_started','turn_started','task_complete','turn_complete','turn_aborted')){
+  if($eventType -cin @('task_started','turn_started')){
+   Reset-CodexLoopSequence $Tracker
+   $Tracker.TurnEnded=[bool]($Tracker.ExpectedTurnId -and $eventTurn -and $eventTurn -cne $Tracker.ExpectedTurnId)
+  }elseif(-not $Tracker.ExpectedTurnId -or -not $eventTurn -or $eventTurn -ceq $Tracker.ExpectedTurnId){
+   Reset-CodexLoopSequence $Tracker;$Tracker.TurnEnded=$true
+  }
+  return
+ }
  if($eventType -cnotin @("item_started","item_completed")){return}
+ if($Tracker.TurnEnded){return}
+ if(($Tracker.ExpectedTurnId -and $eventTurn -and $eventTurn -cne $Tracker.ExpectedTurnId) -or
+    ($Tracker.RequireEventTurn -and $eventTurn -cne $Tracker.ExpectedTurnId)){Reset-CodexLoopSequence $Tracker;return}
  $item=Get-DiagnosticProperty $payload "item"
  $itemType=[string](Get-DiagnosticProperty $item "type" "")
  if($itemType -cnotin @("CommandExecution","FileChange")){return}
  $reference=[string](Get-DiagnosticProperty $item "id" "")
- $time=Get-DiagnosticTimestamp (Get-DiagnosticProperty $Record "timestamp")
- if($reference -cnotmatch '^[A-Za-z0-9_-]{1,128}$' -or $null -eq $time -or $time -lt $Tracker.Since -or $time -gt $Now.ToUniversalTime().AddMinutes(5)){return}
+ if($reference -cnotmatch '^[A-Za-z0-9_-]{1,128}$'){return}
  $eventKey=Get-CodexLoopDigest $Tracker.Key "event" ($eventType+"`0"+$itemType+"`0"+$reference)
  if(-not $Tracker.Seen.Add($eventKey)){return}
  $Tracker.SeenOrder.Enqueue($eventKey)

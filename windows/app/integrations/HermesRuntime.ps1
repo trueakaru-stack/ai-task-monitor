@@ -1,4 +1,5 @@
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot 'ProviderDiscovery.ps1')
 
 function Test-HermesRuntimePlainPath {
  param([Parameter(Mandatory=$true)][string]$Path)
@@ -110,8 +111,8 @@ function Receive-HermesRuntimeRequest {
 }
 
 function New-HermesMonitorController {
- param([Parameter(Mandatory=$true)][string]$AppRoot,$FixtureContext=$null)
- return [PSCustomObject]@{AppRoot=$AppRoot;FixtureContext=$FixtureContext;Context=$null;Request=$null;Profiles=@();Seen=[Collections.Hashtable]::new([StringComparer]::Ordinal);Scanned=$false;LastError='';ActionError='';NextScan=[DateTimeOffset]::MinValue}
+ param([Parameter(Mandatory=$true)][string]$AppRoot,$FixtureContext=$null,$FixtureDiscoveryGate=$null)
+ return [PSCustomObject]@{AppRoot=$AppRoot;FixtureContext=$FixtureContext;FixtureDiscoveryGate=$FixtureDiscoveryGate;Discovery=$null;Context=$null;Request=$null;Profiles=@();Seen=[Collections.Hashtable]::new([StringComparer]::Ordinal);Scanned=$false;LastError='';ActionError='';NextScan=[DateTimeOffset]::MinValue}
 }
 
 function Update-HermesMonitorController {
@@ -155,7 +156,15 @@ function Update-HermesMonitorController {
  }
  if($null -eq $Controller.Request -and $Now -ge $Controller.NextScan){
   try{
-   $Controller.Context=if($null -ne $Controller.FixtureContext){$Controller.FixtureContext}else{Get-HermesRuntimeContext -AppRoot $Controller.AppRoot}
+   if($null -ne $Controller.FixtureContext){$Controller.Context=$Controller.FixtureContext}
+   else{
+    if($null -eq $Controller.Discovery){$Controller.Discovery=Start-ProviderDiscovery -Provider 'hermes' -AppRoot $Controller.AppRoot -FixtureGate $Controller.FixtureDiscoveryGate;return}
+    $found=Receive-ProviderDiscovery $Controller.Discovery
+    if($null -eq $found){if(($Now-$Controller.Discovery.Started).TotalSeconds -ge 30){$Controller.LastError='operation-failed'};return}
+    $Controller.Discovery=$null
+    if($found.Failed){throw 'Hermes discovery failed.'}
+    $Controller.Context=$found.Context
+   }
    if($null -eq $Controller.Context){$Controller.LastError='installation-unconfirmed';$Controller.NextScan=$Now.AddSeconds(15);return}
    $Controller.Request=Start-HermesRuntimeRequest -Context $Controller.Context -Action 'list'
   }catch{$Controller.LastError='operation-failed';$Controller.NextScan=$Now.AddSeconds(15)}
@@ -200,6 +209,7 @@ function Get-HermesUncertainScopes {
 
 function Stop-HermesMonitorController {
  param([Parameter(Mandatory=$true)]$Controller)
+ Stop-ProviderDiscovery $Controller.Discovery;$Controller.Discovery=$null
  if($null -eq $Controller.Request){return}
  try{$Controller.Request.Command.Cancel();$Controller.Request.Command.Dispose()}catch{}
  $Controller.Request=$null

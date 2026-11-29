@@ -73,6 +73,8 @@ $arguments = @(
     "/resource:$(Join-Path $source 'Configure-OpenCodeIntegration.ps1'),Configure-OpenCodeIntegration.ps1",
     "/resource:$(Join-Path $source 'integrations\ProviderEventView.ps1'),integrations.ProviderEventView.ps1",
     "/resource:$(Join-Path $source 'integrations\ProviderRuntime.ps1'),integrations.ProviderRuntime.ps1",
+    "/resource:$(Join-Path $source 'integrations\ProviderDiscovery.ps1'),integrations.ProviderDiscovery.ps1",
+    "/resource:$(Join-Path $source 'integrations\ProviderDiscoveryHost.ps1'),integrations.ProviderDiscoveryHost.ps1",
     "/resource:$(Join-Path $source 'integrations\ProviderEventState.cs'),integrations.ProviderEventState.cs",
     "/resource:$(Join-Path $source 'integrations\ProviderEventChannel.cs'),integrations.ProviderEventChannel.cs",
     "/resource:$(Join-Path $source 'integrations\provider-events.mjs'),integrations.provider-events.mjs",

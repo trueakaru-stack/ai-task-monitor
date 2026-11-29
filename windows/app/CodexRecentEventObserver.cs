@@ -447,6 +447,14 @@ namespace AITaskMonitor.CodexObservation
             return CaptureMatchingHeaderIdentity(journalPath, threadId, null);
         }
 
+        // Diagnostic events must not use an ambiguous JSON object: standard
+        // deserializers can silently choose one of several duplicate keys.
+        public static bool IsUnambiguousJsonObject(string value)
+        {
+            try { return Metadata.IsUnambiguousObject(value); }
+            catch { return false; }
+        }
+
         public static string CaptureMatchingHeaderIdentity(string journalPath, string threadId, byte[] expectedHeader)
         {
             try
@@ -482,6 +490,13 @@ namespace AITaskMonitor.CodexObservation
             private int at, values;
 
             private Metadata(string text) { this.text = text; }
+            public static bool IsUnambiguousObject(string value)
+            {
+                if (String.IsNullOrEmpty(value) || Encoding.UTF8.GetByteCount(value) > 2097152) return false;
+                Metadata parser = new Metadata(value);
+                parser.Space(); parser.Object(0, 0); parser.Space();
+                return parser.at == value.Length;
+            }
             public static Metadata Parse(byte[] data)
             {
                 if (data.Length == 0 || data.Length > MaximumLine) throw new FormatException();

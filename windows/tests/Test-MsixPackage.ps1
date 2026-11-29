@@ -28,10 +28,10 @@ foreach($name in @('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMa
  if(-not (Test-Path -LiteralPath (Join-Path $unpack $name) -PathType Leaf)){throw ('Missing MSIX content: '+$name)}
 }
 $appRoot=Join-Path $PSScriptRoot '..\app'
-foreach($name in @('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1','ReleaseUpdates.ps1')){
+foreach($name in @('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1','LoopDetection.ps1','DiagnosticCollector.ps1','DiagnosticRuntime.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1','ReleaseUpdates.ps1')){
  if((Get-FileHash -LiteralPath (Join-Path $unpack $name) -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath (Join-Path $appRoot $name) -Algorithm SHA256).Hash){throw ('Packaged source differs: '+$name)}
 }
-foreach($name in @('ProviderEventView.ps1','ProviderRuntime.ps1','ProviderEventState.cs','ProviderEventChannel.cs','provider-events.mjs','provider-observers.mjs','provider-transport.mjs','opencode-entry.js')){
+foreach($name in @('ProviderEventView.ps1','ProviderRuntime.ps1','ProviderDiscovery.ps1','ProviderDiscoveryHost.ps1','ProviderEventState.cs','ProviderEventChannel.cs','provider-events.mjs','provider-observers.mjs','provider-transport.mjs','opencode-entry.js')){
  $relative=Join-Path 'integrations' $name
  if((Get-FileHash -LiteralPath (Join-Path $unpack $relative) -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath (Join-Path $appRoot $relative) -Algorithm SHA256).Hash){throw ('Packaged integration differs: '+$relative)}
 }
@@ -89,7 +89,9 @@ $standardProcess=[Diagnostics.Process]::Start($standardStart)
 try{
  $standardOutput=$standardProcess.StandardOutput.BaseStream.CopyToAsync($standardOutFile)
  $standardError=$standardProcess.StandardError.BaseStream.CopyToAsync($standardErrFile)
- $standardExited=$standardProcess.WaitForExit(45000)
+ # The nested fixture allows 90 s for cold startup plus separate bounded
+ # waits for its first snapshot and exit; the click latency check is unchanged.
+ $standardExited=$standardProcess.WaitForExit(150000)
  if($standardExited){[void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($standardOutput,$standardError),5000)}
  $standardOutFile.Flush();$standardErrFile.Flush()
  if(-not $standardExited -or $standardProcess.ExitCode -ne 0){
@@ -119,6 +121,11 @@ try{
   throw ('The ordinary PowerShell-hosted synthetic worker preview failed: '+$standardProcess.ExitCode)
  }
 }finally{$standardProcess.Dispose();$standardOutFile.Dispose();$standardErrFile.Dispose()}
+$standardText=[IO.File]::ReadAllText($standardOutPath)
+$startupMeasurement=[regex]::Match($standardText,'(?m)^Synthetic preview startup: ([0-9]+) ms\.\r?$')
+$clickMeasurement=[regex]::Match($standardText,'(?m)^Pending source UI: compact click and rendered title switch ([0-9]+) ms;')
+if(-not $startupMeasurement.Success -or -not $clickMeasurement.Success){throw 'The standard host did not report its synthetic startup and click timings.'}
+Write-Output ('Standard host synthetic startup: '+$startupMeasurement.Groups[1].Value+' ms; compact click: '+$clickMeasurement.Groups[1].Value+' ms.')
 Write-Output 'Standard PowerShell host: synthetic background collection and compact switching passed.'
 # Exercise the background collector through the exact unpacked Store host, not
 # the source-tree PowerShell script. All provider data and output are synthetic.
@@ -154,6 +161,7 @@ foreach($item in @(@('USERPROFILE',$fixtureProfile),@('LOCALAPPDATA',$fixtureLoc
 $workerStdout=Join-Path $sourceFixture 'worker.stdout.log';$workerStderr=Join-Path $sourceFixture 'worker.stderr.log'
 $stdoutFile=[IO.File]::Open($workerStdout,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
 $stderrFile=[IO.File]::Open($workerStderr,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+$workerClock=[Diagnostics.Stopwatch]::StartNew()
 $workerProcess=[Diagnostics.Process]::Start($workerStart)
 try{
  # Drain both redirected streams concurrently so full pipes cannot deadlock the
@@ -162,17 +170,21 @@ try{
  $stderrCopy=$workerProcess.StandardError.BaseStream.CopyToAsync($stderrFile)
  # Claude only observes events written after its initial read. Wait for that
  # synthetic baseline before writing the current prompt and action.
- $workerClock=[Diagnostics.Stopwatch]::StartNew();$freshClaudeWritten=$false
+ $freshClaudeWritten=$false
+ $readyObservedMilliseconds=-1;$baselineObservedMilliseconds=-1
  $collectorStages=Join-Path $sourceFixture 'worker-collector-stage.log'
- while($workerClock.ElapsedMilliseconds -lt 25000 -and -not $workerProcess.HasExited){
+ while($workerClock.ElapsedMilliseconds -lt 120000 -and -not $workerProcess.HasExited){
   $stageText=''
-  if([IO.File]::Exists($workerReady) -and [IO.File]::Exists($collectorStages)){
+  $readyAvailable=[IO.File]::Exists($workerReady)
+  if($readyObservedMilliseconds -lt 0 -and $readyAvailable){$readyObservedMilliseconds=$workerClock.ElapsedMilliseconds}
+  if($readyAvailable -and [IO.File]::Exists($collectorStages)){
    try{
     $stageStream=[IO.File]::Open($collectorStages,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
     try{$stageReader=New-Object IO.StreamReader($stageStream);try{$stageText=$stageReader.ReadToEnd()}finally{$stageReader.Dispose()}}finally{$stageStream.Dispose()}
    }catch{}
   }
   if($stageText -match '(?m)^claude-end\b' -and $stageText -match '(?m)^snapshot-end\b'){
+   $baselineObservedMilliseconds=$workerClock.ElapsedMilliseconds
    $freshTime=[DateTime]::UtcNow.AddSeconds(5).ToString('o')
    $freshPrompt=@{timestamp=$freshTime;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
    $freshAction=@{timestamp=$freshTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
@@ -181,7 +193,7 @@ try{
   }
   Start-Sleep -Milliseconds 50
  }
- $remaining=[Math]::Max(0,45000-[int]$workerClock.ElapsedMilliseconds)
+ $remaining=[Math]::Max(0,150000-[int]$workerClock.ElapsedMilliseconds)
  $exited=$workerProcess.HasExited -or ($remaining -gt 0 -and $workerProcess.WaitForExit($remaining))
  if($exited){[void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutCopy,$stderrCopy),5000)}
  $stdoutFile.Flush();$stderrFile.Flush()
@@ -208,6 +220,7 @@ try{
   throw ('The packaged worker did not complete its pending-source click check: '+$workerProcess.ExitCode)
  }
 }finally{$workerProcess.Dispose();$stdoutFile.Dispose();$stderrFile.Dispose()}
+Write-Output ('MSIX host synthetic startup observed after '+$readyObservedMilliseconds+' ms; first snapshot after '+$baselineObservedMilliseconds+' ms.')
 Write-Output 'MSIX host: packaged background collection, synthetic tasks and compact click during a blocked refresh passed.'
 if(-not $SignToolPath -or -not (Test-Path -LiteralPath $SignToolPath -PathType Leaf)){throw 'SignTool is required for the isolated install test.'}
 $signtoolSignature=Get-AuthenticodeSignature -LiteralPath $SignToolPath

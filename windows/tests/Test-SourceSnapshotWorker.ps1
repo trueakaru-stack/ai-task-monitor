@@ -1,4 +1,5 @@
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'SourceWorkerTestHelpers.ps1')
 . (Join-Path $PSScriptRoot 'Enter-SyntheticTestProcess.ps1')
 $fixture=Enter-SyntheticTestProcess 'source-worker' $PSCommandPath -sta
 if([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA'){throw 'Run this isolated WPF check with -Sta.'}
@@ -29,9 +30,12 @@ try{
  $startDeadline=[Diagnostics.Stopwatch]::StartNew()
  while(-not $entered.IsSet -and -not $async.IsCompleted -and $startDeadline.ElapsedMilliseconds -lt 10000){[void]$entered.Wait(50)}
  if(-not $entered.IsSet){
-  $errorTypes=@($worker.Streams.Error|ForEach-Object {$_.Exception.GetType().Name}) -join ','
+  $errorTypes=Get-CompletedSourceWorkerErrorTypes $worker $async
   throw ('The isolated source worker did not begin; completed='+$async.IsCompleted+'; errors='+$errorTypes+'; stages='+(@($stages.ToArray()) -join ' | '))
  }
+ $diagnosticWatch=[Diagnostics.Stopwatch]::StartNew()
+ $liveErrorTypes=Get-CompletedSourceWorkerErrorTypes $worker $async
+ Require ($liveErrorTypes -ceq 'worker-running' -and -not $release.IsSet -and $diagnosticWatch.ElapsedMilliseconds -lt 250) 'Live worker error inspection blocked on its output stream.'
  [void]$mailbox.RequestRefresh($script:selectionRevision)
  $watch=[Diagnostics.Stopwatch]::StartNew();$button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$watch.Stop()
  Require ($script:syntheticSelected -ceq 'task-b' -and -not $release.IsSet -and $watch.ElapsedMilliseconds -lt 250) 'The click waited for the pending source snapshot.'

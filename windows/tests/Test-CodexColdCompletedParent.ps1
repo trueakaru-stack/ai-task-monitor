@@ -96,6 +96,7 @@ try{
   Start-Sleep -Milliseconds 80
  }
  $coldFailure=if(-not $settled){'A completed parent reappeared from its old open assistant after a cold start.'}else{''}
+ if($settled){Require (@($cold.DiagnosticTasks|Where-Object {[string]$_.Id -in @($parent,$child)}).Count -eq 0) 'Diagnostics retained an assistant hidden by a completed parent.'}
  Write-SyntheticEvent $parentPath 'task_started' 'new-turn' ([DateTime]::UtcNow.AddSeconds(1))
  $new=$null;$found=$false
  for($i=0;$i -lt 25;$i++){

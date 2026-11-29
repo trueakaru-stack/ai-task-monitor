@@ -8,6 +8,12 @@ on:
       - 'windows/app/SnapshotMailbox.cs'
       - 'windows/app/SourceSnapshotWorker.ps1'
       - 'windows/app/CodexRecentEventObserver.cs'
+      - 'windows/app/Diagnostic*.ps1'
+      - 'windows/app/LoopDetection.ps1'
+      - 'windows/app/integrations/ProviderDiscovery*.ps1'
+      - 'windows/app/integrations/DeepSeekRuntime.ps1'
+      - 'windows/app/integrations/HermesRuntime.ps1'
+      - 'windows/app/integrations/KimiRuntime.ps1'
       - 'windows/app/Build-Installer-v2.ps1'
       - 'windows/app/CodexProgressInstaller.cs'
       - 'windows/app/Uninstall-Inventory.json'
@@ -20,7 +26,11 @@ on:
       - 'windows/tests/Test-SourceSnapshot*.ps1'
       - 'windows/tests/Test-SourceWorkerCompactUi.ps1'
       - 'windows/tests/Test-SnapshotMailbox.ps1'
+      - 'windows/tests/Test-ActivityIndicator.ps1'
+      - 'windows/tests/Test-LoopVerifiedGrouping.ps1'
+      - 'windows/tests/Test-ProviderDiscovery*.ps1'
       - 'windows/tests/Enter-SyntheticTestProcess.ps1'
+      - 'windows/tests/SourceWorkerTestHelpers.ps1'
       - 'windows/tests/Test-MsixPackage.ps1'
       - 'windows/tests/Test-DotnetPathSafety.py'
       - '.github/workflows/windows-codex-passive-20261116.yml'
@@ -118,7 +128,7 @@ jobs:
             $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             if($env:AITM_TEST_PART -eq 'checks'){
               $tests=if($env:AITM_REMAINING_ONLY -eq '1'){@('Test-CodexPassive.ps1','Test-SourceAvailability.ps1','Test-ReleaseUpdates.ps1')}else{@('Test-CodexPassive.ps1','Test-CodexLifecycle.ps1','Test-CodexObservedTasks.ps1','Test-CodexLongTurn.ps1','Test-CodexIndexHistory.ps1','Test-CodexTitleLookup.ps1','Test-CodexRolloutReader.ps1','Test-CodexRolloutResolution.ps1','Test-CodexPagedDiscovery.ps1','Test-CodexRecentEventObserver.ps1','Test-CodexRecentEventPackaging.ps1','Test-CodexTaskGrouping.ps1','Test-CodexGroupProofRecovery.ps1','Test-CodexColdCompletedParent.ps1','Test-CodexStartPlanIntegration.ps1','Test-SnapshotMailbox.ps1','Test-SourceSnapshotWorker.ps1','Test-SourceSnapshotFixture.ps1','Test-SourceWorkerCompactUi.ps1','Test-CodexAgentLastActivity.ps1','Test-CodexAgentLayout.ps1','Test-CodexAgentLifecycle.ps1','Test-CodexEdgeRead.ps1','Test-CodexActivityPipeline.ps1','Test-CodexSessionDiscovery.ps1','Test-CodexActivity.ps1','Test-CompactDotReuse.ps1','Test-CompactSwitchUi.ps1','Test-CodexPlan.ps1','Test-CodexPlanHistory.ps1','Test-SourceAvailability.ps1','Test-ReleaseUpdates.ps1')}
-              if($env:AITM_REMAINING_ONLY -ne '1'){$tests=@('Test-PersistentPathState.ps1')+$tests}
+              if($env:AITM_REMAINING_ONLY -ne '1'){$tests=@('Test-PersistentPathState.ps1','Test-ActivityIndicator.ps1','Test-LoopVerifiedGrouping.ps1','Test-ProviderDiscovery.ps1','Test-ProviderDiscoveryPackaging.ps1','Test-SourceSnapshotVerifiedLoop.ps1')+$tests}
               foreach($test in $tests){
                 Write-Output ('Running '+$test)
                 Invoke-Isolated $powershell @('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source ('windows/tests/'+$test)))
@@ -128,6 +138,7 @@ jobs:
                 $installerWork=Join-Path $root 'temp/observer-installer-work'
                 Invoke-Isolated $powershell @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/app/Build-Installer-v2.ps1'),'-OutputDirectory',$installerOutput,'-BuildTempDirectory',$installerWork)
                 Invoke-Isolated $powershell @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/tests/Test-CodexRecentEventPackaging.ps1'),'-InstallerPath',(Join-Path $installerOutput 'AITaskMonitorSetup.exe'))
+                Invoke-Isolated $powershell @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/tests/Test-ProviderDiscoveryPackaging.ps1'),'-InstallerPath',(Join-Path $installerOutput 'AITaskMonitorSetup.exe'))
                 $installerPath=Join-Path $installerOutput 'AITaskMonitorSetup.exe'
                 $verifiedCommit=(git -C "$source" rev-parse HEAD).Trim()
                 if($LASTEXITCODE -ne 0 -or $verifiedCommit -cne $env:GITHUB_SHA){throw 'The installer source revision changed.'}
@@ -200,6 +211,12 @@ jobs:
                   Invoke-Isolated $powershell $arguments
                   if(-not [IO.File]::Exists((Join-Path $root "screenshots/$stem.png"))){throw 'Two-source showcase screenshot is missing.'}
                 }}}
+                foreach($theme in @('dark','light')){foreach($language in @('ru','en')){
+                  $stem="showcase-agent-loop-$theme-$language"
+                  $arguments=@('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/app/CodexProgress.ps1'),'-PreviewActiveTasks','2','-PreviewScenario','planned','-PreviewRelatedAgents','-PreviewRelatedAgentsShowcase','-PreviewRelatedAgentsExpanded','-PreviewRelatedAgentLoopUiTest','-PreviewOffscreen','-ThemeOverride',$theme,'-LanguageOverride',$language,'-DiagnosticDirectory',(Join-Path $root "temp/diagnostic-$stem"),'-PreferencesFile',(Join-Path $root "temp/preferences-$stem.json"),'-SnapshotFile',(Join-Path $root "screenshots/$stem.png"))
+                  Invoke-Isolated $powershell $arguments
+                  if(-not [IO.File]::Exists((Join-Path $root "screenshots/$stem.png"))){throw 'Agent loop warning screenshot is missing.'}
+                }}
               }
               if($env:AITM_TEST_PART -eq 'screenshots-related'){
                 foreach($theme in @('dark','light')){foreach($mode in @('expanded','compact')){

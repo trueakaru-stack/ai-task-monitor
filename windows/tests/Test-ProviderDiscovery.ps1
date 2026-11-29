@@ -1,0 +1,193 @@
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot 'Enter-SyntheticTestProcess.ps1')
+$fixture=Enter-SyntheticTestProcess 'provider-discovery' $PSCommandPath
+$appRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\app'))
+foreach($name in @('KimiRuntime.ps1','DeepSeekRuntime.ps1','HermesRuntime.ps1')){. (Join-Path $appRoot ('integrations\'+$name))}
+function Require([bool]$condition,[string]$message){if(-not $condition){throw $message}}
+function Wait-Discovery($discovery){
+ $watch=[Diagnostics.Stopwatch]::StartNew();$result=$null
+ while($null -eq $result -and $watch.ElapsedMilliseconds -lt 15000){$result=Receive-ProviderDiscovery $discovery;if($null -eq $result){[Threading.Thread]::Sleep(20)}}
+ if($null -eq $result){throw 'Synthetic provider discovery did not finish.'}
+ return $result
+}
+function Wait-KimiDiscovery($controller){
+ $watch=[Diagnostics.Stopwatch]::StartNew()
+ while($null -ne $controller.Discovery -and $watch.ElapsedMilliseconds -lt 15000){Update-KimiMonitorController $controller;[Threading.Thread]::Sleep(20)}
+ if($null -ne $controller.Discovery){throw 'Synthetic Kimi discovery did not finish.'}
+}
+function Wait-ControllerDiscovery($controller,[scriptblock]$update){
+ $watch=[Diagnostics.Stopwatch]::StartNew()
+ while($null -ne $controller.Discovery -and $watch.ElapsedMilliseconds -lt 15000){& $update $controller;[Threading.Thread]::Sleep(20)}
+ if($null -ne $controller.Discovery){throw 'Synthetic provider discovery did not finish.'}
+}
+function New-DiscoveryGate {
+ $prefix='Local\AITM-Discovery-'+[guid]::NewGuid().ToString('N')
+ return [PSCustomObject]@{EnteredName=($prefix+'-entered');ReleaseName=($prefix+'-release');Entered=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-entered'));Release=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-release'))}
+}
+$unicode=-join @(0x41f,0x440,0x43e,0x432,0x435,0x440,0x43a,0x430 | ForEach-Object {[char]$_})
+$bin=Join-Path $fixture ('bin-'+$unicode);[void][IO.Directory]::CreateDirectory($bin)
+$env:PATH=$bin;$env:KIMI_CODE_HOME=Join-Path $fixture ('kimi-'+$unicode);$env:DSH_HOME=Join-Path $fixture ('dsh-'+$unicode);$env:HERMES_HOME=Join-Path $fixture ('hermes-'+$unicode)
+$controller=New-KimiMonitorController -AppRoot $appRoot
+try{
+ Update-KimiMonitorController $controller
+ Require ($null -ne $controller.Discovery) 'An absent installation was not checked in the background.'
+ Wait-KimiDiscovery $controller
+ Require ($controller.LastError -ceq 'installation-unconfirmed' -and $null -eq $controller.Request) 'An absent installation was treated as connected.'
+ $kimiPackage=Join-Path $bin 'node_modules\@moonshot-ai\kimi-code';$dshPackage=Join-Path $bin 'node_modules\@deepseek-ai\dsh';$pnpmBin=Join-Path $bin 'node_modules\pnpm\bin'
+ foreach($dir in @($kimiPackage,$dshPackage,$pnpmBin)){[void][IO.Directory]::CreateDirectory($dir)}
+ foreach($name in @('node.exe','kimi.cmd','dsh.cmd','pnpm.cmd')){[IO.File]::WriteAllText((Join-Path $bin $name),'synthetic')}
+ [IO.File]::WriteAllText((Join-Path $kimiPackage 'package.json'),'{}')
+ [IO.File]::WriteAllText((Join-Path $dshPackage 'package.json'),'{}')
+ [IO.File]::WriteAllText((Join-Path $pnpmBin 'pnpm.mjs'),'synthetic')
+ $project=Join-Path $env:HERMES_HOME 'hermes-agent'
+ foreach($dir in @($env:HERMES_HOME,(Join-Path $project 'hermes_cli'),(Join-Path $project 'pm'),(Join-Path $project 'venv\Scripts'))){[void][IO.Directory]::CreateDirectory($dir)}
+ foreach($file in @((Join-Path $env:HERMES_HOME 'config.yaml'),(Join-Path $project 'hermes_cli\active_sessions.py'),(Join-Path $project 'pm\publication.py'),(Join-Path $project 'venv\pyvenv.cfg'),(Join-Path $project 'venv\Scripts\python.exe'))){[IO.File]::WriteAllText($file,'synthetic')}
+ $pending=@{}
+ foreach($provider in @('kimi','deepseek','hermes')){$pending[$provider]=Start-ProviderDiscovery -Provider $provider -AppRoot $appRoot}
+ $kimi=Wait-Discovery $pending.kimi;$deep=Wait-Discovery $pending.deepseek;$hermes=Wait-Discovery $pending.hermes
+ Require (-not $kimi.Failed -and $kimi.Context.Anchor -ceq (Join-Path $kimiPackage 'package.json')) 'Background Kimi discovery lost its npm installation.'
+ Require (-not $deep.Failed -and $deep.Context.Anchor -ceq (Join-Path $dshPackage 'package.json') -and $deep.Context.Pnpm -ceq (Join-Path $pnpmBin 'pnpm.mjs')) 'Background DeepSeek discovery lost its npm installation.'
+ Require (-not $hermes.Failed -and $hermes.Context.Python -ceq (Join-Path $project 'venv\Scripts\python.exe')) 'Background Hermes discovery lost its verified environment.'
+ # A later installation must be found without restarting the monitor. The
+ # bridge is replaced only in this isolated process; no fake executable runs.
+ function Start-KimiRuntimeRequest {param($Context) return [PSCustomObject]@{Fixture=$true}}
+ $controller.NextScan=[DateTimeOffset]::MinValue
+ Update-KimiMonitorController $controller;Wait-KimiDiscovery $controller
+ Require ($null -ne $controller.Request -and $controller.Context.Anchor -ceq (Join-Path $kimiPackage 'package.json')) 'A newly installed Kimi was not rediscovered.'
+ $controller.Request=$null
+ $gate=New-DiscoveryGate
+ $connected=New-KimiMonitorController -AppRoot $appRoot -FixtureDiscoveryGate $gate
+ $connected.Scanned=$true;$connected.State='connected';$connected.Scope='a'*32;$connected.SeenScope='a'*32
+ Update-KimiMonitorController $connected
+ Require ($gate.Entered.WaitOne(10000)) 'The synthetic reconnect did not enter discovery.'
+ $connected.Discovery.Started=[DateTimeOffset]::UtcNow.AddSeconds(-31)
+ Update-KimiMonitorController $connected
+ Require ((Get-KimiMonitorConnectionState $connected) -ceq 'error' -and @(Get-KimiUncertainScopes $connected).Count -eq 1) 'A delayed reconnect silently discarded the known scope.'
+ Wait-KimiDiscovery $connected
+ $connected.FixtureDiscoveryGate=$null;$connected.NextScan=[DateTimeOffset]::MinValue
+ Update-KimiMonitorController $connected;Wait-KimiDiscovery $connected
+ Require ($null -ne $connected.Request) 'A delayed source did not resume after discovery.'
+ $connected.Request=$null;Stop-KimiMonitorController $connected
+ [void]$gate.Release.Set();$gate.Entered.Dispose();$gate.Release.Dispose()
+ $script:deepReply=@{ok=$true;result=@(@{name='default';state='connected';scope=('b'*32);error=''})}|ConvertTo-Json -Depth 5 -Compress
+ function Start-DeepSeekRuntimeRequest {
+  param($Context,$Action,[string]$Profile='',[string]$ExpectedScope='')
+  $output=[Threading.Tasks.TaskCompletionSource[string]]::new();$output.SetResult($script:deepReply)
+  $errors=[Threading.Tasks.TaskCompletionSource[string]]::new();$errors.SetResult('')
+  $process=[PSCustomObject]@{HasExited=$true;ExitCode=0};$process|Add-Member ScriptMethod Dispose {}
+  return [PSCustomObject]@{Process=$process;Output=$output.Task;Errors=$errors.Task;Action=$Action;Profile=$Profile;ExpectedScope=$ExpectedScope;Started=[DateTimeOffset]::UtcNow;ExitObserved=$null}
+ }
+ $script:hermesReply=@{ok=$true;result=@(@{id='root';name='default';state='prepared';enabled=$true;scope=('c'*32)})}|ConvertTo-Json -Depth 5 -Compress
+ function Start-HermesRuntimeRequest {
+  param($Context,$Action,[string]$Profile='')
+  $command=[PSCustomObject]@{Completed=$true;Json=$script:hermesReply}
+  $command|Add-Member ScriptMethod GetResult {return [PSCustomObject]@{Ok=$true;Json=$this.Json}}
+  $command|Add-Member ScriptMethod Dispose {}
+  return [PSCustomObject]@{Command=$command;Action=$Action;Profile=$Profile}
+ }
+ $deepController=New-DeepSeekMonitorController -AppRoot $appRoot
+ $hermesController=New-HermesMonitorController -AppRoot $appRoot
+ foreach($case in @(
+  [PSCustomObject]@{Name='deepseek';Controller=$deepController;Update={param($c) Update-DeepSeekMonitorController $c};State={param($c) Get-DeepSeekMonitorConnectionState $c};Scopes={param($c) @(Get-DeepSeekAllowedScopes $c)};Uncertain={param($c) @(Get-DeepSeekUncertainScopes $c)};Stop={param($c) Stop-DeepSeekMonitorController $c}},
+  [PSCustomObject]@{Name='hermes';Controller=$hermesController;Update={param($c) Update-HermesMonitorController $c};State={param($c) Get-HermesMonitorConnectionState $c};Scopes={param($c) @(Get-HermesAllowedScopes $c)};Uncertain={param($c) @(Get-HermesUncertainScopes $c)};Stop={param($c) Stop-HermesMonitorController $c}}
+ )){
+  $c=$case.Controller
+  & $case.Update $c;Wait-ControllerDiscovery $c $case.Update;& $case.Update $c
+  Require ((& $case.State $c) -ceq 'connected' -and @(& $case.Scopes $c).Count -eq 1) ('Synthetic '+$case.Name+' did not connect after discovery.')
+  $slow=New-DiscoveryGate;$c.FixtureDiscoveryGate=$slow;$c.NextScan=[DateTimeOffset]::MinValue
+  & $case.Update $c
+  Require ($slow.Entered.WaitOne(10000)) ('Synthetic '+$case.Name+' reconnect did not enter discovery.')
+  $c.Discovery.Started=[DateTimeOffset]::UtcNow.AddSeconds(-31);& $case.Update $c
+  Require ((& $case.State $c) -ceq 'error' -and @(& $case.Uncertain $c).Count -eq 1) ('Synthetic '+$case.Name+' lost its known scope during a delayed reconnect.')
+  Wait-ControllerDiscovery $c $case.Update
+  $c.FixtureDiscoveryGate=$null;$c.NextScan=[DateTimeOffset]::MinValue
+  & $case.Update $c;Wait-ControllerDiscovery $c $case.Update;& $case.Update $c
+  Require ((& $case.State $c) -ceq 'connected' -and @(& $case.Scopes $c).Count -eq 1) ('Synthetic '+$case.Name+' did not recover after a delayed discovery.')
+  & $case.Stop $c
+  [void]$slow.Release.Set();$slow.Entered.Dispose();$slow.Release.Dispose()
+ }
+ $cleanupGate=New-DiscoveryGate
+ $stopping=Start-ProviderDiscovery -Provider kimi -AppRoot $appRoot -FixtureGate $cleanupGate
+ Require ($cleanupGate.Entered.WaitOne(10000)) 'The synthetic cleanup did not enter discovery.'
+ $childProbe=[Diagnostics.Process]::GetProcessById($stopping.Process.Id)
+ $watch=[Diagnostics.Stopwatch]::StartNew();Stop-ProviderDiscovery $stopping
+ Require ($watch.ElapsedMilliseconds -lt 250 -and -not $cleanupGate.Release.WaitOne(0)) 'Closing waited for blocked provider discovery.'
+ Require ($childProbe.WaitForExit(10000)) 'A blocked discovery process was not stopped.'
+ $childProbe.Dispose();$cleanupGate.Entered.Dispose();$cleanupGate.Release.Dispose()
+ $probePath=Join-Path $fixture 'discovery-exit.ps1'
+ $probe=@'
+param($appRoot)
+. (Join-Path $appRoot 'integrations\ProviderDiscovery.ps1')
+$prefix='Local\AITM-Discovery-'+[guid]::NewGuid().ToString('N')
+$gate=[PSCustomObject]@{EnteredName=($prefix+'-entered');ReleaseName=($prefix+'-release');Entered=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-entered'));Release=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-release'))}
+$discovery=Start-ProviderDiscovery -Provider kimi -AppRoot $appRoot -FixtureGate $gate
+if(-not $gate.Entered.WaitOne(10000)){exit 2}
+Stop-ProviderDiscovery $discovery
+exit 0
+'@
+ [IO.File]::WriteAllText($probePath,$probe,[Text.UTF8Encoding]::new($false))
+ $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
+ $info.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$probePath+'" -appRoot "'+$appRoot+'"'
+ $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+ $child=[Diagnostics.Process]::Start($info)
+ try{
+  $out=$child.StandardOutput.ReadToEndAsync();$err=$child.StandardError.ReadToEndAsync()
+  if(-not $child.WaitForExit(12000)){try{if(-not $child.HasExited){$child.Kill()}}catch{};throw 'A blocked discovery kept its synthetic process open.'}
+  Require ($child.ExitCode -eq 0 -and $out.Wait(2000) -and $err.Wait(2000)) 'The synthetic process did not close cleanly with a blocked discovery.'
+ }finally{$child.Dispose()}
+ $ownerName='Local\AITM-Owner-'+[guid]::NewGuid().ToString('N')
+ $ownerRelease=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$ownerName)
+ $ownerProbe=Join-Path $fixture 'discovery-owner-exit.ps1';$ownerMarker=Join-Path $fixture 'discovery-owner-ready'
+ $ownerScript=@'
+param($appRoot,$marker,$releaseName)
+. (Join-Path $appRoot 'integrations\ProviderDiscovery.ps1')
+$prefix='Local\AITM-Discovery-'+[guid]::NewGuid().ToString('N')
+$gate=[PSCustomObject]@{EnteredName=($prefix+'-entered');ReleaseName=($prefix+'-release');Entered=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-entered'));Release=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-release'))}
+$discovery=Start-ProviderDiscovery -Provider kimi -AppRoot $appRoot -FixtureGate $gate
+if(-not $gate.Entered.WaitOne(10000)){exit 2}
+[IO.File]::WriteAllText($marker,[string]$discovery.Process.Id)
+$release=[Threading.EventWaitHandle]::OpenExisting($releaseName)
+if(-not $release.WaitOne(10000)){exit 3}
+exit 0
+'@
+ [IO.File]::WriteAllText($ownerProbe,$ownerScript,[Text.UTF8Encoding]::new($false))
+ $ownerInfo=[Diagnostics.ProcessStartInfo]::new();$ownerInfo.FileName=$info.FileName
+ $ownerInfo.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$ownerProbe+'" -appRoot "'+$appRoot+'" -marker "'+$ownerMarker+'" -releaseName "'+$ownerName+'"'
+ $ownerInfo.UseShellExecute=$false;$ownerInfo.CreateNoWindow=$true
+ $ownerInfo.RedirectStandardOutput=$true;$ownerInfo.RedirectStandardError=$true
+ $owner=[Diagnostics.Process]::Start($ownerInfo);$ownedDiscovery=$null
+ try{
+  $ownerOut=$owner.StandardOutput.ReadToEndAsync();$ownerErr=$owner.StandardError.ReadToEndAsync();$ownerWatch=[Diagnostics.Stopwatch]::StartNew()
+  while(-not [IO.File]::Exists($ownerMarker) -and -not $owner.HasExited -and $ownerWatch.ElapsedMilliseconds -lt 15000){[Threading.Thread]::Sleep(20)}
+  Require ([IO.File]::Exists($ownerMarker)) 'The synthetic owner did not start its blocked discovery.'
+  $discoveryId=0
+  Require ([int]::TryParse([IO.File]::ReadAllText($ownerMarker),[ref]$discoveryId)) 'The synthetic discovery identifier was invalid.'
+  $ownedDiscovery=[Diagnostics.Process]::GetProcessById($discoveryId)
+  [void]$ownerRelease.Set()
+  Require ($owner.WaitForExit(10000) -and $owner.ExitCode -eq 0) 'The synthetic owner did not exit.'
+  Require ($ownedDiscovery.WaitForExit(10000)) 'A blocked discovery outlived its terminated synthetic owner.'
+  Require ($ownerOut.Wait(2000) -and $ownerErr.Wait(2000)) 'The synthetic owner output did not close.'
+ }finally{
+  [void]$ownerRelease.Set()
+  try{if(-not $owner.HasExited){$owner.Kill()}}catch{}
+  if($null -ne $ownedDiscovery){try{if(-not $ownedDiscovery.HasExited){$ownedDiscovery.Kill()}}catch{};$ownedDiscovery.Dispose()}
+  $owner.Dispose();$ownerRelease.Dispose()
+ }
+ # A finished bridge can leave a redirected pipe open. Polling that pipe must
+ # not block other providers, and the stale output must eventually fail.
+ $pendingOutput=[Threading.Tasks.TaskCompletionSource[string]]::new()
+ $finishedError=[Threading.Tasks.TaskCompletionSource[string]]::new();$finishedError.SetResult('')
+ $exited=[PSCustomObject]@{HasExited=$true;ExitCode=0};$exited|Add-Member ScriptMethod Dispose {}
+ $kimiRequest=[PSCustomObject]@{Process=$exited;Output=$pendingOutput.Task;Errors=$finishedError.Task;Started=[DateTimeOffset]::UtcNow}
+ $deepRequest=[PSCustomObject]@{Process=$exited;Output=$pendingOutput.Task;Errors=$finishedError.Task;Started=[DateTimeOffset]::UtcNow;ExitObserved=$null}
+ $pipeWatch=[Diagnostics.Stopwatch]::StartNew()
+ Require ($null -eq (Receive-KimiRuntimeRequest $kimiRequest) -and $null -eq (Receive-DeepSeekRuntimeRequest $deepRequest) -and $pipeWatch.ElapsedMilliseconds -lt 250) 'An open bridge output blocked source collection.'
+ $kimiRequest.Started=[DateTimeOffset]::UtcNow.AddSeconds(-31);$deepRequest.ExitObserved=[DateTimeOffset]::UtcNow.AddSeconds(-6)
+ $kimiFailed=$false;$deepFailed=$false
+ try{Receive-KimiRuntimeRequest $kimiRequest}catch{$kimiFailed=$true}
+ try{Receive-DeepSeekRuntimeRequest $deepRequest}catch{$deepFailed=$true}
+ Require ($kimiFailed -and $deepFailed) 'A bridge output left open was not reported as failed.'
+ $pendingOutput.SetResult('')
+ 'Provider discovery: absent and later installations, npm paths and Hermes environment verified in the background.'
+}finally{Stop-KimiMonitorController $controller}

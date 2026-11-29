@@ -35,13 +35,14 @@ Refresh-ActivityMotion
 Require ($script:motionEnabled -and $script:fingerprint -eq '') 'Re-enabling animations did not trigger a redraw'
 $unconfirmed = New-ActivityIndicator $false
 Require (-not $unconfirmed.Children[0].Data.HasAnimatedProperties) 'An unconfirmed task was animated'
-Require ($static.Width -eq 16 -and $unconfirmed.Width -eq 16 -and $static.Height -eq 4) 'Indicator geometry changed between states'
+Require ($static.Width -eq 16 -and $unconfirmed.Width -eq 16 -and $static.Height -eq 16 -and $unconfirmed.Height -eq 16 -and $static.Children[0].Data.Rect.Y -eq 6 -and $static.Children[0].Data.Rect.Height -eq 4) 'Indicator canvas or artwork changed between states'
 $active = New-ActivityIndicator $true
 $geometry = $active.Children[0].Data
 Require ($geometry -is [Windows.Media.RectangleGeometry] -and $geometry.RadiusX -eq 2 -and $geometry.RadiusY -eq 2 -and $active.Children[0].RenderTransform.Value.IsIdentity) 'The indicator does not have constant circular ends'
 Require ($geometry.HasAnimatedProperties) 'An active task did not receive its animation'
 $window = [Windows.Window]::new()
-$window.Width = 100; $window.Height = 100; $window.ShowInTaskbar = $false; $window.Content = $active
+$window.Width = 100; $window.Height = 100; $window.ShowInTaskbar = $false; $window.ShowActivated = $false
+$window.WindowStartupLocation = 'Manual'; $window.Left = -10000; $window.Top = -10000; $window.Content = $active
 try {
     $window.Show()
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -49,7 +50,7 @@ try {
     while ($watch.ElapsedMilliseconds -lt 5000 -and -not ($sawStretch -and $sawRight -and $returnedLeft)) {
         Wait-Dispatcher 45
         $rect = $geometry.Rect; $width = [double]$rect.Width; $x = [double]$rect.X
-        Require ($geometry.RadiusX -eq 2 -and $geometry.RadiusY -eq 2 -and $rect.Height -eq 4) 'The indicator ends were distorted during animation'
+        Require ($geometry.RadiusX -eq 2 -and $geometry.RadiusY -eq 2 -and $rect.Y -eq 6 -and $rect.Height -eq 4) 'The indicator ends were distorted during animation'
         Require ($width -ge 3.999 -and $width -le 16.01 -and $x -ge -0.001 -and ($x + $width) -le 16.01) 'The moving indicator escaped its reserved space'
         if ($width -ge 13) { $sawStretch = $true }
         if ($x -ge 9) { $sawRight = $true }
@@ -62,6 +63,6 @@ $script:motionEnabled = $false
 $script:fingerprint = 'old'
 Refresh-ActivityMotion
 Require ($script:motionEnabled -and $script:fingerprint -eq '') 'Default activity motion incorrectly depends on system animation effects'
-Write-Output 'Activity indicator: circular ends, 16 by 4 px trajectory, bounds, task state and system independence verified.'
+Write-Output 'Activity indicator: 16 by 16 canvas, 16 by 4 px trajectory, bounds, task state and system independence verified.'
 '@
 & ([scriptblock]::Create(($definitions -join "`n") + "`n" + $checks))

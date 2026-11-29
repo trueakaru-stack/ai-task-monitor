@@ -1,5 +1,6 @@
 param([string]$FixtureRoot='', [string]$FixtureToken='')
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'SourceWorkerTestHelpers.ps1')
 $workspace=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')).TrimEnd('\')
 $build=[IO.Path]::GetFullPath((Join-Path $workspace 'build'))
 if(-not $FixtureRoot){
@@ -97,9 +98,14 @@ $initial=@{
 . (Join-Path $appRoot 'integrations\CodexCloudRuntime.ps1')
 foreach($module in @('DiagnosticPolicy.ps1','DiagnosticStore.ps1','LoopDetection.ps1','DiagnosticCollector.ps1','DiagnosticRuntime.ps1')){. (Join-Path $appRoot $module)}
 $initial.externalProviderModulesAvailable=$true;$initial.externalProviderController=New-ExternalProviderController -PipeName ('synthetic-'+[guid]::NewGuid().ToString('N'))
-$initial.kimiModulesAvailable=$true;$initial.kimiController=New-KimiMonitorController -AppRoot $appRoot
-$initial.deepSeekModulesAvailable=$true;$initial.deepSeekController=New-DeepSeekMonitorController -AppRoot $appRoot
-$initial.hermesModulesAvailable=$true;$initial.hermesController=New-HermesMonitorController -AppRoot $appRoot
+$discoveryGates=@{}
+foreach($provider in @('kimi','deepseek','hermes')){
+ $prefix='Local\AITM-Discovery-'+[guid]::NewGuid().ToString('N')
+ $discoveryGates[$provider]=[PSCustomObject]@{EnteredName=($prefix+'-entered');ReleaseName=($prefix+'-release');Entered=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-entered'));Release=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-release'))}
+}
+$initial.kimiModulesAvailable=$true;$initial.kimiController=New-KimiMonitorController -AppRoot $appRoot -FixtureDiscoveryGate $discoveryGates.kimi
+$initial.deepSeekModulesAvailable=$true;$initial.deepSeekController=New-DeepSeekMonitorController -AppRoot $appRoot -FixtureDiscoveryGate $discoveryGates.deepseek
+$initial.hermesModulesAvailable=$true;$initial.hermesController=New-HermesMonitorController -AppRoot $appRoot -FixtureDiscoveryGate $discoveryGates.hermes
 $initial.codexCloudModulesAvailable=$true;$initial.codexCloudController=New-CodexCloudController
 $initial.diagnosticModulesAvailable=$true;$initial.diagnosticDirectory=Join-Path $fixture 'diagnostics';$initial.diagnosticError=''
 $initial.sourceFixtureEnabled=$true
@@ -117,14 +123,18 @@ try{
  do{$result=$mailbox.Consume();if($null -ne $result -or $async.IsCompleted){break};[Threading.Thread]::Yield()|Out-Null}while($clock.ElapsedMilliseconds -lt 15000)
  if($null -eq $result -and $async.IsCompleted){try{$worker.EndInvoke($async)|Out-Null}catch{Write-Output ('Synthetic worker failure: '+[string]$_)};foreach($errorItem in $worker.Streams.Error){Write-Output ('Synthetic worker error: '+[string]$errorItem)}}
  if($null -eq $result){
-  $errorTypes=@($worker.Streams.Error|ForEach-Object {$_.Exception.GetType().Name}) -join ','
+  $errorTypes=Get-CompletedSourceWorkerErrorTypes $worker $async
   throw ('The source worker did not publish the synthetic snapshot; completed='+$async.IsCompleted+'; errors='+$errorTypes+'; stages='+(@($workerStages.ToArray()) -join ' | '))
  }
  Write-FixtureStage 'first-snapshot-received'
  $decoded=[Management.Automation.PSSerializer]::Deserialize($result.Payload)
  Require (-not $decoded.Error -and $null -ne $decoded.Snapshot) 'The source worker failed to collect synthetic sources.'
+ Require ($null -eq $decoded.Snapshot.PSObject.Properties['DiagnosticTasks']) 'Internal diagnostic tasks leaked into the UI snapshot.'
  $tasks=@($decoded.Snapshot.Tasks)
  Require (@($tasks|Where-Object {$_.Id -ceq $id -and $_.Title -ceq 'Synthetic root'}).Count -eq 1 -and @($tasks|Where-Object {$_.Id -ceq 'claude:synthetic-claude'}).Count -eq 1) 'The worker lost a synthetic Codex or Claude task.'
+ foreach($provider in @('kimi','deepseek','hermes')){
+  Require ($discoveryGates[$provider].Entered.WaitOne(10000) -and -not $discoveryGates[$provider].Release.WaitOne(0)) 'A synthetic provider discovery did not remain blocked while the main snapshot arrived.'
+ }
  Require (@($tasks|Where-Object {$_.Updated -isnot [DateTime] -or $_.Started -isnot [DateTime]}).Count -eq 0) 'Snapshot transfer changed task timestamps.'
  Require ($null -ne $decoded.Views.Cloud -and $null -ne $decoded.Views.Kimi -and $null -ne $decoded.Views.DeepSeek -and $null -ne $decoded.Views.Hermes) 'A source controller view was lost in transfer.'
  Require ($null -ne $decoded.Views.Diagnostics -and $decoded.Views.Diagnostics.Key -is [byte[]] -and $decoded.Views.Diagnostics.Key.Length -eq 32 -and $decoded.Views.Diagnostics.LoopStates -is [hashtable]) 'Diagnostic settings or loop state did not transfer safely.'
@@ -142,8 +152,12 @@ try{
  $clearResult=[Management.Automation.PSSerializer]::Deserialize($cleared.Payload)
  Require (-not $clearResult.Error -and -not $clearResult.Views.DiagnosticError) 'The diagnostic clear failed.'
  Write-FixtureStage 'clear-applied'
-}finally{Write-FixtureStage 'closing';$mailbox.Close()}
-Require ($mailbox.WaitForStop(10000)) 'The synthetic source worker did not stop.'
+}finally{
+ Write-FixtureStage 'closing';$mailbox.Close()
+ $stoppedWhileDiscoveryBlocked=$mailbox.WaitForStop(10000)
+ foreach($gate in $discoveryGates.Values){[void]$gate.Release.Set();$gate.Entered.Dispose();$gate.Release.Dispose()}
+}
+Require $stoppedWhileDiscoveryBlocked 'The synthetic source worker did not stop while provider discovery was blocked.'
 Write-FixtureStage 'worker-stopped'
 $clock.Restart();while(-not $async.IsCompleted -and $clock.ElapsedMilliseconds -lt 3000){[Threading.Thread]::Yield()|Out-Null}
 Require $async.IsCompleted 'The synthetic source runspace did not finish.'

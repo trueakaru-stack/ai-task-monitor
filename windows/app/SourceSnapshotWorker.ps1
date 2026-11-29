@@ -46,7 +46,7 @@ function Source-ControllerViews {
  }
  if($null -ne $script:diagnosticRuntime){
   $runtime=$script:diagnosticRuntime;$loops=@{}
-  foreach($key in @($runtime.LoopStates.Keys)){$loop=$runtime.LoopStates[$key];$loops[[string]$key]=[PSCustomObject]@{Warning=[bool]$loop.Warning;Dismissed=[bool]$loop.Dismissed;Threshold=[int]$loop.Threshold;WindowMinutes=[int]$loop.WindowMinutes}}
+  foreach($key in @($runtime.LoopStates.Keys)){$loop=$runtime.LoopStates[$key];$loops[[string]$key]=[PSCustomObject]@{Warning=[bool]$loop.Warning;Dismissed=[bool]$loop.Dismissed;Threshold=[int]$loop.Threshold;WindowMinutes=[int]$loop.WindowMinutes;VerifiedSource=[bool]$loop.VerifiedSource;CanShow=[bool]$loop.CanShow;SourcePath=[string]$loop.SourcePath;SourceIdentity=[string]$loop.SourceIdentity;StartKey=[string]$loop.StartKey}}
   $diagnostics=[PSCustomObject]@{Settings=$runtime.Settings;Key=[byte[]]$runtime.Key;LoopStates=$loops}
  }
  return [PSCustomObject]@{Cloud=$cloud;Kimi=$kimi;DeepSeek=$deep;Hermes=$hermes;Diagnostics=$diagnostics;DiagnosticError=[string]$script:diagnosticError}
@@ -141,7 +141,8 @@ try {
    Write-WorkerFixtureStage 'snapshot-start'
    $snapshot=Source-Snapshot
    Write-WorkerFixtureStage 'snapshot-end'
-   if($script:diagnosticModulesAvailable -and $null -ne $script:diagnosticRuntime){Write-WorkerFixtureStage 'diagnostics-start';$script:sourceErrors=@($snapshot.Unavailable);Refresh-Diagnostics @($snapshot.Tasks);Write-WorkerFixtureStage 'diagnostics-end'}
+   if($script:diagnosticModulesAvailable -and $null -ne $script:diagnosticRuntime){Write-WorkerFixtureStage 'diagnostics-start';$script:sourceErrors=@($snapshot.Unavailable);Refresh-Diagnostics @($snapshot.DiagnosticTasks);Write-WorkerFixtureStage 'diagnostics-end'}
+   $snapshot.PSObject.Properties.Remove('DiagnosticTasks')
    $result=[PSCustomObject]@{Snapshot=$snapshot;Views=(Source-ControllerViews);Error=''}
    Write-WorkerFixtureStage 'serialize-start'
    $payload=[Management.Automation.PSSerializer]::Serialize($result,20)
@@ -159,6 +160,7 @@ try {
  try{$cursor=Get-Variable -Scope Script -Name unindexedCursor -ErrorAction SilentlyContinue;if($null -ne $cursor -and $null -ne $cursor.Value -and $null -ne $cursor.Value.Enumerator){$cursor.Value.Enumerator.Dispose()}}catch{}
  try{if($null -ne $script:externalProviderController){Stop-ExternalProviderController $script:externalProviderController}}catch{}
  try{if($script:kimiModulesAvailable -and $null -ne $script:kimiController){Stop-KimiMonitorController $script:kimiController}}catch{}
+ try{if($script:deepSeekModulesAvailable -and $null -ne $script:deepSeekController){Stop-DeepSeekMonitorController $script:deepSeekController}}catch{}
  try{if($script:hermesModulesAvailable -and $null -ne $script:hermesController){Stop-HermesMonitorController $script:hermesController}}catch{}
  try{if($script:codexCloudModulesAvailable -and $null -ne $script:codexCloudController){Set-CodexCloudControllerEnabled $script:codexCloudController $false}}catch{}
  foreach($name in @('codexTitleReader','codexRolloutReader','codexRecentEventObserver','codexRootEvidenceReader')){

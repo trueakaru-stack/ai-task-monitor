@@ -307,7 +307,7 @@ try{
     $payloadHasher=[Security.Cryptography.SHA256]::Create()
     try{$payloadHash=([BitConverter]::ToString($payloadHasher.ComputeHash($payloadStream))).Replace('-','')}
     finally{$payloadStream.Dispose();$payloadHasher.Dispose()}
-    foreach($name in @('CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1')){
+    foreach($name in @('CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1','LoopDetection.ps1','DiagnosticCollector.ps1','DiagnosticRuntime.ps1')){
         $stream=$payloadAssembly.GetManifestResourceStream($name)
         Check ($null -ne $stream) ('The installer is missing a background collection resource: '+$name)
         $hasher=[Security.Cryptography.SHA256]::Create()
@@ -318,6 +318,19 @@ try{
         Check ([IO.File]::Exists($installedFile) -and [IO.File]::Exists($sourceFile) -and
             (Get-FileHash -LiteralPath $installedFile -Algorithm SHA256).Hash -ceq $resourceHash -and
             (Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash -ceq $resourceHash) ('Installed background collection differs from the source or resource: '+$name)
+    }
+    foreach($name in @('ProviderDiscovery.ps1','ProviderDiscoveryHost.ps1')){
+        $stream=$payloadAssembly.GetManifestResourceStream('integrations.'+$name)
+        Check ($null -ne $stream) ('The installer is missing a discovery resource: '+$name)
+        $hasher=[Security.Cryptography.SHA256]::Create()
+        try{$resourceHash=([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-','')}
+        finally{$stream.Dispose();$hasher.Dispose()}
+        $relative=Join-Path 'integrations' $name
+        $sourceFile=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot ('../../windows/app/'+$relative)))
+        $installedFile=Join-Path $install $relative
+        Check ([IO.File]::Exists($installedFile) -and [IO.File]::Exists($sourceFile) -and
+            (Get-FileHash -LiteralPath $installedFile -Algorithm SHA256).Hash -ceq $resourceHash -and
+            (Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash -ceq $resourceHash) ('Installed discovery source differs from the resource: '+$name)
     }
     Check (@($upgradeNames|Where-Object {$_.Contains($legacyBackup)}).Count -gt 0 -and
         (Get-FileHash -LiteralPath (Join-Path $legacyBackup 'AI task monitor.exe') -Algorithm SHA256).Hash -ceq $legacyLauncherHash -and
@@ -866,6 +879,9 @@ try{
         -not [IO.File]::Exists((Join-Path $install 'CodexRecentEventObserver.cs')) -and
         -not [IO.File]::Exists((Join-Path $install 'SnapshotMailbox.cs')) -and
         -not [IO.File]::Exists((Join-Path $install 'SourceSnapshotWorker.ps1')) -and
+        -not [IO.File]::Exists((Join-Path $install 'LoopDetection.ps1')) -and
+        -not [IO.File]::Exists((Join-Path $install 'DiagnosticCollector.ps1')) -and
+        -not [IO.File]::Exists((Join-Path $install 'DiagnosticRuntime.ps1')) -and
         [IO.File]::ReadAllText($savedModified) -ceq 'synthetic user modification' -and
         [IO.File]::ReadAllText($foreign) -ceq 'synthetic unrelated file' -and
         [IO.File]::ReadAllText($oldSentinel) -ceq 'synthetic user data' -and
@@ -874,6 +890,8 @@ try{
         (Get-FileHash -LiteralPath $savedForeignShortcut -Algorithm SHA256).Hash -ceq $shortcutHash -and
         (Get-FileHash -LiteralPath $oldShortcut -Algorithm SHA256).Hash -ceq $oldShortcutHash -and
         [IO.File]::Exists((Join-Path $install 'integrations\provider-events.mjs')) -and
+        [IO.File]::Exists((Join-Path $install 'integrations\ProviderDiscovery.ps1')) -and
+        [IO.File]::Exists((Join-Path $install 'integrations\ProviderDiscoveryHost.ps1')) -and
         [IO.File]::Exists($removalScript)) 'The installed uninstaller did not preserve the expected synthetic files.'
     Write-Output 'Installed generated uninstaller removed unchanged application files; modified, unrelated, provider, data and shortcut fixtures were preserved.'
 }finally{

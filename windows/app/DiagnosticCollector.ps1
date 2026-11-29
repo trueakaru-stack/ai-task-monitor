@@ -56,11 +56,14 @@ function Read-CodexToolEventsIncremental {
   [Parameter(Mandatory=$true)][DateTimeOffset]$Since,
   [ValidateRange(128,2097152)][int]$MaximumBytes=2097152,
   [scriptblock]$OnRecord=$null,
-  [scriptblock]$OnReset=$null
+  [scriptblock]$OnReset=$null,
+  [scriptblock]$OnOpen=$null,
+  [scriptblock]$ValidateRecord=$null
  )
  $file=Get-Item -LiteralPath $Path -ErrorAction Stop
  $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
  try{
+  if($null -ne $OnOpen){[void](& $OnOpen)}
   $changed=$stream.Length -lt [long]$Cursor.Offset -or $file.CreationTimeUtc.Ticks -ne [long]$Cursor.CreationTicks
   if(-not $changed -and $Cursor.Anchor){$changed=(Get-CodexDiagnosticAnchor $stream $Cursor.Offset) -cne [string]$Cursor.Anchor}
   if($changed){$Cursor.Offset=0;$Cursor.Skipping=$false;$Cursor.Anchor="";$Cursor.CreationTicks=$file.CreationTimeUtc.Ticks;$Cursor.Calls.Clear();if($null -ne $OnReset){[void](& $OnReset)}}
@@ -75,6 +78,7 @@ function Read-CodexToolEventsIncremental {
   if($read -le 0){return @()}
   $start=0
   if($Cursor.Skipping){
+   if($null -ne $OnReset){[void](& $OnReset)}
    $first=[Array]::IndexOf($buffer,[byte]10,0,$read)
    if($first -lt 0){$Cursor.Offset=$base+$read;$Cursor.Anchor=Get-CodexDiagnosticAnchor $stream $Cursor.Offset;return @()}
    $start=$first+1;$Cursor.Offset=$base+$start;$Cursor.Skipping=$false
@@ -82,17 +86,26 @@ function Read-CodexToolEventsIncremental {
   if($start -ge $read){$Cursor.Anchor=Get-CodexDiagnosticAnchor $stream $Cursor.Offset;return @()}
   $last=[Array]::LastIndexOf($buffer,[byte]10,$read-1,$read-$start)
   if($last -lt $start){
-   if($start -eq 0 -and $read -ge $MaximumBytes){$Cursor.Offset=$base+$read;$Cursor.Skipping=$true}
+   if($start -eq 0 -and $read -ge $MaximumBytes){$Cursor.Offset=$base+$read;$Cursor.Skipping=$true;if($null -ne $OnReset){[void](& $OnReset)}}
    $Cursor.Anchor=Get-CodexDiagnosticAnchor $stream $Cursor.Offset
    return @()
   }
-  $text=[Text.Encoding]::UTF8.GetString($buffer,$start,$last-$start+1)
   $Cursor.Offset=$base+$last+1
   $Cursor.Anchor=Get-CodexDiagnosticAnchor $stream $Cursor.Offset
+  try{$text=[Text.UTF8Encoding]::new($false,$true).GetString($buffer,$start,$last-$start+1)}catch{
+   $Cursor.Calls.Clear()
+   if($null -ne $OnReset){[void](& $OnReset)}
+   return @()
+  }
   $records=New-Object 'Collections.Generic.List[object]'
   foreach($line in ($text -split "`r?`n")){
    if(-not $line){continue}
-   try{$record=$line|ConvertFrom-Json -ErrorAction Stop}catch{continue}
+   if($null -ne $ValidateRecord){
+    $valid=$false;try{$valid=[bool](& $ValidateRecord $line)}catch{}
+    if(-not $valid){if($null -ne $OnReset){[void](& $OnReset)};continue}
+   }
+   try{$record=$line|ConvertFrom-Json -ErrorAction Stop}catch{if($null -ne $OnReset){[void](& $OnReset)};continue}
+   if($null -eq $record -or $null -eq $record.PSObject.Properties['type']){if($null -ne $OnReset){[void](& $OnReset)};continue}
    $records.Add($record)
    if($null -ne $OnRecord){[void](& $OnRecord $record)}
   }

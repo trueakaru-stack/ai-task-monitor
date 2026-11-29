@@ -1,4 +1,5 @@
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot 'ProviderDiscovery.ps1')
 
 # Resolve only installation paths. Profile contents are read by the bridge after
 # a user opens settings or the monitor checks an already connected source.
@@ -65,7 +66,7 @@ function Start-DeepSeekRuntimeRequest {
   $bytes=[Text.Encoding]::UTF8.GetBytes($body)
   $process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
   $process.StandardInput.Close()
-  return [PSCustomObject]@{Process=$process;Output=$output;Errors=$errors;Action=$Action;Profile=$Profile;ExpectedScope=$ExpectedScope;Started=[DateTimeOffset]::UtcNow}
+  return [PSCustomObject]@{Process=$process;Output=$output;Errors=$errors;Action=$Action;Profile=$Profile;ExpectedScope=$ExpectedScope;Started=[DateTimeOffset]::UtcNow;ExitObserved=$null}
  }catch{
   $process.Dispose()
   throw
@@ -75,6 +76,12 @@ function Start-DeepSeekRuntimeRequest {
 function Receive-DeepSeekRuntimeRequest {
  param([Parameter(Mandatory=$true)]$Request)
  if(-not $Request.Process.HasExited){return $null}
+ if(-not $Request.Output.IsCompleted -or -not $Request.Errors.IsCompleted){
+  if($null -eq $Request.PSObject.Properties['ExitObserved']){$Request|Add-Member NoteProperty ExitObserved $null}
+  if($null -eq $Request.ExitObserved){$Request.ExitObserved=[DateTimeOffset]::UtcNow;return $null}
+  if(([DateTimeOffset]::UtcNow-[DateTimeOffset]$Request.ExitObserved).TotalSeconds -lt 5){return $null}
+  $Request.Process.Dispose();throw 'DeepSeek setup output timed out.'
+ }
  try{
   $output=$Request.Output.GetAwaiter().GetResult()
   $errorText=$Request.Errors.GetAwaiter().GetResult()
@@ -88,8 +95,8 @@ function Receive-DeepSeekRuntimeRequest {
 }
 
 function New-DeepSeekMonitorController {
- param([Parameter(Mandatory=$true)][string]$AppRoot,$FixtureContext=$null)
- return [PSCustomObject]@{AppRoot=$AppRoot;FixtureContext=$FixtureContext;Context=$null;Request=$null;Profiles=@();Seen=[Collections.Hashtable]::new([StringComparer]::Ordinal);UncertainAfterDisconnect=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);ConfirmedDisconnectedScopes=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);ConfirmedDisconnectedNames=[Collections.Hashtable]::new([StringComparer]::Ordinal);RetiredProfileNames=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);AmbiguousScopes=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);ScopeHistoryLost=$false;Scanned=$false;LastError='';ActionError='';NextScan=[DateTimeOffset]::MinValue}
+ param([Parameter(Mandatory=$true)][string]$AppRoot,$FixtureContext=$null,$FixtureDiscoveryGate=$null)
+ return [PSCustomObject]@{AppRoot=$AppRoot;FixtureContext=$FixtureContext;FixtureDiscoveryGate=$FixtureDiscoveryGate;Discovery=$null;Context=$null;Request=$null;Profiles=@();Seen=[Collections.Hashtable]::new([StringComparer]::Ordinal);UncertainAfterDisconnect=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);ConfirmedDisconnectedScopes=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);ConfirmedDisconnectedNames=[Collections.Hashtable]::new([StringComparer]::Ordinal);RetiredProfileNames=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);AmbiguousScopes=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);ScopeHistoryLost=$false;Scanned=$false;LastError='';ActionError='';NextScan=[DateTimeOffset]::MinValue}
 }
 
 function Add-DeepSeekAmbiguousScope {
@@ -188,11 +195,29 @@ function Update-DeepSeekMonitorController {
  }
  if($null -eq $Controller.Request -and $Now -ge $Controller.NextScan){
   try{
-   $Controller.Context=if($null -ne $Controller.FixtureContext){$Controller.FixtureContext}else{Get-DeepSeekRuntimeContext -AppRoot $Controller.AppRoot}
+   if($null -ne $Controller.FixtureContext){$Controller.Context=$Controller.FixtureContext}
+   else{
+    if($null -eq $Controller.Discovery){$Controller.Discovery=Start-ProviderDiscovery -Provider 'deepseek' -AppRoot $Controller.AppRoot -FixtureGate $Controller.FixtureDiscoveryGate;return}
+    $found=Receive-ProviderDiscovery $Controller.Discovery
+    if($null -eq $found){if(($Now-$Controller.Discovery.Started).TotalSeconds -ge 30){$Controller.LastError='operation-failed'};return}
+    $Controller.Discovery=$null
+    if($found.Failed){throw 'DeepSeek discovery failed.'}
+    $Controller.Context=$found.Context
+   }
    if($null -eq $Controller.Context){$Controller.LastError='installation-unconfirmed';$Controller.NextScan=$Now.AddSeconds(15);return}
    $Controller.Request=Start-DeepSeekRuntimeRequest -Context $Controller.Context -Action 'list'
   }catch{$Controller.LastError='operation-failed';$Controller.NextScan=$Now.AddSeconds(15)}
  }
+}
+
+function Stop-DeepSeekMonitorController {
+ param([Parameter(Mandatory=$true)]$Controller)
+ Stop-ProviderDiscovery $Controller.Discovery;$Controller.Discovery=$null
+ if($null -eq $Controller.Request){return}
+ $process=$Controller.Request.Process
+ try{if(-not $process.HasExited){$process.Kill()}}catch{}
+ try{$process.Dispose()}catch{}
+ $Controller.Request=$null
 }
 
 function Request-DeepSeekProfileConnection {

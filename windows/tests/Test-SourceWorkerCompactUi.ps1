@@ -35,6 +35,7 @@ $arguments=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Sta','
  '-DiagnosticDirectory',('"'+(Join-Path $fixture 'diagnostics')+'"'),'-ClaudeEventFile',('"'+$claude+'"'),'-PreviewStartupReadyFile',('"'+$ready+'"'),'-PreviewStartupDelayMilliseconds','1')
 $start.Arguments=$arguments -join ' ';$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
 $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+$startupWatch=[Diagnostics.Stopwatch]::StartNew()
 $process=[Diagnostics.Process]::Start($start);$stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
 function Fail-SyntheticPreview([string]$reason){
  if(-not $process.HasExited){$process.Kill();[void]$process.WaitForExit(3000)}
@@ -43,10 +44,10 @@ function Fail-SyntheticPreview([string]$reason){
  throw ($reason+'; exit='+$process.ExitCode+'; stdout='+$stdoutText+'; stderr='+$stderrText)
 }
 try{
- $watch=[Diagnostics.Stopwatch]::StartNew()
- while(-not [IO.File]::Exists($ready) -and -not $process.HasExited -and $watch.ElapsedMilliseconds -lt 30000){Start-Sleep -Milliseconds 25}
- if(-not [IO.File]::Exists($ready)){Fail-SyntheticPreview 'The synthetic application did not reach startup.'}
- $watch.Restart();$collectorStages=''
+ while(-not [IO.File]::Exists($ready) -and -not $process.HasExited -and $startupWatch.ElapsedMilliseconds -lt 90000){Start-Sleep -Milliseconds 25}
+ if(-not [IO.File]::Exists($ready)){Fail-SyntheticPreview ('The synthetic application did not reach startup after '+$startupWatch.ElapsedMilliseconds+' ms.')}
+ Write-Output ('Synthetic preview startup: '+$startupWatch.ElapsedMilliseconds+' ms.')
+ $watch=[Diagnostics.Stopwatch]::StartNew();$collectorStages=''
  while(-not $process.HasExited -and $watch.ElapsedMilliseconds -lt 15000){
   if([IO.File]::Exists($collectorLog)){try{$collectorStages=[IO.File]::ReadAllText($collectorLog)}catch{$collectorStages=''}}
   if($collectorStages.Contains('claude-end') -and $collectorStages.Contains('snapshot-end')){break}

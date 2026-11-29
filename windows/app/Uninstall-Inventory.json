@@ -26,6 +26,8 @@
   "assets/app-icon.ico",
   "integrations/ProviderEventView.ps1",
   "integrations/ProviderRuntime.ps1",
+  "integrations/ProviderDiscovery.ps1",
+  "integrations/ProviderDiscoveryHost.ps1",
   "integrations/ProviderEventState.cs",
   "integrations/ProviderEventChannel.cs",
   "integrations/provider-events.mjs",
