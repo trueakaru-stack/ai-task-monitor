@@ -21,6 +21,7 @@ struct ActivityIndicatorGeometry {
 }
 
 struct ActivityIndicator: View {
+    static let layoutWidth: CGFloat = 16
     let isActive: Bool
 
     var body: some View {
@@ -32,13 +33,13 @@ struct ActivityIndicator: View {
                         let rect = CGRect(x: geometry.offsetX, y: 0, width: geometry.width, height: 4)
                         context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(.accentColor))
                     }
-                    .frame(width: 16, height: 4)
+                    .frame(width: Self.layoutWidth, height: 4)
                 }
             } else {
                 Circle().fill(isActive ? Color.accentColor : MonitorTheme.muted).frame(width: 4, height: 4)
             }
         }
-        .frame(width: 16, height: 4, alignment: .leading)
+        .frame(width: Self.layoutWidth, height: 4, alignment: .leading)
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -49,9 +50,10 @@ struct ActivityStatusRow: View {
     let text: String
     let isActive: Bool
     let fontSize: CGFloat
+    var leadingSpacing: CGFloat = 6
 
     var body: some View {
-        HStack(alignment: .top, spacing: 6) {
+        HStack(alignment: .top, spacing: leadingSpacing) {
             ActivityIndicator(isActive: isActive).padding(.top, 7)
             TruncatingText(text: text, font: .systemFont(ofSize: fontSize), color: .secondaryLabelColor)
                 .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)

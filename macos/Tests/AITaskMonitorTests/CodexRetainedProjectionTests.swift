@@ -235,4 +235,38 @@ final class CodexRetainedProjectionTests: XCTestCase {
         let restarted = CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: resumed.groups, titles: [:])
         XCTAssertEqual(restarted.tasks.map(\.id), [root])
     }
+
+    func testFinishedRootBeforeFirstBindingDoesNotReappear() throws {
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        let assistant = task(child, inode: 2)
+        let proofs = [root: rootProof, child: childProof]
+        let end = CodexTerminalEvidence(file: rootProof.file, startKey: "turn")
+        let verified = CodexTerminalActivity(file: rootProof.file, startKey: "turn",
+                                             headerDigest: rootProof.headerDigest, activity: nil)
+        var retention = CodexAgentRetention()
+        let first = retention.observe(tasks: [assistant], identities: proofs,
+                                      terminalEvidence: [root: end], terminalActivities: [root: verified])
+        XCTAssertTrue(try XCTUnwrap(first.groups.first).rootTurnEnded)
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([assistant], groups: first.groups,
+                                                                titles: [root: "Finished"]).tasks.isEmpty)
+
+        var rootTask = task(root, inode: 1)
+        rootTask.startKey = "new-turn"
+        rootTask.verifiedTitleHeaderDigest = rootProof.headerDigest
+        let next = retention.observe(tasks: [rootTask, assistant], identities: proofs)
+        XCTAssertFalse(try XCTUnwrap(next.groups.first).rootTurnEnded)
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([rootTask, assistant], groups: next.groups,
+                                                                  titles: [:]).tasks.map(\.id), [root])
+
+        var noProof = CodexAgentRetention()
+        let uncertain = noProof.observe(tasks: [assistant], identities: proofs, terminalEvidence: [root: end])
+        XCTAssertFalse(try XCTUnwrap(uncertain.groups.first).rootTurnEnded,
+                       "A terminal without the matching root header must not suppress a group")
+        var wrongHeader = CodexAgentRetention()
+        let wrong = CodexTerminalActivity(file: rootProof.file, startKey: "turn",
+                                          headerDigest: Data(repeating: 9, count: 32), activity: nil)
+        let mismatch = wrongHeader.observe(tasks: [assistant], identities: proofs,
+                                           terminalEvidence: [root: end], terminalActivities: [root: wrong])
+        XCTAssertFalse(try XCTUnwrap(mismatch.groups.first).rootTurnEnded)
+    }
 }

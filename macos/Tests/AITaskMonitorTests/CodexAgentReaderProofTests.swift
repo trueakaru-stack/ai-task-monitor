@@ -125,11 +125,11 @@ final class CodexAgentReaderProofTests: XCTestCase {
         return file
     }
 
-    private func fixture(children: Int) throws -> (URL, [String], [String: URL]) {
+    private func fixture(children: Int, rootStartOffset: TimeInterval = 0) throws -> (URL, [String], [String: URL]) {
         let root = try codexSyntheticDirectory(prefix: "aitm-agent-proof-")
         let ids = (0..<children).map(childID)
         var files: [String: URL] = [:]
-        files[rootID] = try rollout(root, id: rootID, parent: nil)
+        files[rootID] = try rollout(root, id: rootID, parent: nil, startOffset: rootStartOffset)
         for id in ids { files[id] = try rollout(root, id: id, parent: rootID) }
         var index = Data()
         for id in [rootID] + ids {
@@ -569,7 +569,7 @@ final class CodexAgentReaderProofTests: XCTestCase {
     }
 
     @MainActor
-    func testTaskStoreKeepsEarlierCountSeparateUntilRootProofReturns() throws {
+    func testTaskStoreKeepsGroupWhenMatchingRootHeaderOutlivesRotatingProof() throws {
         let (root, ids, files) = try fixture(children: 1)
         defer { try? FileManager.default.removeItem(at: root) }
         let mutation = Mutation()
@@ -611,12 +611,11 @@ final class CodexAgentReaderProofTests: XCTestCase {
         XCTAssertTrue(result.0)
         XCTAssertNil(result.1)
         let retainedID = "codex-retained:" + rootID
-        let retained = try XCTUnwrap(store.tasks.first { $0.id == retainedID })
-        XCTAssertTrue(retained.isUnconfirmed)
-        XCTAssertEqual(retained.codexAgentCount, 1)
-        XCTAssertEqual(retained.codexAgentCountUnconfirmed, true)
-        XCTAssertTrue(store.tasks.contains { $0.id == rootID })
-        XCTAssertEqual(store.tasks[store.compactIndex].id, retainedID)
+        let parent = try XCTUnwrap(store.tasks.first { $0.id == rootID })
+        XCTAssertEqual(parent.codexAgentCount, 1)
+        XCTAssertEqual(parent.codexAgentCountUnconfirmed, true)
+        XCTAssertFalse(store.tasks.contains { $0.id == retainedID || $0.id == ids[0] })
+        XCTAssertEqual(store.tasks[store.compactIndex].id, rootID)
 
         reader.waitForAmbiguousObservationForTests()
         var recovered = false
@@ -677,6 +676,104 @@ final class CodexAgentReaderProofTests: XCTestCase {
         XCTAssertTrue(store.compactTasks.isEmpty)
         XCTAssertEqual(store.compactEmptyMessage,
                        tr("Нет отображаемых задач", "No tasks to display"))
+    }
+
+    func testColdRootTerminalPreventsPhantomAndNewTurnAppears() throws {
+        let (root, ids, files) = try fixture(children: 1, rootStartOffset: -700)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rootFile = try XCTUnwrap(files[rootID])
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func append(_ kind: String, turn: String, offset: TimeInterval) throws {
+            let event: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(offset)),
+                                        "type": "event_msg", "payload": ["type": kind, "turn_id": turn]]
+            var bytes = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
+            bytes.append(10)
+            let handle = try FileHandle(forWritingTo: rootFile)
+            try handle.seekToEnd(); try handle.write(contentsOf: bytes); try handle.close()
+        }
+        try append("task_complete", turn: "synthetic-turn", offset: -650)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
+        let since = Date().addingTimeInterval(-60)
+        let reader = CodexTaskReader(codexHome: root)
+        var snapshot = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where !snapshot.terminalIDs.contains(rootID) {
+            reader.waitForAmbiguousObservationForTests()
+            snapshot = try reader.readSnapshot(observedSince: since)
+        }
+        XCTAssertTrue(snapshot.tasks.contains { $0.id == ids[0] })
+        XCTAssertTrue(snapshot.terminalIDs.contains(rootID))
+        XCTAssertFalse(snapshot.tasks.contains { $0.id == rootID })
+        var retention = CodexAgentRetention()
+        let initial = retention.observe(tasks: snapshot.tasks, identities: snapshot.verifiedAgentIdentities,
+                                        terminalEvidence: snapshot.terminalEvidence,
+                                        terminalActivities: snapshot.terminalActivities)
+        XCTAssertTrue(try XCTUnwrap(initial.groups.first).rootTurnEnded)
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection(snapshot.tasks, groups: initial.groups,
+                                                                titles: [rootID: "Parent"]).tasks.isEmpty)
+
+        try append("task_started", turn: "new-parent-turn", offset: 1)
+        var next = try reader.readSnapshot(observedSince: since)
+        for _ in 0..<20 where next.verifiedAgentIdentities[rootID] == nil {
+            reader.waitForAmbiguousObservationForTests()
+            next = try reader.readSnapshot(observedSince: since)
+        }
+        XCTAssertFalse(next.terminalIDs.contains(rootID))
+        XCTAssertTrue(next.tasks.contains { $0.id == rootID && $0.startKey == "turn:new-parent-turn" })
+        let resumed = retention.observe(tasks: next.tasks, identities: next.verifiedAgentIdentities,
+                                        terminalEvidence: next.terminalEvidence,
+                                        terminalActivities: next.terminalActivities)
+        XCTAssertFalse(try XCTUnwrap(resumed.groups.first).rootTurnEnded)
+        let projection = CodexTaskGrouping.makeRetainedProjection(next.tasks, groups: resumed.groups, titles: [:])
+        XCTAssertEqual(projection.tasks.map(\.id), [rootID])
+    }
+
+    func testColdRootTerminalRequiresCompleteUnambiguousRescan() throws {
+        for scenario in ["competing", "limit"] {
+            let (root, ids, files) = try fixture(children: 1, rootStartOffset: -700)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let rootFile = try XCTUnwrap(files[rootID])
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let event: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(-650)),
+                                        "type": "event_msg", "payload": ["type": "task_complete", "turn_id": "synthetic-turn"]]
+            var bytes = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
+            bytes.append(10)
+            let handle = try FileHandle(forWritingTo: rootFile)
+            try handle.seekToEnd(); try handle.write(contentsOf: bytes); try handle.close()
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)], ofItemAtPath: rootFile.path)
+            if scenario == "limit" {
+                let folder = rootFile.deletingLastPathComponent()
+                for number in 0..<270 {
+                    try Data().write(to: folder.appendingPathComponent("synthetic-noise-\(number).jsonl"))
+                }
+            }
+            let mutation = Mutation()
+            if scenario == "competing" {
+                mutation.schedule { _ = try self.rollout(root, id: self.rootID, parent: nil, suffix: "02") }
+            } else {
+                mutation.schedule { }
+            }
+            let reader = CodexTaskReader(codexHome: root, beforeColdTerminalRecheckForTests: { mutation.run() })
+            let since = Date().addingTimeInterval(-60)
+            var snapshot = try reader.readSnapshot(observedSince: since)
+            for _ in 0..<20 where snapshot.verifiedAgentIdentities[rootID] == nil {
+                reader.waitForAmbiguousObservationForTests()
+                snapshot = try reader.readSnapshot(observedSince: since)
+            }
+            XCTAssertTrue(snapshot.tasks.contains { $0.id == ids[0] }, scenario)
+            if scenario == "competing" {
+                let result = mutation.result()
+                XCTAssertTrue(result.0)
+                XCTAssertNil(result.1)
+            } else {
+                XCTAssertNotNil(snapshot.verifiedAgentIdentities[rootID], "The bounded rescan must be reached")
+                XCTAssertTrue(mutation.result().0, "The limited rescan must actually run")
+            }
+            XCTAssertFalse(snapshot.terminalIDs.contains(rootID), scenario)
+            XCTAssertNil(snapshot.terminalEvidence[rootID], scenario)
+            XCTAssertTrue(snapshot.isPartial, scenario)
+        }
     }
 
     @MainActor

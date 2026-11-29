@@ -1,0 +1,109 @@
+import AppKit
+import CoreGraphics
+import Darwin
+import ScreenCaptureKit
+import SwiftUI
+import XCTest
+@testable import AITaskMonitor
+
+// Optional evidence from an isolated hosted Mac; never capture a user's screen.
+final class NativeWindowCaptureTests: XCTestCase {
+    @available(macOS 14.0, *)
+    @MainActor
+    func testCaptureOwnSyntheticWindowWhenScreenAccessIsAvailable() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["GITHUB_ACTIONS"] == "true", environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+              environment["RUNNER_OS"] == "macOS", environment["AITM_MACOS_TEST_SANDBOX"] == "1",
+              environment["AITM_SYNTHETIC_REQUIRED"] == "1" else {
+            throw XCTSkip("Native capture is restricted to the isolated hosted Mac runner")
+        }
+        let output = try claudeSyntheticDirectory(prefix: "aitm-native-window-")
+        guard CGPreflightScreenCaptureAccess() else {
+            throw XCTSkip("Screen Recording permission is unavailable; no permission was requested")
+        }
+        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+
+        let agents = [
+            CodexAgentDetail(id: "assistant-1", title: "Curie", activity: "Checking event processing",
+                             isActive: false, isUnconfirmed: true),
+            CodexAgentDetail(id: "assistant-2", title: "Noether", activity: "Comparing the results",
+                             isActive: false, isUnconfirmed: true)
+        ]
+        let task = MonitoredTask(id: "synthetic-task", provider: .codex, title: "Review event loading",
+            activity: "", isActive: true, progress: 50, progressKind: .exact,
+            steps: [TaskStep(title: "Inspect the event source", status: .done),
+                    TaskStep(title: "Check data processing", status: .active),
+                    TaskStep(title: "Compare the results", status: .pending)],
+            updatedAt: .distantPast, codexAgentCount: agents.count, codexAgents: agents,
+            lastKnownActivity: "Checking the event source", lastActivityIdentityConfirmed: true)
+        let store = TaskStore(codexReader: CodexTaskReader(codexHome: output.appendingPathComponent("missing-codex")),
+                              claudeReader: ClaudeTaskReader(eventFile: output.appendingPathComponent("missing-claude")),
+                              previewTasks: [task])
+        store.toggleCodexGroup(task.id)
+        let host = NSHostingView(rootView: RootView().environmentObject(store))
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 560, height: 700),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        for compact in [false, true] {
+            store.isCompact = compact
+            for (label, appearanceName) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                window.appearance = NSAppearance(named: appearanceName)
+                try await Task.sleep(nanoseconds: 900_000_000)
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let available: SCShareableContent
+                do {
+                    available = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                } catch {
+                    throw XCTSkip("ScreenCaptureKit could not enumerate the isolated runner window: \(error)")
+                }
+                guard window.windowNumber > 0,
+                      let ownWindow = available.windows.first(where: {
+                          $0.windowID == CGWindowID(window.windowNumber) &&
+                              $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+                      }) else {
+                    throw XCTSkip("The isolated runner did not expose this test process's own window")
+                }
+                let filter = SCContentFilter(desktopIndependentWindow: ownWindow)
+                let configuration = SCStreamConfiguration()
+                let scale = window.screen?.backingScaleFactor ?? 1
+                configuration.width = max(1, Int(window.frame.width * scale))
+                configuration.height = max(1, Int(window.frame.height * scale))
+                configuration.showsCursor = false
+                let image: CGImage
+                do {
+                    image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+                } catch {
+                    throw XCTSkip("ScreenCaptureKit could not capture the isolated runner window: \(error)")
+                }
+                XCTAssertGreaterThan(image.width, 100)
+                XCTAssertGreaterThan(image.height, 100)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                var colors: Set<String> = []
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: max(1, bitmap.pixelsWide / 24)) {
+                    for y in stride(from: 0, to: bitmap.pixelsHigh, by: max(1, bitmap.pixelsHigh / 24)) {
+                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        colors.insert("\(Int(color.redComponent * 255)),\(Int(color.greenComponent * 255)),\(Int(color.blueComponent * 255)),\(Int(color.alphaComponent * 255))")
+                    }
+                }
+                guard colors.count > 1, let png = bitmap.representation(using: .png, properties: [:]) else {
+                    XCTFail("The system capture was empty or could not be encoded")
+                    return
+                }
+                let file = output.appendingPathComponent("\(compact ? "compact" : "full")-\(label).png")
+                try codexAtomicFixtureWrite(png, to: file)
+                print("Native synthetic window capture: \(file.lastPathComponent)")
+            }
+        }
+    }
+}

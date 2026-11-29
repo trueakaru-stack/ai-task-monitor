@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+private enum PlanStepLayout {
+    static let markerWidth: CGFloat = 14
+    static let markerGap: CGFloat = 9
+    static let textInset = markerWidth + markerGap
+}
+
 enum CodexAgentListPlacement: Equatable {
     case hidden
     case title
@@ -28,6 +34,8 @@ enum CodexAgentListPlacement: Equatable {
 struct TaskCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var store: TaskStore
+    @Environment(\.codexAgentStepLayoutObserver) private var stepLayoutObserver
+    @Environment(\.codexStepRowLayoutObserver) private var rowLayoutObserver
     let task: MonitoredTask
     let showProvider: Bool
 
@@ -70,11 +78,13 @@ struct TaskCardView: View {
                 }
             }
             if !task.displayedActivity.isEmpty {
-                ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 12)
+                ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 12,
+                                  leadingSpacing: PlanStepLayout.textInset - ActivityIndicator.layoutWidth)
                     .padding(.top, 4)
             }
             if agentPlacement == .title, let agents = task.codexAgents, !agents.isEmpty {
                 CodexAgentList(task: task, agents: agents, compact: false)
+                    .padding(.leading, PlanStepLayout.textInset)
             }
             if task.loopWarning != nil {
                 LoopWarningView(task: task, compact: false).padding(.top, 8)
@@ -94,31 +104,88 @@ struct TaskCardView: View {
                     LazyVStack(alignment: .leading, spacing: 9) {
                         ForEach(task.steps) { step in
                             VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 9) {
-                                    if task.provider == .claude && hidesUnconfirmedPlanStatus {
-                                        // An empty pending circle is itself a status claim.
-                                        Color.clear.frame(width: 14, height: 16).accessibilityHidden(true)
-                                    } else {
-                                        StepMark(status: hidesUnconfirmedPlanStatus ? .pending : step.status)
+                                HStack(alignment: .firstTextBaseline, spacing: PlanStepLayout.markerGap) {
+                                    Group {
+                                        if task.provider == .claude && hidesUnconfirmedPlanStatus {
+                                            // An empty pending circle is itself a status claim.
+                                            Color.clear.frame(width: PlanStepLayout.markerWidth, height: 16).accessibilityHidden(true)
+                                        } else {
+                                            StepMark(status: hidesUnconfirmedPlanStatus ? .pending : step.status)
+                                        }
+                                    }
+                                    .alignmentGuide(.firstTextBaseline) { dimensions in
+                                        dimensions[VerticalAlignment.center] + NSFont.systemFont(ofSize: 14, weight: .semibold).capHeight / 2
+                                    }
+                                    .background {
+                                        if rowLayoutObserver != nil {
+                                            GeometryReader { geometry in
+                                                Color.clear.preference(key: CodexStepRowFramesKey.self,
+                                                    value: CodexStepRowFrames(mark: geometry.frame(in: .named("codex-step-row"))))
+                                            }
+                                        }
                                     }
                                     if task.activeAgentPlanStepIndex != nil, step.status == .active,
                                        task.codexAgentWorkingLabel != nil {
                                         HStack(spacing: 4) {
-                                            TruncatingText(text: step.title, font: .systemFont(ofSize: 12), color: .labelColor)
-                                                .frame(maxWidth: measuredTaskLabelWidth(step.title, font: .systemFont(ofSize: 12)), minHeight: 16, alignment: .leading)
+                                            TruncatingText(text: step.title, font: .systemFont(ofSize: 14, weight: .semibold), color: .labelColor)
+                                                .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                                                .background {
+                                                    if stepLayoutObserver != nil {
+                                                        GeometryReader { geometry in
+                                                            Color.clear.preference(key: CodexAgentStepFramesKey.self,
+                                                                value: CodexAgentStepFrames(title: geometry.frame(in: .named("codex-agent-step"))))
+                                                        }
+                                                    }
+                                                }
+                                                .background {
+                                                    if rowLayoutObserver != nil {
+                                                        GeometryReader { geometry in
+                                                            Color.clear.preference(key: CodexStepRowFramesKey.self,
+                                                                value: CodexStepRowFrames(title: geometry.frame(in: .named("codex-step-row"))))
+                                                        }
+                                                    }
+                                                }
                                             CodexAgentDisclosureButton(task: task, compact: false, fontSize: 12, inPlan: true)
                                                 .fixedSize(horizontal: true, vertical: false)
                                                 .layoutPriority(1)
+                                                .background {
+                                                    if stepLayoutObserver != nil {
+                                                        GeometryReader { geometry in
+                                                            Color.clear.preference(key: CodexAgentStepFramesKey.self,
+                                                                value: CodexAgentStepFrames(disclosure: geometry.frame(in: .named("codex-agent-step"))))
+                                                        }
+                                                    }
+                                                }
+                                        }
+                                        .coordinateSpace(name: "codex-agent-step")
+                                        .onPreferenceChange(CodexAgentStepFramesKey.self) { frames in
+                                            if let title = frames.title, let disclosure = frames.disclosure {
+                                                stepLayoutObserver?(title, disclosure)
+                                            }
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     } else {
-                                        TruncatingText(text: step.title, font: .systemFont(ofSize: 12), color: !hidesUnconfirmedPlanStatus && step.status == .active ? .labelColor : .secondaryLabelColor)
+                                        TruncatingText(text: step.title, font: .systemFont(ofSize: 14, weight: .semibold), color: !hidesUnconfirmedPlanStatus && step.status == .active ? .labelColor : .secondaryLabelColor)
                                             .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                                            .background {
+                                                if rowLayoutObserver != nil {
+                                                    GeometryReader { geometry in
+                                                        Color.clear.preference(key: CodexStepRowFramesKey.self,
+                                                            value: CodexStepRowFrames(title: geometry.frame(in: .named("codex-step-row"))))
+                                                    }
+                                                }
+                                            }
+                                    }
+                                }
+                                .coordinateSpace(name: "codex-step-row")
+                                .onPreferenceChange(CodexStepRowFramesKey.self) { frames in
+                                    if let title = frames.title, let mark = frames.mark {
+                                        rowLayoutObserver?(step.id, title, mark)
                                     }
                                 }
                                 if agentPlacement == .step(step.id), let agents = task.codexAgents {
                                     CodexAgentList(task: task, agents: agents, compact: false, embeddedInPlan: true)
-                                        .padding(.leading, 23)
+                                        .padding(.leading, PlanStepLayout.textInset)
                                 }
                             }
                         }
@@ -142,6 +209,54 @@ struct TaskCardView: View {
     }
 }
 
+struct CodexAgentStepFrames: Equatable {
+    var title: CGRect?
+    var disclosure: CGRect?
+}
+
+struct CodexStepRowFrames: Equatable {
+    var title: CGRect?
+    var mark: CGRect?
+}
+
+private struct CodexStepRowFramesKey: PreferenceKey {
+    static var defaultValue = CodexStepRowFrames()
+    static func reduce(value: inout CodexStepRowFrames, nextValue: () -> CodexStepRowFrames) {
+        let next = nextValue()
+        if let title = next.title { value.title = title }
+        if let mark = next.mark { value.mark = mark }
+    }
+}
+
+private struct CodexAgentStepFramesKey: PreferenceKey {
+    static var defaultValue = CodexAgentStepFrames()
+    static func reduce(value: inout CodexAgentStepFrames, nextValue: () -> CodexAgentStepFrames) {
+        let next = nextValue()
+        if let title = next.title { value.title = title }
+        if let disclosure = next.disclosure { value.disclosure = disclosure }
+    }
+}
+
+private struct CodexAgentStepLayoutObserverKey: EnvironmentKey {
+    static var defaultValue: ((CGRect, CGRect) -> Void)? = nil
+}
+
+private struct CodexStepRowLayoutObserverKey: EnvironmentKey {
+    static var defaultValue: ((String, CGRect, CGRect) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var codexAgentStepLayoutObserver: ((CGRect, CGRect) -> Void)? {
+        get { self[CodexAgentStepLayoutObserverKey.self] }
+        set { self[CodexAgentStepLayoutObserverKey.self] = newValue }
+    }
+
+    var codexStepRowLayoutObserver: ((String, CGRect, CGRect) -> Void)? {
+        get { self[CodexStepRowLayoutObserverKey.self] }
+        set { self[CodexStepRowLayoutObserverKey.self] = newValue }
+    }
+}
+
 struct CodexAgentDisclosureButton: View {
     @EnvironmentObject private var store: TaskStore
     let task: MonitoredTask
@@ -153,7 +268,10 @@ struct CodexAgentDisclosureButton: View {
         if let label = inPlan ? task.codexAgentWorkingLabel : task.codexAgentCountLabel {
             Button { store.toggleCodexGroup(task.id) } label: {
                 HStack(spacing: 4) {
-                    Text((inPlan ? "" : " ") + label).font(.system(size: fontSize, weight: .semibold)).lineLimit(1)
+                    Text((inPlan ? "" : " ") + label)
+                        .font(.system(size: fontSize, weight: .semibold))
+                        .foregroundStyle(inPlan ? MonitorTheme.secondary : MonitorTheme.primary)
+                        .lineLimit(1)
                     Image(systemName: store.isCodexGroupExpanded(task.id) ? "chevron.up" : "chevron.down")
                         .font(.system(size: 11.5, weight: .medium))
                 }
@@ -206,14 +324,21 @@ struct CodexAgentList: View {
         LazyVStack(alignment: .leading, spacing: 9) {
             ForEach(agents) { agent in
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        TruncatingText(text: agent.title, font: .systemFont(ofSize: 12, weight: .medium), color: .labelColor)
-                            .frame(maxWidth: measuredTaskLabelWidth(agent.title, font: .systemFont(ofSize: 12, weight: .medium)), minHeight: 16, alignment: .leading)
-                        if !agent.displayedActivity.isEmpty {
-                            TruncatingText(text: agent.displayedActivity, font: .systemFont(ofSize: compact ? 11.5 : 12), color: .secondaryLabelColor)
-                                .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                    GeometryReader { geometry in
+                        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+                        let available = max(0, geometry.size.width - (agent.displayedActivity.isEmpty ? 0 : 8))
+                        let nameLimit = agent.displayedActivity.isEmpty ? available : available / 2
+                        let nameWidth = min(measuredTaskLabelWidth(agent.title, font: font), nameLimit)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            TruncatingText(text: agent.title, font: font, color: .labelColor)
+                                .frame(width: nameWidth, height: 16, alignment: .leading)
+                            if !agent.displayedActivity.isEmpty {
+                                TruncatingText(text: agent.displayedActivity, font: .systemFont(ofSize: compact ? 11.5 : 12), color: .secondaryLabelColor)
+                                    .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                            }
                         }
                     }
+                    .frame(height: 16)
                     if let warning = agent.loopWarning {
                         LoopWarningView(task: MonitoredTask(id: agent.id, provider: .codex, title: agent.title,
                             activity: agent.activity, isActive: agent.isActive, progress: nil, progressKind: .none,
@@ -262,7 +387,7 @@ private struct StepMark: View {
                 Circle().stroke(MonitorTheme.muted, lineWidth: 1).frame(width: 14, height: 14)
             }
         }
-        .frame(width: 14, height: 16)
+        .frame(width: PlanStepLayout.markerWidth, height: 16)
         .accessibilityHidden(true)
     }
 }

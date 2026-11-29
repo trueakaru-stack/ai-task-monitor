@@ -24,8 +24,7 @@ final class ClaudeReaderIndependentTests: XCTestCase {
 
     private func snapshot(_ current: [[String: Any]], legacy: [[String: Any]] = [],
                           now: TimeInterval = 120, since: TimeInterval? = nil) throws -> ClaudeTaskSnapshot {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try claudeSyntheticDirectory(prefix: "aitm-claude-independent-")
         defer { try? FileManager.default.removeItem(at: directory) }
         func write(_ records: [[String: Any]], to url: URL) throws {
             let lines = try records.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }

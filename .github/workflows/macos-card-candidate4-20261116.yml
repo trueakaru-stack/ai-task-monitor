@@ -540,6 +540,32 @@ jobs:
           name: codex-grouping-synthetic-preview-${{ matrix.runner }}
           path: ${{ runner.temp }}/aitm-card-tests.*/temp/grouping-renders/*.png
           if-no-files-found: error
+      - name: Capture the isolated native window when available
+        id: native_capture
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$AITM_TEST_TASK_ROOT/native-window-capture.log"
+          AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.NativeWindowCaptureTests/testCaptureOwnSyntheticWindowWhenScreenAccessIsAvailable "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
+          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then
+            echo 'Native screen capture is unavailable; visual acceptance remains unverified.'
+            echo 'captured=false' >> "$GITHUB_OUTPUT"
+          else
+            grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
+            for name in full-light full-dark compact-light compact-dark; do
+              matches="$(find "$AITM_TEST_TASK_ROOT/temp" -path "*/aitm-native-window-*/$name.png" -type f | wc -l | tr -d ' ')"
+              test "$matches" = 1
+            done
+            echo 'captured=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save isolated native window captures
+        if: ${{ !cancelled() && steps.native_capture.outputs.captured == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-native-window-${{ matrix.runner }}
+          path: ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-native-window-*/*.png
+          if-no-files-found: error
       - name: Check guard skips without hosted test fixture
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         shell: bash

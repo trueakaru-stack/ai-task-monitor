@@ -1171,12 +1171,14 @@ final class CodexExecDiscoveryTests: XCTestCase {
         }
     }
 
-    func testUnindexedOtherSourcesAndMismatchedIdentityAreNotClaimed() throws {
+    func testUnindexedCLIRootIsFoundButOtherSourcesAndMismatchedIdentityAreNotClaimed() throws {
         let root = try makeRoot()
         _ = try rollout(root, fileID: first, source: "cli")
         _ = try rollout(root, fileID: second, metadataID: first)
+        _ = try rollout(root, fileID: revision, source: "unsupported-source")
         let snapshot = try CodexTaskReader(codexHome: root).readSnapshot()
-        XCTAssertTrue(snapshot.tasks.isEmpty)
+        XCTAssertEqual(snapshot.tasks.map(\.id), [first])
+        XCTAssertEqual(snapshot.tasks.first?.isUnconfirmed, true)
     }
 
     func testAmbiguousRevertedExecDoesNotProduceConfirmedCard() throws {

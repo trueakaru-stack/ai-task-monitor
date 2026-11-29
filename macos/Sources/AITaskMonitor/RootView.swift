@@ -6,17 +6,23 @@ struct RootView: View {
     @AppStorage("appearanceMode") private var appearanceRaw = AppearanceMode.system.rawValue
     @AppStorage("languageMode") private var languageRaw = AppLanguage.system.rawValue
     @Environment(\.colorScheme) private var colorScheme
-    @State private var measuredCompactContentHeight: CGFloat = 0
+    @State private var compactMeasurement = CompactContentMeasurement()
+    @State private var compactScreenHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
             titleBar
             if store.isCompact {
-                compactContent
-                    .fixedSize(horizontal: false, vertical: true)
-                    .background(GeometryReader { geometry in
-                        Color.clear.preference(key: CompactContentHeightKey.self, value: geometry.size.height)
-                    })
+                ScrollView(.vertical) {
+                    compactContent
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background(GeometryReader { geometry in
+                            Color.clear.preference(key: CompactContentHeightKey.self,
+                                value: CompactContentMeasurement(identity: compactLayoutIdentity,
+                                    count: min(store.compactTasks.count, 3), height: geometry.size.height))
+                        })
+                }
+                .scrollIndicators(.hidden)
             }
             else if store.showsJournal { JournalView() }
             else if store.showsAbout { AboutView() }
@@ -31,10 +37,15 @@ struct RootView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(MonitorTheme.border, lineWidth: 1))
         .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.18), radius: 22, y: 8)
-        .background(WindowConfigurator(isCompact: store.isCompact, compactHeight: compactHeight))
-        .onPreferenceChange(CompactContentHeightKey.self) { height in
-            if height > 0 && abs(measuredCompactContentHeight - height) > 0.5 {
-                measuredCompactContentHeight = height
+        .background(WindowConfigurator(isCompact: store.isCompact, compactHeight: compactHeight) { height in
+            if height > 0 && abs(compactScreenHeight - height) > 0.5 { compactScreenHeight = height }
+        })
+        .onPreferenceChange(CompactContentHeightKey.self) { measurement in
+            guard measurement.height > 0 else { return }
+            if measurement.identity != compactMeasurement.identity || measurement.count != compactMeasurement.count {
+                compactMeasurement = measurement
+            } else if measurement.height > compactMeasurement.height + 0.5 {
+                compactMeasurement.height = measurement.height
             }
         }
         .preferredColorScheme(preferredScheme)
@@ -168,7 +179,43 @@ struct RootView: View {
             } else {
                 let compactTasks = store.compactTasks
                 let index = min(store.compactSelectedIndex, compactTasks.count - 1)
-                let task = compactTasks[index]
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(compactTasks.prefix(3).enumerated()), id: \.offset) { candidate, task in
+                        compactTaskDetails(task)
+                            .opacity(candidate == index ? 1 : 0)
+                            .accessibilityHidden(candidate != index)
+                            .allowsHitTesting(candidate == index)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !store.compactUnavailableMessage.isEmpty {
+                    Text(store.compactUnavailableMessage)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(MonitorTheme.secondary)
+                        .lineLimit(2)
+                }
+                if compactTasks.count > 1 {
+                    HStack(spacing: 7) {
+                        ForEach(Array(store.compactDots.enumerated()), id: \.element.id) { item, target in
+                            Button { store.selectCompactTask(dot: target) } label: {
+                                Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted).frame(width: 6, height: 6)
+                            }
+                            .buttonStyle(.plain)
+                            .contentShape(Rectangle().inset(by: -3.5))
+                            .modifier(PointingHandCursor())
+                            .accessibilityLabel(tr("Задача \(item + 1)", "Task \(item + 1)"))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 16)
+    }
+
+    private func compactTaskDetails(_ task: MonitoredTask) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 0) {
                     if store.compactProviders.count > 1 {
                         Text(task.provider.displayName).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.accentColor)
@@ -213,30 +260,8 @@ struct RootView: View {
                         .foregroundStyle(colorScheme == .light ? MonitorTheme.primary : MonitorTheme.secondary)
                 }
                 if task.loopWarning != nil { LoopWarningView(task: task, compact: true) }
-                if !store.compactUnavailableMessage.isEmpty {
-                    Text(store.compactUnavailableMessage)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(MonitorTheme.secondary)
-                        .lineLimit(2)
-                }
-                if compactTasks.count > 1 {
-                    HStack(spacing: 7) {
-                        ForEach(Array(store.compactDots.enumerated()), id: \.element.id) { item, target in
-                            Button { store.selectCompactTask(dot: target) } label: {
-                                Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted).frame(width: 6, height: 6)
-                            }
-                            .buttonStyle(.plain)
-                            .contentShape(Rectangle().inset(by: -3.5))
-                            .modifier(PointingHandCursor())
-                            .accessibilityLabel(tr("Задача \(item + 1)", "Task \(item + 1)"))
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            }
         }
-        .padding(.horizontal, 18)
-        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var preferredScheme: ColorScheme? {
@@ -256,22 +281,43 @@ struct RootView: View {
         return min(measuredTaskLabelWidth(text, font: font), available * 0.60)
     }
 
+    private var compactLayoutIdentity: Set<CompactLayoutIdentity> {
+        Set(store.compactTasks.prefix(3).map { CompactLayoutIdentity(provider: $0.provider.rawValue, id: $0.id) })
+    }
+
     private var compactHeight: CGFloat {
-        if measuredCompactContentHeight > 0 { return ceil(58 + measuredCompactContentHeight) }
         let tasks = store.compactTasks
         let base: CGFloat = tasks.count > 1 ? 182 : 156
         let sourceExtra: CGFloat = !tasks.isEmpty && !store.compactUnavailableMessage.isEmpty ? 24 : 0
-        let selected = tasks.isEmpty ? nil : tasks[min(store.compactSelectedIndex, tasks.count - 1)]
-        let loopExtra: CGFloat = selected?.loopWarning == nil ? 0 : 64
-        let planExtra: CGFloat = selected?.planStatusNote == nil ? 0 : 22
-        let agentStepExtra: CGFloat = selected?.compactExtraAgentStepLabel == nil ? 0 : 18
-        return base + sourceExtra + loopExtra + planExtra + agentStepExtra
+        let extra = tasks.prefix(3).map { task -> CGFloat in
+            (task.loopWarning == nil ? 0 : 64) + (task.planStatusNote == nil ? 0 : 22) +
+                (task.compactExtraAgentStepLabel == nil ? 0 : 18)
+        }.max() ?? 0
+        let measured = compactMeasurement.identity == compactLayoutIdentity &&
+            compactMeasurement.count == min(tasks.count, 3) ? compactMeasurement.height : 0
+        let desired = measured > 0 ? ceil(58 + measured) : base + sourceExtra + extra
+        let screen = compactScreenHeight > 0 ? compactScreenHeight : NSScreen.main?.visibleFrame.height
+        return compactWindowHeight(desired: desired, visibleHeight: screen)
     }
 }
 
+private struct CompactLayoutIdentity: Hashable {
+    let provider: String
+    let id: String
+}
+
+private struct CompactContentMeasurement: Equatable {
+    var identity: Set<CompactLayoutIdentity> = []
+    var count: Int = 0
+    var height: CGFloat = 0
+}
+
 private struct CompactContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    static var defaultValue = CompactContentMeasurement()
+    static func reduce(value: inout CompactContentMeasurement, nextValue: () -> CompactContentMeasurement) {
+        let next = nextValue()
+        if next.height > value.height { value = next }
+    }
 }
 
 private struct TitleAction: View {
@@ -288,6 +334,11 @@ private struct TitleAction: View {
         .help(label)
         .accessibilityLabel(label)
     }
+}
+
+func compactWindowHeight(desired: CGFloat, visibleHeight: CGFloat?) -> CGFloat {
+    guard let visibleHeight, visibleHeight > 0 else { return desired }
+    return min(desired, max(58, visibleHeight))
 }
 
 func compactWindowFrame(size: NSSize, anchoredAt anchor: NSPoint, visibleFrame: NSRect?) -> NSRect {
@@ -311,6 +362,7 @@ func compactWindowFrame(size: NSSize, anchoredAt anchor: NSPoint, visibleFrame: 
 private struct WindowConfigurator: NSViewRepresentable {
     let isCompact: Bool
     let compactHeight: CGFloat
+    let reportScreenHeight: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -337,7 +389,11 @@ private struct WindowConfigurator: NSViewRepresentable {
                 content.additionalSafeAreaInsets = insets
             }
         }
+        coordinator.reportScreenHeight = reportScreenHeight
         coordinator.observe(window)
+        if let height = (window.screen ?? NSScreen.main)?.visibleFrame.height, height > 0 {
+            reportScreenHeight(height)
+        }
         coordinator.isApplying = true
         defer { coordinator.isApplying = false }
         window.titleVisibility = .hidden
@@ -444,24 +500,37 @@ private struct WindowConfigurator: NSViewRepresentable {
         var isApplying = false
         private weak var window: NSWindow?
         private var moveObserver: NSObjectProtocol?
+        private var screenObserver: NSObjectProtocol?
+        var reportScreenHeight: ((CGFloat) -> Void)?
 
         func observe(_ window: NSWindow) {
             guard self.window !== window else { return }
             if let moveObserver { NotificationCenter.default.removeObserver(moveObserver) }
+            if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
             self.window = window
             wasCompact = false
             expectedSize = nil
             anchor = nil
             moveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { [weak self, weak window] _ in
-                guard let self, let window, !self.isApplying, self.wasCompact,
+                guard let self, let window else { return }
+                if let height = (window.screen ?? NSScreen.main)?.visibleFrame.height, height > 0 {
+                    self.reportScreenHeight?(height)
+                }
+                guard !self.isApplying, self.wasCompact,
                       let size = self.expectedSize, abs(window.frame.width - size.width) < 0.5,
                       abs(window.frame.height - size.height) < 0.5 else { return }
                 self.anchor = NSPoint(x: window.frame.maxX, y: window.frame.maxY)
+            }
+            screenObserver = NotificationCenter.default.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                guard let self, let window, let height = (window.screen ?? NSScreen.main)?.visibleFrame.height,
+                      height > 0 else { return }
+                self.reportScreenHeight?(height)
             }
         }
 
         deinit {
             if let moveObserver { NotificationCenter.default.removeObserver(moveObserver) }
+            if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         }
     }
 }

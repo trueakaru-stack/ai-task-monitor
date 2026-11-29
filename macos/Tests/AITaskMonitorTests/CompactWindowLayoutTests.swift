@@ -30,6 +30,9 @@ final class CompactWindowLayoutTests: XCTestCase {
                                            anchoredAt: NSPoint(x: 400, y: 200), visibleFrame: visible)
         XCTAssertEqual(oversized.maxY, visible.maxY, accuracy: 0.01)
         XCTAssertLessThan(oversized.minY, visible.minY)
+        XCTAssertEqual(compactWindowHeight(desired: 500, visibleHeight: visible.height), visible.height)
+        XCTAssertEqual(compactWindowHeight(desired: 200, visibleHeight: visible.height), 200)
+        XCTAssertEqual(compactWindowHeight(desired: 200, visibleHeight: nil), 200)
     }
 
     @MainActor
@@ -54,10 +57,11 @@ final class CompactWindowLayoutTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         window.setFrameOrigin(NSPoint(x: visible.minX + 20, y: visible.minY + 4))
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        let shorterHeight = window.frame.height
+        let stableHeight = window.frame.height
         store.compactIndex = 0
         RunLoop.current.run(until: Date().addingTimeInterval(0.8))
-        XCTAssertGreaterThan(window.frame.height, shorterHeight + 10)
+        XCTAssertEqual(window.frame.height, stableHeight, accuracy: 1,
+                       "Switching tasks must not resize the compact window")
         XCTAssertGreaterThanOrEqual(window.frame.minY, visible.minY - 1)
         XCTAssertLessThanOrEqual(window.frame.maxY, visible.maxY + 1)
     }
@@ -89,7 +93,7 @@ final class CompactWindowLayoutTests: XCTestCase {
     }
 
     @MainActor
-    func testCompactWindowSizesToContentAndKeepsItsTopEdge() throws {
+    func testCompactWindowKeepsSizeAndTopEdgeWhenSwitchingTasks() throws {
         _ = NSApplication.shared
         let store = TaskStore.loopPreview(unavailableSources: [.claude])
         store.isCompact = true
@@ -114,8 +118,8 @@ final class CompactWindowLayoutTests: XCTestCase {
 
         store.compactIndex = 1
         RunLoop.current.run(until: Date().addingTimeInterval(0.75))
-        XCTAssertLessThan(window.frame.height, warningHeight - 10, "Removing a warning must remove its reserved height")
-        XCTAssertLessThan(window.frame.height, 182, "Compact content must not leave the old empty area below")
+        XCTAssertEqual(window.frame.height, warningHeight, accuracy: 1,
+                       "Switching to a shorter task must not resize the window")
         XCTAssertEqual(window.frame.maxY, top, accuracy: 1)
         XCTAssertEqual(window.frame.maxX, right, accuracy: 1)
         let nextTitle = try XCTUnwrap(descendants(host).compactMap { $0 as? TruncatingTextField }
@@ -130,8 +134,19 @@ final class CompactWindowLayoutTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         store.compactIndex = 0
         RunLoop.current.run(until: Date().addingTimeInterval(0.75))
-        XCTAssertGreaterThan(window.frame.height, 182, "Restoring a warning must restore its required height")
+        XCTAssertEqual(window.frame.height, warningHeight, accuracy: 1)
         XCTAssertEqual(window.frame.maxY, movedTop, accuracy: 1, "Resizing must preserve the top edge after a manual move")
         XCTAssertEqual(window.frame.maxX, movedRight, accuracy: 1)
+
+        #if DEBUG
+        var refreshed = store.tasks
+        refreshed[0].loopWarning = nil
+        store.testReplacePreviewTasks(refreshed)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.75))
+        XCTAssertEqual(window.frame.height, warningHeight, accuracy: 1,
+                       "Updates to the same visible tasks must not shrink the window")
+        #endif
+        XCTAssertFalse(descendants(host).compactMap { $0 as? NSScrollView }.isEmpty,
+                       "The content remains scrollable when it exceeds the visible screen")
     }
 }

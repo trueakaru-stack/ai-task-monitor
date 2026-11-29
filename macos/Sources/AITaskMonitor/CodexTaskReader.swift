@@ -129,6 +129,7 @@ struct CodexTaskReader {
     private let beforeUnindexedTerminalRecheckForTests: ((String) -> Void)?
     private let afterAgentProofSelectionForTests: (() -> Void)?
     private let beforeSubagentMetadataLoadForTests: ((String) -> Void)?
+    private let beforeColdTerminalRecheckForTests: (() -> Void)?
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
@@ -137,7 +138,8 @@ struct CodexTaskReader {
          afterUnindexedTailForTests: ((String) -> Void)? = nil,
          beforeUnindexedTerminalRecheckForTests: ((String) -> Void)? = nil,
          afterAgentProofSelectionForTests: (() -> Void)? = nil,
-         beforeSubagentMetadataLoadForTests: ((String) -> Void)? = nil) {
+         beforeSubagentMetadataLoadForTests: ((String) -> Void)? = nil,
+         beforeColdTerminalRecheckForTests: (() -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
@@ -146,6 +148,7 @@ struct CodexTaskReader {
         self.beforeUnindexedTerminalRecheckForTests = beforeUnindexedTerminalRecheckForTests
         self.afterAgentProofSelectionForTests = afterAgentProofSelectionForTests
         self.beforeSubagentMetadataLoadForTests = beforeSubagentMetadataLoadForTests
+        self.beforeColdTerminalRecheckForTests = beforeColdTerminalRecheckForTests
         if let codexHome {
             self.codexHome = codexHome
         } else if let configured = ProcessInfo.processInfo.environment["CODEX_HOME"], !configured.isEmpty {
@@ -661,6 +664,58 @@ struct CodexTaskReader {
         result.verifiedAgentIdentities = agentProofs.identities
         result.agentIdentityPartial = agentProofs.partial || discovered.didHitLimit || extraFiles.didHitLimit
         result.selectedAgentProofIDs = agentProofs.selected
+        if let observedSince, !discovered.didHitLimit, !extraFiles.didHitLimit {
+            // A live child may point to an indexed root that ended before the
+            // monitor started. Inspect only roots in this fresh proof batch;
+            // the bounded tail, header and complete file stamp must agree.
+            var coldEndings: [String: (file: URL, stamp: AgentProofStamp, evidence: CodexTerminalEvidence,
+                                       activity: CodexTerminalActivity, interrupted: Bool)] = [:]
+            for (id, proof) in agentProofs.identities where proof.isRoot && !previouslyObserved.contains(id) {
+                guard !result.tasks.contains(where: { $0.id.lowercased() == id }),
+                      result.terminalEvidence[id] == nil, let file = proofCandidates[id],
+                      let attributes = try? fileManager.attributesOfItem(atPath: file.path),
+                      let stamp = CodexSubagentMetadataWorker.Stamp(attributes), stamp.modified < observedSince,
+                      stamp.device == proof.file.device, stamp.inode == proof.file.inode,
+                      let before = try? agentProofStamp(file), before.size == stamp.size,
+                      let tail = try? readIndexedTail(file, expected: stamp, maximumBytes: 262_144),
+                      tail.utf8.last == 0x0a else { continue }
+                let state = CodexLifecycleState.parse(tail)
+                guard state.sawStart, state.terminal, !state.terminalUncertain,
+                      let ended = state.terminalDate, ended < observedSince,
+                      let interrupted = Self.recoveredTerminal(in: tail, id: id, turn: state.turnID),
+                      let digest = verifiedTitleHeaderDigest(file, id: id, expected: stamp),
+                      digest == proof.headerDigest,
+                      let after = try? agentProofStamp(file), after == before,
+                      let finalAttributes = try? fileManager.attributesOfItem(atPath: file.path),
+                      CodexSubagentMetadataWorker.Stamp(finalAttributes) == stamp else { continue }
+                coldEndings[id] = (file, after,
+                    CodexTerminalEvidence(file: proof.file, startKey: state.startKey),
+                    CodexTerminalActivity(file: proof.file, startKey: state.startKey, headerDigest: digest, activity: nil),
+                    interrupted)
+            }
+            if !coldEndings.isEmpty {
+                beforeColdTerminalRecheckForTests?()
+                do {
+                    let checked = try sessionFiles(for: Set(coldEndings.keys), now: now, observedSince: observedSince,
+                                                   previouslyObserved: previouslyObserved, maximumVisited: 256)
+                    if checked.didHitLimit { result.isPartial = true }
+                    for (id, ending) in coldEndings {
+                        guard !checked.didHitLimit, !checked.ambiguousIDs.contains(id),
+                              checked.files[id]?.standardizedFileURL == ending.file.standardizedFileURL,
+                              (try? agentProofStamp(ending.file)) == ending.stamp else {
+                            result.isPartial = true
+                            continue
+                        }
+                        result.terminalIDs.insert(id)
+                        result.terminalEvidence[id] = ending.evidence
+                        result.terminalActivities[id] = ending.activity
+                        if ending.interrupted { result.interruptedIDs.insert(id) }
+                    }
+                } catch {
+                    result.isPartial = true
+                }
+            }
+        }
         let ambiguousRootIDs = ambiguousRootMetadata.poll(candidates: discovered.rootCandidates,
             targets: Set(result.subagentParents.values)) { id, files in
                 self.verifyAmbiguousRoot(id: id, files: files)

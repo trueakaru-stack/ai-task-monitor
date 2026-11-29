@@ -197,12 +197,6 @@ struct CodexAgentRetention {
 
         var current: Set<String> = []
         if !sourceUnavailable && !overInputLimit {
-            for (rawID, evidence) in terminalEvidence {
-                guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
-                      let binding = rootBindings[id], roots[id] != nil,
-                      evidence.file == binding.file, evidence.startKey == binding.startKey else { continue }
-                endedRootTurns[id] = evidence
-            }
             for (rawID, observation) in terminalActivities {
                 guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
                       let agent = agents[id], observation.file == agent.identity.file,
@@ -289,6 +283,22 @@ struct CodexAgentRetention {
                     !title.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
                     agents[id]?.title = title
                 }
+            }
+            // A parent may finish before its group has acquired a retained
+            // card binding. In that case require the terminal's independently
+            // verified header to match the root established by the child chain.
+            for (rawID, evidence) in terminalEvidence {
+                guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
+                      let root = roots[id], !evidence.startKey.isEmpty, evidence.file == root.file else { continue }
+                if let binding = rootBindings[id] {
+                    guard evidence.file == binding.file, evidence.startKey == binding.startKey else { continue }
+                } else {
+                    guard let observation = terminalActivities[id], observation.file == evidence.file,
+                          observation.startKey == evidence.startKey,
+                          observation.headerDigest == root.headerDigest else { continue }
+                }
+                if let visible = taskByID[id], visible.startKey != evidence.startKey { continue }
+                endedRootTurns[id] = evidence
             }
         }
 
