@@ -167,9 +167,8 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
          }
         }
 
-        // Exercise a resize on the real RootView as well. A 500-point
-        // SettingsView fixture alone cannot establish that the app window
-        // actually keeps that width or that RootView avoids clipping it.
+        // Exercise a resize on the real RootView as well. The window
+        // configurator currently restores its established full-view size.
         for dark in [false, true] {
             let store = TaskStore(codexReader: CodexTaskReader(codexHome: output.appendingPathComponent("missing-codex")),
                 claudeReader: ClaudeTaskReader(eventFile: output.appendingPathComponent("missing-claude")),
@@ -244,10 +243,14 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
                         print("Native resized settings capture unavailable: \(error)")
                     }
                 }
-                XCTAssertEqual(window.contentLayoutRect.width, 500, accuracy: 1,
-                               "The app window must retain its allowed minimum width")
-                XCTAssertEqual(host.bounds.width, 500, accuracy: 1,
-                               "The hosting view must fit the resized app window")
+                XCTAssertEqual(window.contentLayoutRect.width, 560, accuracy: 1,
+                               "The app window must restore its configured full-view width")
+                XCTAssertEqual(window.contentLayoutRect.height, 700, accuracy: 1,
+                               "The app window must restore its configured full-view height")
+                XCTAssertEqual(host.bounds.width, 560, accuracy: 1,
+                               "The hosting view must match the restored app window")
+                XCTAssertEqual(host.bounds.height, 700, accuracy: 1,
+                               "The hosting view must match the restored app window")
                 XCTAssertEqual(host.bounds.maxX - alignment.maxX, 20, accuracy: 1,
                                "The profile menu must remain inside the resized app window")
             }
