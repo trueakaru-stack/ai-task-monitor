@@ -50,6 +50,38 @@ try{
     }finally{$compiler.Dispose()}
     $exe=Join-Path $output 'AITaskMonitorSetup.exe'
     Check ([IO.File]::Exists($exe)) 'Compiled installer is missing.'
+    # Exercise the registration policy in the exact installer assembly with
+    # an in-memory store; this check cannot open or modify the runner registry.
+    $registrationTest=Join-Path $output 'AppRegistrationFixtureTests.exe'
+    $registrationSource=Join-Path $PSScriptRoot '..\..\windows\tests\Test-AppRegistration.cs'
+    $csc=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    Check ([IO.File]::Exists($csc)) 'The hosted system C# compiler is unavailable.'
+    & $csc /nologo /target:exe /reference:System.Core.dll "/reference:$exe" "/out:$registrationTest" $registrationSource
+    Check ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($registrationTest)) 'Cannot compile the in-memory registration test.'
+    $start=New-IsolatedPS
+    $start.FileName=$registrationTest;$start.ArgumentList.Clear()
+    $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+    $registrationProcess=[Diagnostics.Process]::Start($start)
+    try{
+        $registrationOut=$registrationProcess.StandardOutput.ReadToEndAsync();$registrationErr=$registrationProcess.StandardError.ReadToEndAsync()
+        if(-not $registrationProcess.WaitForExit(30000)){throw 'The in-memory registration test timed out.'}
+        if($registrationProcess.ExitCode -ne 0){Write-Output $registrationOut.Result;Write-Output $registrationErr.Result;throw 'The in-memory registration test failed.'}
+        Write-Output $registrationOut.Result
+    }finally{$registrationProcess.Dispose()}
+    $raceTest=Join-Path $output 'AppRegistrationRaceFixtureTests.exe'
+    $raceSource=Join-Path $PSScriptRoot '..\..\windows\tests\Test-RegistrationRegistryRace.cs'
+    & $csc /nologo /target:exe /reference:System.Core.dll "/reference:$exe" "/out:$raceTest" $raceSource
+    Check ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($raceTest)) 'Cannot compile the hosted registration race test.'
+    $start=New-IsolatedPS
+    $start.FileName=$raceTest;$start.ArgumentList.Clear()
+    $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+    $raceProcess=[Diagnostics.Process]::Start($start)
+    try{
+        $raceOut=$raceProcess.StandardOutput.ReadToEndAsync();$raceErr=$raceProcess.StandardError.ReadToEndAsync()
+        if(-not $raceProcess.WaitForExit(60000)){throw 'The hosted registration race test timed out.'}
+        if($raceProcess.ExitCode -ne 0){Write-Output $raceOut.Result;Write-Output $raceErr.Result;throw 'The hosted registration race test failed.'}
+        Write-Output $raceOut.Result
+    }finally{$raceProcess.Dispose()}
     $extractor=Join-Path $root 'extract.ps1'
     [IO.File]::WriteAllText($extractor,@'
 param([string]$InputExe,[string]$OutputFile)

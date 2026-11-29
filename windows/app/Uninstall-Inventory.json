@@ -2,6 +2,7 @@
   "CodexProgress.ps1",
   "Uninstall-CodexProgress.cmd",
   "SafeUninstall.cs",
+  "AppRegistration.cs",
   "ClaudeStageObservation.dll",
   "ClaudeTaskHook.ps1",
   "ClaudeLoopClient.ps1",

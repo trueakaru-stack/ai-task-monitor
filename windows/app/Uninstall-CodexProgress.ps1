@@ -112,6 +112,7 @@ function Open-ConfirmedClaudeSettings {
 
 $guard=$null
 $settingsLock=$null
+$operation=$null
 try{
  if($embeddedManifest -eq 'BUILD_MANIFEST_REQUIRED' -or $embeddedSelfHash -notmatch '^[A-F0-9]{64}$' -or $embeddedSelfHash -eq ('0'*64)){
   throw 'This installation has no verified removal inventory.'
@@ -144,7 +145,7 @@ try{
      @($entry.Name.Split('/')|Where-Object {$_ -in @('.','..') -or $_.EndsWith('.') -or $_.EndsWith(' ')}).Count -gt 0 -or
      [string]$entry.Value -cnotmatch '^[A-F0-9]{64}$' -or -not $names.Add($entry.Name)){throw 'The removal inventory is invalid.'}
  }
- foreach($required in @('SafeUninstall.cs','Configure-ClaudeIntegration.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','ClaudeStageObservation.dll','Uninstall-CodexProgress.cmd')){
+ foreach($required in @('SafeUninstall.cs','AppRegistration.cs','Configure-ClaudeIntegration.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','ClaudeStageObservation.dll','Uninstall-CodexProgress.cmd')){
   if(-not $names.Contains($required)){throw 'The removal inventory is incomplete.'}
  }
  $helperPath=Join-Path $root 'SafeUninstall.cs'
@@ -157,6 +158,17 @@ try{
   Add-Type -TypeDefinition ($encoding.GetString($helperBytes)) -ErrorAction Stop
  }finally{$helper.Dispose()}
  $guard=[AITaskMonitor.SafeRemoval.Guard]::new($root)
+ $registrationSource=$guard.HoldVerified('AppRegistration.cs',[string]$manifest.files.'AppRegistration.cs')
+ try{
+  if($registrationSource.Length -gt 1048576){throw 'The registration helper is too large.'}
+  $memory=New-Object IO.MemoryStream
+  try{$registrationSource.CopyTo($memory);$registrationBytes=$memory.ToArray()}finally{$memory.Dispose()}
+  Add-Type -TypeDefinition ($encoding.GetString($registrationBytes)) -ErrorAction Stop
+ }finally{$registrationSource.Dispose()}
+ $operation=[AITaskMonitor.Registration.AppRegistration]::AcquireOperation()
+ $registrationStore=[AITaskMonitor.Registration.WindowsRegistrationStore]::new()
+ [AITaskMonitor.Registration.AppRegistration]::CheckRemoval($registrationStore,$root)
+ $ownedShortcut=[AITaskMonitor.Registration.AppRegistration]::GetOwnedShortcut($registrationStore,$root)
  $nl=[Environment]::NewLine
  $question=if($isRussian){
   "Закройте AI task monitor, Claude Code, Claude Desktop и другие программы, которые могут менять настройки Claude, включая фоновые процессы. Во время одновременной записи настроек остаётся небольшой риск потери изменений.$nl$nl Если подключали Hermes, Kimi, OpenCode или DeepSeek, отключите их штатными средствами. Их файлы пока будут сохранены.$nl$nl Отключить Claude Code и удалить проверенные файлы AI task monitor?"
@@ -182,18 +194,31 @@ try{
  }finally{$configure.Dispose()}
  $settingsLock=Open-ConfirmedClaudeSettings
  $retained=New-Object 'Collections.Generic.List[string]'
+ $unavailable=New-Object 'Collections.Generic.List[string]'
  $removed=0
  foreach($entry in $entries){
   $name=[string]$entry.Name
   if($name.StartsWith('integrations/',[StringComparison]::OrdinalIgnoreCase) -or
-     $name -in @('Uninstall-CodexProgress.cmd','SafeUninstall.cs','Configure-OpenCodeIntegration.ps1')){
+     $name -in @('Uninstall-CodexProgress.cmd','SafeUninstall.cs','AppRegistration.cs','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1')){
    $retained.Add($name);continue
   }
   $outcome=$guard.RemoveVerified($name,[string]$entry.Value)
   if($outcome -eq 'removed'){$removed++}
-  elseif($outcome -ne 'missing'){$retained.Add($name)}
+  elseif($outcome -ne 'missing'){$retained.Add($name);$unavailable.Add($name)}
  }
  $programs=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+ if($null -ne $ownedShortcut){
+  $shortcutGuard=$null
+  try{
+   $shortcutGuard=[AITaskMonitor.SafeRemoval.Guard]::new($programs)
+   $shortcutOutcome=$shortcutGuard.RemoveVerified($ownedShortcut.Name,$ownedShortcut.Digest,$ownedShortcut.Identity)
+   if($shortcutOutcome -notin @('removed','missing')){$unavailable.Add($ownedShortcut.Name)}
+  }catch{$unavailable.Add($ownedShortcut.Name)}finally{if($null -ne $shortcutGuard){$shortcutGuard.Dispose()}}
+ }
+ if($unavailable.Count -gt 0){
+  Show-RemovalMessage 'Удаление завершено не полностью: некоторые файлы изменены или недоступны. Запись в списке установленных приложений сохранена. Закройте приложение, проверьте оставшиеся файлы и повторите удаление. Настройки сохранены.' 'Removal is incomplete because some files were changed or unavailable. The installed-apps entry was preserved. Close the application, review the remaining files, and retry removal. Settings were preserved.' ([System.Windows.Forms.MessageBoxIcon]::Warning)
+  exit 1
+ }
  $shortcut1=Join-Path $programs 'AI task monitor.lnk'
  $shortcut2=Join-Path $programs 'AI task monitor (new).lnk'
  $message=if($isRussian){
@@ -201,9 +226,13 @@ try{
  }else{
   "Claude Code disconnection was checked. Files removed: $removed.$nl$nl Some files and the installation folder were preserved. If you connected Hermes, Kimi, OpenCode or DeepSeek, disconnect them using their own controls. Modified, unrelated and unavailable files were also preserved. Folder: $root.$nl$nl Check shortcuts: $shortcut1 and $shortcut2."
  }
- if($null -ne $settingsLock){$settingsLock.Dispose();$settingsLock=$null}
- if($null -ne $guard){$guard.Dispose();$guard=$null}
- [void][System.Windows.Forms.MessageBox]::Show($message,'AI task monitor',[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information)
+ [AITaskMonitor.Registration.AppRegistration]::Remove($registrationStore,$root)
+ # Removal is complete once the owned registration has been deleted. A
+ # failure to dismiss resources or show the informational dialog must not
+ # incorrectly report an incomplete removal after that point.
+ if($null -ne $settingsLock){$held=$settingsLock;$settingsLock=$null;try{$held.Dispose()}catch{}}
+ if($null -ne $guard){$held=$guard;$guard=$null;try{$held.Dispose()}catch{}}
+ try{[void][System.Windows.Forms.MessageBox]::Show($message,'AI task monitor',[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information)}catch{}
  exit 0
 }catch{
  Show-RemovalMessage 'Автоматическое удаление остановлено. Некоторые проверенные файлы уже могли быть удалены, а Claude Code — отключён. Проверьте папку приложения и подключения перед повтором.' 'Automatic removal stopped. Some verified files may already have been removed, and Claude Code may have been disconnected. Review the installation folder and connections before retrying.' ([System.Windows.Forms.MessageBoxIcon]::Warning)
@@ -211,4 +240,5 @@ try{
 }finally{
  if($null -ne $settingsLock){$settingsLock.Dispose()}
  if($null -ne $guard){$guard.Dispose()}
+ if($null -ne $operation){try{$operation.Dispose()}catch{}}
 }

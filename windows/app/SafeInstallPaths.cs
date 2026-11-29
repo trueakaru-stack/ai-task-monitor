@@ -5,6 +5,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
@@ -89,6 +90,15 @@ internal sealed class SafeInstallPaths : IDisposable
         public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
         public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
         public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    internal static string FileIdentity(FileStream file)
+    {
+        FileInfo info;
+        if (!GetFileInformationByHandle(file.SafeFileHandle, out info))
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot inspect the created shortcut.");
+        return info.VolumeSerial.ToString("X8") + ":" + info.IndexHigh.ToString("X8") + info.IndexLow.ToString("X8") + ":" +
+            unchecked((uint)info.CreationTime.dwHighDateTime).ToString("X8") + unchecked((uint)info.CreationTime.dwLowDateTime).ToString("X8");
     }
 
     private SafeInstallPaths() { }
@@ -310,16 +320,28 @@ internal static class SafeShortcut
 
     internal static bool TryCreate(string path, string target, string workingDirectory, string icon)
     {
+        string ignoredDigest, ignoredIdentity;
+        return TryCreateOwned(path, target, workingDirectory, icon, out ignoredDigest, out ignoredIdentity);
+    }
+
+    internal static bool TryCreateOwned(string path, string target, string workingDirectory, string icon, out string digest, out string identity)
+    {
+        digest = null; identity = null;
         try
         {
             using (SafeInstallPaths guard = SafeInstallPaths.OpenExisting(Path.GetDirectoryName(path)))
             {
                 byte[] content = Create(target, workingDirectory, icon);
-                using (FileStream file = guard.CreateNewFile(path)) file.Write(content, 0, content.Length);
+                using (FileStream file = guard.CreateNewFile(path))
+                {
+                    file.Write(content, 0, content.Length);
+                    identity = SafeInstallPaths.FileIdentity(file);
+                }
+                using (SHA256 hash = SHA256.Create()) digest = BitConverter.ToString(hash.ComputeHash(content)).Replace("-", "");
             }
             return true;
         }
-        catch { return false; }
+        catch { digest = null; identity = null; return false; }
     }
 
     internal static bool TargetsCurrentLauncher(string path, string launcher)

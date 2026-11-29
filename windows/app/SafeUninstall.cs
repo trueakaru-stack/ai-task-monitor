@@ -119,7 +119,13 @@ namespace AITaskMonitor.SafeRemoval
                 return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
         }
 
-        FileStream OpenKnown(string relative, string expected, bool delete)
+        static string Identity(Information info)
+        {
+            return info.Volume.ToString("X8") + ":" + info.IndexHigh.ToString("X8") + info.IndexLow.ToString("X8") + ":" +
+                unchecked((uint)info.Created.dwHighDateTime).ToString("X8") + unchecked((uint)info.Created.dwLowDateTime).ToString("X8");
+        }
+
+        FileStream OpenKnown(string relative, string expected, bool delete, string expectedIdentity)
         {
             if (expected == null || expected.Length != 64) throw new IOException("Invalid file digest.");
             string path = Target(relative);
@@ -139,6 +145,8 @@ namespace AITaskMonitor.SafeRemoval
                 if ((info.Attributes & (DirectoryAttribute | ReparseAttribute)) != 0 ||
                     (((long)info.SizeHigh << 32) | info.SizeLow) > 134217728)
                     throw new IOException("An owned file is redirected or too large.");
+                if (expectedIdentity != null && !String.Equals(Identity(info), expectedIdentity, StringComparison.Ordinal))
+                    throw new IOException("An owned file has been replaced.");
                 FileStream stream = new FileStream(handle, FileAccess.Read, 4096, false);
                 handle = null;
                 try
@@ -156,14 +164,19 @@ namespace AITaskMonitor.SafeRemoval
         // The returned handle prevents replacement while a child process reads it.
         public FileStream HoldVerified(string relative, string expected)
         {
-            return OpenKnown(relative, expected, false);
+            return OpenKnown(relative, expected, false, null);
         }
 
         public string RemoveVerified(string relative, string expected)
         {
+            return RemoveVerified(relative, expected, null);
+        }
+
+        public string RemoveVerified(string relative, string expected, string expectedIdentity)
+        {
             try
             {
-                using (FileStream stream = OpenKnown(relative, expected, true))
+                using (FileStream stream = OpenKnown(relative, expected, true, expectedIdentity))
                 {
                     byte disposition = 1;
                     if (!SetFileInformationByHandle(stream.SafeFileHandle, 4, ref disposition, 1))

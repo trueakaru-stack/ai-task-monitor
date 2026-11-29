@@ -145,6 +145,16 @@ function Save-DialogScreenshot($window,[Diagnostics.Process]$process,[string]$na
 }
 
 Check ($env:CI -ceq 'true' -and $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows' -and $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -ceq '0') 'Requires disposable hosted Windows.'
+$registrationPath='Software\Microsoft\Windows\CurrentVersion\Uninstall\AI-Task-Monitor-{BA2D88F2-CAEA-4F2E-B634-7B22F50D02CD}'
+function Read-Registration {
+    $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($registrationPath,$false)
+    if($null -eq $key){return $null}
+    try{return [pscustomobject]@{
+        DisplayName=$key.GetValue('DisplayName');DisplayVersion=$key.GetValue('DisplayVersion')
+        InstallLocation=$key.GetValue('InstallLocation');UninstallString=$key.GetValue('UninstallString')
+    }}finally{$key.Dispose()}
+}
+Check ($null -eq (Read-Registration)) 'The disposable runner already has the application registration.'
 $runnerProfile=[IO.Path]::GetFullPath($env:USERPROFILE)
 Check ([string]::Equals($runnerProfile,[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)),[StringComparison]::OrdinalIgnoreCase)) 'The disposable runner profile identity is inconsistent.'
 $values=@{}
@@ -233,6 +243,31 @@ try{
     $legacyMonitor.Kill();Check ($legacyMonitor.WaitForExit(10000)) 'The synthetic legacy monitor did not exit.'
     $legacyMonitor.Dispose();$legacyMonitor=$null
 
+    # Reproduce the user's upgrade path from the exact published 0.2.12 setup.
+    # The hash is pinned and this process is guarded to a disposable runner.
+    $published012=Join-Path $FixtureRoot 'published-AITaskMonitorSetup-0.2.12.exe'
+    Check (-not [IO.File]::Exists($published012)) 'The 0.2.12 installer fixture already exists.'
+    Invoke-WebRequest -Uri 'https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.12/AITaskMonitorSetup-0.2.12.exe' -OutFile $published012 -TimeoutSec 90
+    Check ((Get-FileHash -LiteralPath $published012 -Algorithm SHA256).Hash -ceq '1CC6C7675F26607F87E1625D21D6B3A26B28604ABB6FCC2E84137786EF449A2C') 'The published 0.2.12 installer did not match its pinned hash.'
+    $legacyStart=New-IsolatedStart $published012 $values
+    $legacySetup=[Diagnostics.Process]::Start($legacyStart)
+    $legacyStarted=$legacySetup.StartTime.ToUniversalTime()
+    $legacyDialog=Find-Window $legacySetup 30
+    Check (@((Get-Names $legacyDialog)|Where-Object {$_.Contains('AI task monitor is installed.') -or $_.Contains('AI task monitor установлен.')}).Count -gt 0) 'The published 0.2.12 installer did not complete.'
+    Check ([Diagnostics.FileVersionInfo]::GetVersionInfo($legacyLauncher).ProductVersion -ceq '0.2.12' -and
+        [IO.File]::ReadAllText($legacyPreferences) -ceq $legacySettings -and
+        [IO.File]::ReadAllText($legacySentinel) -ceq 'legacy synthetic data') 'The 0.2.12 upgrade did not preserve the installation or data.'
+    $legacyMonitor=Find-LaunchedMonitor $legacyScript $legacyStarted 30
+    Dismiss-Dialog $legacyDialog $legacySetup
+    Check ($legacySetup.WaitForExit(10000) -and $legacySetup.ExitCode -eq 0) 'The published 0.2.12 installer did not exit successfully.'
+    $legacySetup.Dispose();$legacySetup=$null
+    $legacyMonitorWindow=Find-Window $legacyMonitor 90
+    Check ($legacyMonitorWindow.Current.Name -ceq 'AI task monitor') 'The published 0.2.12 application did not open.'
+    $legacyMonitor.Kill();Check ($legacyMonitor.WaitForExit(10000)) 'The synthetic 0.2.12 monitor did not exit.'
+    $legacyMonitor.Dispose();$legacyMonitor=$null
+    $legacyLauncherHash=(Get-FileHash -LiteralPath $legacyLauncher -Algorithm SHA256).Hash
+    $legacyScriptHash=(Get-FileHash -LiteralPath $legacyScript -Algorithm SHA256).Hash
+
     # Preserve a real-format 0.2.7 hook, without running the hook or Claude.
     [void]$legacyClaudeDirectories.Add([IO.Path]::GetFullPath((Join-Path $knownProfile '.claude')))
     [void]$legacyClaudeDirectories.Add([IO.Path]::GetFullPath((Join-Path $profile '.claude')))
@@ -280,7 +315,7 @@ try{
         [IO.File]::ReadAllText($legacyPreferences) -ceq $legacySettings -and [IO.File]::Exists($hookPath) -and
         (Get-FileHash -LiteralPath $legacyScript -Algorithm SHA256).Hash -ceq $payloadHash -and
         [Diagnostics.FileVersionInfo]::GetVersionInfo($legacyLauncher).ProductVersion -ceq [Diagnostics.FileVersionInfo]::GetVersionInfo($Installer).ProductVersion -and
-        [Diagnostics.FileVersionInfo]::GetVersionInfo($legacyLauncher).ProductVersion -cne '0.2.7-alpha') 'The upgrade from 0.2.7 did not preserve data or install the new program.'
+        [Diagnostics.FileVersionInfo]::GetVersionInfo($legacyLauncher).ProductVersion -cne '0.2.12') 'The upgrade from 0.2.12 did not preserve data or install the new program.'
     foreach($hookSettings in $hookHashes.Keys){
         Check ((Get-FileHash -LiteralPath $hookSettings -Algorithm SHA256).Hash -ceq $hookHashes[$hookSettings]) 'The upgrade from 0.2.7 changed an existing Claude hook.'
     }
@@ -658,7 +693,24 @@ try{
     $foreign=Join-Path $install 'foreign.txt';[IO.File]::WriteAllText($foreign,'synthetic unrelated file')
     $modified=Join-Path $install 'DiagnosticStore.ps1'
     [IO.File]::WriteAllText($modified,'synthetic user modification')
+    # Replace the owned shortcut with a different file containing identical
+    # bytes. A content hash alone must not authorize its removal.
+    $savedOwnedShortcut=$shortcut+'.fixture-owned'
+    $savedForeignShortcut=$shortcut+'.fixture-foreign'
+    Check ([IO.File]::Exists($shortcut) -and -not [IO.File]::Exists($savedOwnedShortcut) -and
+        -not [IO.File]::Exists($savedForeignShortcut)) 'The synthetic shortcut fixture is not safe.'
+    $ownedShortcutBytes=[IO.File]::ReadAllBytes($shortcut)
+    [IO.File]::Move($shortcut,$savedOwnedShortcut)
+    $foreignShortcut=[IO.File]::Open($shortcut,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{$foreignShortcut.Write($ownedShortcutBytes,0,$ownedShortcutBytes.Length)}finally{$foreignShortcut.Dispose()}
     $removalScript=Join-Path $install 'Uninstall-CodexProgress.ps1'
+    $registration=Read-Registration
+    $expectedVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($Installer).ProductVersion
+    $expectedRemoval='"'+$SystemPowerShell+'" -NoProfile -ExecutionPolicy Bypass -File "'+$removalScript+'"'
+    Check ($null -ne $registration -and $registration.DisplayName -ceq 'AI task monitor' -and
+        $registration.DisplayVersion -ceq $expectedVersion -and
+        [string]::Equals([string]$registration.InstallLocation,$install,[StringComparison]::OrdinalIgnoreCase) -and
+        [string]::Equals([string]$registration.UninstallString,$expectedRemoval,[StringComparison]::OrdinalIgnoreCase)) 'The installed-apps registration is missing or incorrect.'
     $appPreferences=Join-Path $oldData 'settings.json'
     $ruPreferences='{"language":"ru","fixture":"preserved"}'
     [IO.File]::WriteAllText($appPreferences,$ruPreferences,[Text.UTF8Encoding]::new($false))
@@ -669,9 +721,21 @@ try{
     $setup=[Diagnostics.Process]::Start($removal)
     $ruQuestion=Find-DialogText $setup @('Отключить Claude Code и удалить') 30
     Save-DialogScreenshot $ruQuestion $setup 'removal-confirmation-ru'
+    $parallelStart=New-IsolatedStart $SystemPowerShell $values
+    foreach($arg in @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Sta','-EncodedCommand',[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ruCommand)))){[void]$parallelStart.ArgumentList.Add($arg)}
+    $parallel=[Diagnostics.Process]::Start($parallelStart)
+    try{
+        $blocked=Find-DialogText $parallel @('Автоматическое удаление остановлено') 30
+        Dismiss-Dialog $blocked $parallel
+        Check ($parallel.WaitForExit(10000) -and $parallel.ExitCode -ne 0 -and $null -ne (Read-Registration)) 'Concurrent removal was not stopped safely.'
+    }finally{
+        if(-not $parallel.HasExited){$parallel.Kill();[void]$parallel.WaitForExit(10000)}
+        $parallel.Dispose()
+    }
     Invoke-DialogButton $ruQuestion $setup @('No','Нет')
     Check ($setup.WaitForExit(10000) -and $setup.ExitCode -eq 0) 'Refusing synthetic removal did not exit cleanly.'
     Check ([IO.File]::Exists($launcher) -and [IO.File]::Exists($appScript) -and [IO.File]::ReadAllText($foreign) -ceq 'synthetic unrelated file' -and [IO.File]::ReadAllText($appPreferences) -ceq $ruPreferences) 'Refusing removal changed synthetic files or language preferences.'
+    Check ($null -ne (Read-Registration)) 'Refusing removal removed the installed-apps entry.'
     $setup.Dispose();$setup=$null
     $enPreferences='{"language":"en","fixture":"preserved"}'
     [IO.File]::WriteAllText($appPreferences,$enPreferences,[Text.UTF8Encoding]::new($false))
@@ -684,6 +748,7 @@ try{
     Save-DialogScreenshot $question $setup 'removal-confirmation-en'
     Invoke-DialogButton $question $setup @('No','Нет')
     Check ($setup.WaitForExit(10000) -and $setup.ExitCode -eq 0 -and [IO.File]::Exists($launcher)) 'Refusing English removal changed the synthetic installation.'
+    Check ($null -ne (Read-Registration)) 'Refusing English removal removed the installed-apps entry.'
     $setup.Dispose();$setup=$null
 
     # Execute the installed CMD itself with no PowerShell directory on its
@@ -717,8 +782,8 @@ try{
     try{
         $question=Find-DialogText $removalChild @('Disconnect Claude Code and remove') 30
         Invoke-DialogButton $question $removalChild @('Yes','Да')
-        $result=Find-DialogText $removalChild @('Claude Code disconnection was checked.') 40
-        Save-DialogScreenshot $result $removalChild 'removal-result-en'
+        $result=Find-DialogText $removalChild @('Removal is incomplete') 40
+        Save-DialogScreenshot $result $removalChild 'removal-incomplete-en'
         Write-Output ('Synthetic removal result: '+((Get-Names $result) -join ' | '))
         Dismiss-Dialog $result $removalChild
         $removalExited=$removalChild.WaitForExit(10000)
@@ -727,19 +792,48 @@ try{
         $observedCmdOut=if($cmdOut.IsCompleted){$cmdOut.Result}else{'pending'}
         $observedCmdErr=if($cmdErr.IsCompleted){$cmdErr.Result}else{'pending'}
         Write-Output ('Synthetic removal exit diagnostic: powershell='+$removalExit+'; cmd exited='+$setup.HasExited+'; launcher exists='+[IO.File]::Exists($launcher)+'; app script exists='+[IO.File]::Exists($appScript)+'; stdout='+$observedCmdOut+'; stderr='+$observedCmdErr)
-        Check ($removalExited -and $removalChild.ExitCode -eq 0) 'The installed uninstaller did not complete its verified removal.'
+        Check ($removalExited -and $removalChild.ExitCode -ne 0) 'Incomplete removal did not return an error.'
     }finally{
         if(-not $removalChild.HasExited){$removalChild.Kill();[void]$removalChild.WaitForExit(10000)}
         $removalChild.Dispose()
     }
-    Check ($setup.WaitForExit(10000) -and $setup.ExitCode -eq 0) 'The installed removal CMD did not exit successfully.'
-    Write-Output 'Installed removal CMD started system PowerShell with no PowerShell on PATH and completed verified removal.'
-    Check (-not [IO.File]::Exists($launcher) -and -not [IO.File]::Exists($appScript) -and
+    Check ($setup.WaitForExit(10000) -and $setup.ExitCode -ne 0) 'The installed removal CMD did not report incomplete removal.'
+    $setup.Dispose();$setup=$null
+    Check ($null -ne (Read-Registration) -and [IO.File]::Exists($removalScript) -and
+        [IO.File]::Exists((Join-Path $install 'Configure-ClaudeIntegration.ps1')) -and
+        [IO.File]::Exists($shortcut) -and (Get-FileHash -LiteralPath $shortcut -Algorithm SHA256).Hash -ceq $shortcutHash -and
         [IO.File]::ReadAllText($modified) -ceq 'synthetic user modification' -and
+        [IO.File]::ReadAllText($appPreferences) -ceq $enPreferences) 'Incomplete removal lost its entry, retry files, or user data.'
+    $savedModified=Join-Path $install 'preserved-user-modification.fixture'
+    Check (-not [IO.File]::Exists($savedModified)) 'The preserved modification fixture already exists.'
+    [IO.File]::Move($modified,$savedModified)
+    [IO.File]::Move($shortcut,$savedForeignShortcut)
+    [IO.File]::Move($savedOwnedShortcut,$shortcut)
+
+    # Start the command stored in the actual per-user registration, using
+    # the registered executable and exact arguments after validating its prefix.
+    $registration=Read-Registration
+    $registeredPrefix='"'+$SystemPowerShell+'" '
+    Check ($null -ne $registration -and $registration.UninstallString.StartsWith($registeredPrefix,[StringComparison]::OrdinalIgnoreCase)) 'The registered uninstaller executable changed.'
+    $registeredStart=New-IsolatedStart $SystemPowerShell $values
+    $registeredStart.Arguments=$registration.UninstallString.Substring($registeredPrefix.Length)
+    $setup=[Diagnostics.Process]::Start($registeredStart)
+    $question=Find-DialogText $setup @('Disconnect Claude Code and remove') 30
+    Invoke-DialogButton $question $setup @('Yes','Да')
+    $result=Find-DialogText $setup @('Claude Code disconnection was checked.') 40
+    Save-DialogScreenshot $result $setup 'removal-result-en'
+    Dismiss-Dialog $result $setup
+    Check ($setup.WaitForExit(10000) -and $setup.ExitCode -eq 0) 'Retry through the registered uninstall command failed.'
+    Check ($null -eq (Read-Registration)) 'Successful removal left the installed-apps registration.'
+    $setup.Dispose();$setup=$null
+    Write-Output 'Cancellation and incomplete removal preserved registration; the registered command retried and removed it.'
+    Check (-not [IO.File]::Exists($launcher) -and -not [IO.File]::Exists($appScript) -and
+        [IO.File]::ReadAllText($savedModified) -ceq 'synthetic user modification' -and
         [IO.File]::ReadAllText($foreign) -ceq 'synthetic unrelated file' -and
         [IO.File]::ReadAllText($oldSentinel) -ceq 'synthetic user data' -and
         [IO.File]::ReadAllText($appPreferences) -ceq $enPreferences -and
-        (Get-FileHash -LiteralPath $shortcut -Algorithm SHA256).Hash -ceq $shortcutHash -and
+        -not [IO.File]::Exists($shortcut) -and
+        (Get-FileHash -LiteralPath $savedForeignShortcut -Algorithm SHA256).Hash -ceq $shortcutHash -and
         (Get-FileHash -LiteralPath $oldShortcut -Algorithm SHA256).Hash -ceq $oldShortcutHash -and
         [IO.File]::Exists((Join-Path $install 'integrations\provider-events.mjs')) -and
         [IO.File]::Exists($removalScript)) 'The installed uninstaller did not preserve the expected synthetic files.'

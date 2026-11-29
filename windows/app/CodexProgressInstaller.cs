@@ -11,9 +11,11 @@ internal static class CodexProgressInstaller
     private static void Main()
     {
         string installDirectory = null;
+        IDisposable operation = null;
         try
         {
             InstallerLanguage.Initialize();
+            operation = AITaskMonitor.Registration.AppRegistration.AcquireOperation();
             string localDirectory = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             installDirectory = Path.Combine(localDirectory, "AITaskMonitor");
             string shortcutStatus = null;
@@ -44,6 +46,7 @@ internal static class CodexProgressInstaller
                 Extract(installGuard, "ClaudeRetention.cs", Path.Combine(stageDirectory, "ClaudeRetention.cs"));
                 Extract(installGuard, "CodexRecentEventObserver.cs", Path.Combine(stageDirectory, "CodexRecentEventObserver.cs"));
                 Extract(installGuard, "SafeUninstall.cs", Path.Combine(stageDirectory, "SafeUninstall.cs"));
+                Extract(installGuard, "AppRegistration.cs", Path.Combine(stageDirectory, "AppRegistration.cs"));
                 Extract(installGuard, "AppShellIdentity.cs", Path.Combine(stageDirectory, "AppShellIdentity.cs"));
                 Extract(installGuard, "Configure-ClaudeIntegration.ps1", Path.Combine(stageDirectory, "Configure-ClaudeIntegration.ps1"));
                 Extract(installGuard, "Configure-OpenCodeIntegration.ps1", Path.Combine(stageDirectory, "Configure-OpenCodeIntegration.ps1"));
@@ -78,10 +81,25 @@ internal static class CodexProgressInstaller
             string shortcut = Path.Combine(programs, "AI task monitor.lnk");
             string alternateShortcut = Path.Combine(programs, "AI task monitor (new).lnk");
             string installedIcon = Path.Combine(installDirectory, "assets", "app-icon.ico");
+            string ownedShortcut = null, shortcutDigest = null, shortcutIdentity = null;
             if (SafeShortcut.TargetsCurrentLauncher(shortcut, launcher)) shortcutStatus = "existing-main";
             else if (SafeShortcut.TargetsCurrentLauncher(alternateShortcut, launcher)) shortcutStatus = "existing-alternate";
-            else if (SafeShortcut.TryCreate(shortcut, launcher, installDirectory, installedIcon)) shortcutStatus = "created-main";
-            else if (SafeShortcut.TryCreate(alternateShortcut, launcher, installDirectory, installedIcon)) shortcutStatus = "created-alternate";
+            else if (SafeShortcut.TryCreateOwned(shortcut, launcher, installDirectory, installedIcon, out shortcutDigest, out shortcutIdentity))
+            { shortcutStatus = "created-main"; ownedShortcut = Path.GetFileName(shortcut); }
+            else if (SafeShortcut.TryCreateOwned(alternateShortcut, launcher, installDirectory, installedIcon, out shortcutDigest, out shortcutIdentity))
+            { shortcutStatus = "created-alternate"; ownedShortcut = Path.GetFileName(alternateShortcut); }
+
+            bool registrationFailed = false;
+            try
+            {
+                object[] versions = Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false);
+                if (versions.Length != 1) throw new InvalidOperationException("The application version is unavailable.");
+                string version = ((AssemblyInformationalVersionAttribute)versions[0]).InformationalVersion;
+                AITaskMonitor.Registration.AppRegistration.Register(
+                    new AITaskMonitor.Registration.WindowsRegistrationStore(), installDirectory,
+                    Environment.GetFolderPath(Environment.SpecialFolder.System), version, ownedShortcut, shortcutDigest, shortcutIdentity);
+            }
+            catch { registrationFailed = true; }
 
             bool claudeConnected = false, claudeFailed = false;
             if (backup == null && ClaudeCommandFound())
@@ -119,16 +137,19 @@ internal static class CodexProgressInstaller
                 (journalBackup != null ? InstallerLanguage.Text(" Исходный служебный файл сохранён: ", " The original update file was preserved at: ") + journalBackup + "." : "") +
                 (claudeConnected ? InstallerLanguage.Text(" Claude Code подключён. Перезапустите Claude Code.", " Claude Code is connected. Restart Claude Code.") : "") +
                 (claudeFailed ? InstallerLanguage.Text(" Не удалось подключить Claude Code. Проверьте настройки подключения.", " Could not connect Claude Code. Review its connection settings.") : "") +
+                (registrationFailed ? InstallerLanguage.Text(" Не удалось добавить или обновить запись в списке установленных приложений Windows. Повторите установку; файлы приложения установлены.", " Could not add or update the entry in the Windows installed apps list. Retry setup; the application files were installed.") : "") +
                 (!launched ? InstallerLanguage.Text(" Приложение не удалось запустить автоматически.", " The app could not be opened automatically.") : ""),
                 "AI task monitor",
                 MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+                registrationFailed ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+            if (registrationFailed) Environment.ExitCode = 1;
         }
         catch (Exception error)
         {
             MessageBox.Show(error.Message, "AI task monitor", MessageBoxButtons.OK, MessageBoxIcon.Error);
             Environment.ExitCode = 1;
         }
+        finally { if (operation != null) operation.Dispose(); }
     }
 
     private static bool ClaudeCommandFound()
