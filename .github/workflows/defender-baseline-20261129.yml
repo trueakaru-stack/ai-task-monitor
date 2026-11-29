@@ -74,6 +74,17 @@ jobs:
               Start-MpScan -ScanType CustomScan -ScanPath $path
               $detected = @(Get-MpThreatDetection | Where-Object { @($_.Resources | Where-Object { $_ -like ('*AITaskMonitorSetup-' + $version.Name + '.exe*') }).Count -gt 0 })
             }
+            $zoneMarked = $false
+            if (-not $detected.Count -and [IO.File]::Exists($path)) {
+              $zone = "[ZoneTransfer]`r`nZoneId=3`r`nHostUrl=" + $version.Url + "`r`n"
+              try { [IO.File]::WriteAllText(($path + ':Zone.Identifier'), $zone, [Text.Encoding]::ASCII); $zoneMarked = $true }
+              catch { if ([IO.File]::Exists($path)) { throw } }
+              if ([IO.File]::Exists($path)) {
+                try { Start-MpScan -ScanType CustomScan -ScanPath $path }
+                catch { if ([IO.File]::Exists($path)) { throw } }
+              }
+              $detected = @(Get-MpThreatDetection | Where-Object { @($_.Resources | Where-Object { $_ -like ('*AITaskMonitorSetup-' + $version.Name + '.exe*') }).Count -gt 0 })
+            }
             $threatIds = @($detected | ForEach-Object { $_.ThreatID } | Select-Object -Unique)
-            Write-Output ('Version ' + $version.Name + ': detected=' + [bool]$detected.Count + '; threat IDs=' + ($threatIds -join ','))
+            Write-Output ('Version ' + $version.Name + ': detected=' + [bool]$detected.Count + '; internet-origin mark=' + $zoneMarked + '; threat IDs=' + ($threatIds -join ','))
           }
