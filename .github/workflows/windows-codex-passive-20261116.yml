@@ -21,6 +21,7 @@ on:
       - 'windows/tests/Test-SourceWorkerCompactUi.ps1'
       - 'windows/tests/Test-SnapshotMailbox.ps1'
       - 'windows/tests/Enter-SyntheticTestProcess.ps1'
+      - 'windows/tests/Test-MsixPackage.ps1'
       - 'windows/tests/Test-DotnetPathSafety.py'
       - '.github/workflows/windows-codex-passive-20261116.yml'
 permissions:

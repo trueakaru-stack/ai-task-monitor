@@ -84,16 +84,41 @@ $fixturePrompt=@{timestamp=$fixtureTime;session_id='synthetic-claude';event='Use
 $fixtureAction=@{timestamp=$fixtureTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
 [IO.File]::WriteAllText($fixtureClaude,($fixturePrompt+"`n"+$fixtureAction+"`n"),$utf8)
 $fixtureSnapshot=Join-Path $sourceFixture 'compact.png'
+$workerReady=Join-Path $sourceFixture 'worker-ready.flag'
 $workerStart=New-Object Diagnostics.ProcessStartInfo
 $workerStart.FileName=Join-Path $unpack 'AI task monitor.exe'
-$workerStart.Arguments='-PreviewActiveTasks 2 -PreviewOffscreen -CompactMode -PreviewSourceWorker -PreviewCompactPendingSourceUiTest -PreviewSourceFixtureRoot "'+$sourceFixture+'" -SnapshotFile "'+$fixtureSnapshot+'" -PreferencesFile "'+(Join-Path $sourceFixture 'preferences.json')+'" -DiagnosticDirectory "'+(Join-Path $sourceFixture 'diagnostics')+'" -ClaudeEventFile "'+$fixtureClaude+'"'
+$workerStart.Arguments='-PreviewActiveTasks 2 -PreviewOffscreen -CompactMode -PreviewSourceWorker -PreviewCompactPendingSourceUiTest -PreviewSourceFixtureRoot "'+$sourceFixture+'" -SnapshotFile "'+$fixtureSnapshot+'" -PreferencesFile "'+(Join-Path $sourceFixture 'preferences.json')+'" -DiagnosticDirectory "'+(Join-Path $sourceFixture 'diagnostics')+'" -ClaudeEventFile "'+$fixtureClaude+'" -PreviewStartupReadyFile "'+$workerReady+'" -PreviewStartupDelayMilliseconds 1'
 $workerStart.WorkingDirectory=$unpack;$workerStart.UseShellExecute=$false;$workerStart.CreateNoWindow=$true;$workerStart.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+$workerStart.RedirectStandardOutput=$true;$workerStart.RedirectStandardError=$true
 foreach($item in @(@('USERPROFILE',$fixtureProfile),@('LOCALAPPDATA',$fixtureLocal),@('APPDATA',$fixtureRoaming),@('CODEX_HOME',$fixtureCodex),@('TEMP',$sourceFixture),@('TMP',$sourceFixture),@('PSModuleAnalysisCachePath',(Join-Path $sourceFixture 'module-analysis.cache')),@('DSH_HOME',(Join-Path $sourceFixture 'dsh')),@('HERMES_HOME',(Join-Path $sourceFixture 'hermes')),@('KIMI_CODE_HOME',(Join-Path $sourceFixture 'kimi')),@('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','0'))){$workerStart.EnvironmentVariables[[string]$item[0]]=[string]$item[1]}
+$workerStdout=Join-Path $sourceFixture 'worker.stdout.log';$workerStderr=Join-Path $sourceFixture 'worker.stderr.log'
+$stdoutFile=[IO.File]::Open($workerStdout,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+$stderrFile=[IO.File]::Open($workerStderr,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
 $workerProcess=[Diagnostics.Process]::Start($workerStart)
 try{
- if(-not $workerProcess.WaitForExit(45000)){throw 'The isolated packaged worker preview did not exit.'}
- if($workerProcess.ExitCode -ne 0 -or -not [IO.File]::Exists($fixtureSnapshot)){throw ('The packaged worker did not complete its pending-source click check: '+$workerProcess.ExitCode)}
-}finally{$workerProcess.Dispose()}
+ # Drain both redirected streams concurrently so full pipes cannot deadlock the
+ # host; files permit collecting partial output if the process remains alive.
+ $stdoutCopy=$workerProcess.StandardOutput.BaseStream.CopyToAsync($stdoutFile)
+ $stderrCopy=$workerProcess.StandardError.BaseStream.CopyToAsync($stderrFile)
+ $exited=$workerProcess.WaitForExit(45000)
+ if($exited){[void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutCopy,$stderrCopy),5000)}
+ $stdoutFile.Flush();$stderrFile.Flush()
+ if(-not $exited -or $workerProcess.ExitCode -ne 0 -or -not [IO.File]::Exists($fixtureSnapshot)){
+  $failureEvidence=Join-Path $env:RUNNER_TEMP 'aitm-msix-evidence'
+  if(Test-Path -LiteralPath $failureEvidence){throw 'Unexpected existing MSIX evidence directory.'}
+  [void][IO.Directory]::CreateDirectory($failureEvidence)
+  foreach($name in @('worker.stdout.log','worker.stderr.log','worker-ready.flag','worker-ready.flag.result.json','pending-before.png','pending-after.png','compact.png')){
+   $path=Join-Path $sourceFixture $name
+   if([IO.File]::Exists($path)){try{Copy-Item -LiteralPath $path -Destination (Join-Path $failureEvidence $name) -ErrorAction Stop}catch{Write-Output ('Could not preserve synthetic evidence: '+$name)}}
+  }
+  Write-Output ('Packaged worker probe: exited='+$exited+' ready='+[IO.File]::Exists($workerReady)+' startup-result='+[IO.File]::Exists($workerReady+'.result.json')+' before='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-before.png'))+' after='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-after.png'))+' snapshot='+[IO.File]::Exists($fixtureSnapshot))
+  if(-not $exited){
+   try{$workerProcess.Refresh();foreach($thread in $workerProcess.Threads){$state=[string]$thread.ThreadState;$reason=if($state -eq 'Wait'){[string]$thread.WaitReason}else{''};Write-Output ('Synthetic worker thread: '+$state+' '+$reason)}}catch{Write-Output 'Synthetic worker thread state unavailable.'}
+   throw 'The isolated packaged worker preview did not exit.'
+  }
+  throw ('The packaged worker did not complete its pending-source click check: '+$workerProcess.ExitCode)
+ }
+}finally{$workerProcess.Dispose();$stdoutFile.Dispose();$stderrFile.Dispose()}
 Write-Output 'MSIX host: packaged background collection, synthetic tasks and compact click during a blocked refresh passed.'
 if(-not $SignToolPath -or -not (Test-Path -LiteralPath $SignToolPath -PathType Leaf)){throw 'SignTool is required for the isolated install test.'}
 $signtoolSignature=Get-AuthenticodeSignature -LiteralPath $SignToolPath
