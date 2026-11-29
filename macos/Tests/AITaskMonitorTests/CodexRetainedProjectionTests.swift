@@ -220,7 +220,14 @@ final class CodexRetainedProjectionTests: XCTestCase {
         let projection = CodexTaskGrouping.makeRetainedProjection([assistant], groups: snapshot.groups,
             titles: [root: "Parent"], fallbackRoots: [root: parent])
         XCTAssertFalse(projection.tasks.contains { $0.id == root || $0.id.hasSuffix(root) })
-        XCTAssertTrue(projection.tasks.contains { $0.id == child }, "An active child is not silently hidden")
+        XCTAssertTrue(projection.tasks.isEmpty, "The finished chat and its verified child must not reappear")
+        let independent = task("30000000-0000-0000-0000-000000000001", inode: 3)
+        let other = CodexTaskGrouping.makeRetainedProjection([assistant, independent], groups: snapshot.groups,
+                                                               titles: [root: "Parent"])
+        XCTAssertEqual(other.tasks.map(\.id), [independent.id], "Unrelated tasks remain visible")
+        let differentFile = task(child, inode: 4)
+        let unverified = CodexTaskGrouping.makeRetainedProjection([differentFile], groups: snapshot.groups, titles: [:])
+        XCTAssertEqual(unverified.tasks.map(\.id), [child], "A different file must not inherit the finished chat")
 
         parent.startKey = "new-turn"
         let resumed = retention.observe(tasks: [parent, assistant], identities: proofs)

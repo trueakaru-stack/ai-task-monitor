@@ -731,11 +731,11 @@ final class CodexAgentReaderProofTests: XCTestCase {
         for _ in 0..<12 {
             store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
             if !store.tasks.contains(where: { $0.id == rootID || $0.id.hasSuffix(rootID) }) &&
-                store.tasks.contains(where: { $0.id == ids[0] }) {
+                !store.tasks.contains(where: { $0.id == ids[0] }) {
                 parentEnded = true; break
             }
         }
-        XCTAssertTrue(parentEnded, "A live child cannot recreate the finished parent card")
+        XCTAssertTrue(parentEnded, "Neither the finished chat nor its child may reappear")
         try append(["type": "task_started", "turn_id": "parent-next"], to: parentFile, offset: 6)
         var resumed = false
         for _ in 0..<20 {

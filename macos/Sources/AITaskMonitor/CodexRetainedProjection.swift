@@ -26,6 +26,22 @@ extension CodexTaskGrouping {
         var roots: [String: MonitoredTask] = [:]
         var childTargets: [String: String] = [:]
         var displayIDs: [String: String] = [:]
+        var finishedChildren: Set<String> = []
+        for group in groups where group.rootTurnEnded && group.conflictIDs.isEmpty {
+            for member in group.members where !member.conflict {
+                let matches = tasksByID[member.id] ?? []
+                guard matches.count == 1, let task = matches.first,
+                      task.lastActivityFileIdentity == member.identity.file else { continue }
+                let verified = task.lastActivityIdentityConfirmed == true &&
+                    (member.current || task.verifiedTitleHeaderDigest == member.identity.headerDigest)
+                let carried = task.isUnconfirmed && !task.isActive && !task.isWaiting &&
+                    retainedCards[member.id]?.file == member.identity.file &&
+                    retainedCards[member.id]?.startKey == task.startKey
+                if verified || carried {
+                    finishedChildren.insert(member.id)
+                }
+            }
+        }
         for group in groups where group.knownCount > 0 && !group.rootTurnEnded {
             let rootID = group.rootID.lowercased()
             guard roots[rootID] == nil, (tasksByID[rootID]?.count ?? 0) <= 1 else { continue }
@@ -95,6 +111,7 @@ extension CodexTaskGrouping {
                 continue
             }
             let id = task.id.lowercased()
+            if finishedChildren.contains(id) { continue }
             if childTargets[id] != nil { continue }
             guard let parent = roots[id] else { result.append(task); continue }
             if emitted.insert(id).inserted { result.append(parent) }
