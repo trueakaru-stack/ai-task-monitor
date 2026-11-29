@@ -1,33 +1,74 @@
-name: Windows Defender baseline
+name: Windows Defender isolated comparison
 on:
   push:
     branches: [codex/defender-baseline-20261129]
 permissions:
   contents: read
 jobs:
-  baseline:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, windows-2025]
-    runs-on: ${{ matrix.os }}
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 12
     steps:
-      - name: Check antivirus availability and exclusions
+      - name: Enable default protection only on disposable hosted runner
         shell: pwsh
         run: |
-          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') { throw 'Hosted Windows required.' }
-          try {
-            $state = Get-MpComputerStatus -ErrorAction Stop
-            $preference = Get-MpPreference -ErrorAction Stop
-            $pathCount = @($preference.ExclusionPath | Where-Object { $_ }).Count
-            $extensionCount = @($preference.ExclusionExtension | Where-Object { $_ }).Count
-            $processCount = @($preference.ExclusionProcess | Where-Object { $_ }).Count
-            Write-Output ("AntivirusEnabled={0}; RealTimeProtectionEnabled={1}; AMServiceEnabled={2}; Signature={3}; ExclusionCounts=path:{4},extension:{5},process:{6}" -f $state.AntivirusEnabled, $state.RealTimeProtectionEnabled, $state.AMServiceEnabled, $state.AntivirusSignatureVersion, $pathCount, $extensionCount, $processCount)
-            if (-not $state.AntivirusEnabled -or -not $state.RealTimeProtectionEnabled -or $pathCount -or $extensionCount -or $processCount) {
-              Write-Output 'Baseline unsuitable for a meaningful detection comparison; no test files were downloaded or scanned.'
-            } else {
-              Write-Output 'Baseline eligible for a separate antivirus self-test.'
+          $ErrorActionPreference = 'Stop'
+          if ($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') { throw 'Disposable hosted Windows is required.' }
+          $before = Get-MpPreference
+          $exclusions = @($before.ExclusionPath | Where-Object { $_ })
+          if (@($before.ExclusionExtension | Where-Object { $_ }).Count -or @($before.ExclusionProcess | Where-Object { $_ }).Count) { throw 'Nonstandard exclusions; no comparison.' }
+          foreach ($item in $exclusions) { if ($item -notmatch '^[A-Za-z]:\\$') { throw 'Unexpected exclusion; no changes made.' } }
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          foreach ($item in $exclusions) { Remove-MpPreference -ExclusionPath $item }
+          $after = Get-MpPreference
+          $state = Get-MpComputerStatus
+          if (@($after.ExclusionPath | Where-Object { $_ }).Count -or -not $state.AntivirusEnabled -or -not $state.RealTimeProtectionEnabled) { throw 'Full protection could not be established.' }
+          try { Update-MpSignature -ErrorAction Stop } catch { Write-Output 'Signature update unavailable; using installed definitions.' }
+          $state = Get-MpComputerStatus
+          Write-Output ('Antivirus enabled with real-time protection; signature: ' + $state.AntivirusSignatureVersion)
+      - name: Validate protection and compare published files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') { throw 'Disposable hosted Windows is required.' }
+          $state = Get-MpComputerStatus
+          $pref = Get-MpPreference
+          if (-not $state.AntivirusEnabled -or -not $state.RealTimeProtectionEnabled -or @($pref.ExclusionPath | Where-Object { $_ }).Count) { throw 'Protection baseline changed.' }
+          $root = Join-Path $env:RUNNER_TEMP ('defender-comparison-' + [guid]::NewGuid().ToString('N'))
+          [void][IO.Directory]::CreateDirectory($root)
+          $eicar = Join-Path $root 'eicar-test.com'
+          $sample = 'X5O!P%@AP[4\PZX54(P^)7CC)7}' + '$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
+          try { [IO.File]::WriteAllText($eicar, $sample, [Text.Encoding]::ASCII) } catch { Write-Output 'Test file was blocked during creation.' }
+          $found = $false
+          for ($i=0; $i -lt 20; $i++) {
+            $found = @(Get-MpThreatDetection | Where-Object { @($_.Resources | Where-Object { $_ -like '*eicar-test.com*' }).Count -gt 0 }).Count -gt 0
+            if ($found) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $found) { throw 'Standard antivirus self-test not detected; release files were not downloaded.' }
+          Write-Output 'Standard antivirus self-test detected.'
+          $versions = @(
+            @{Name='0.2.12'; Url='https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.12/AITaskMonitorSetup-0.2.12.exe'; Hash='1CC6C7675F26607F87E1625D21D6B3A26B28604ABB6FCC2E84137786EF449A2C'},
+            @{Name='0.2.13'; Url='https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.13/AITaskMonitorSetup.exe'; Hash='3057F06B552C36CB5BA54A4E95DF69B1E0C4A285E896E137E9BC9B4D80C8D575'}
+          )
+          foreach ($version in $versions) {
+            $client = [Net.WebClient]::new()
+            try { $bytes = $client.DownloadData($version.Url) } finally { $client.Dispose() }
+            $hasher = [Security.Cryptography.SHA256]::Create()
+            try { $hash = [BitConverter]::ToString($hasher.ComputeHash($bytes)).Replace('-','') } finally { $hasher.Dispose() }
+            if ($hash -cne $version.Hash) { throw ('Release hash mismatch: ' + $version.Name) }
+            $path = Join-Path $root ('AITaskMonitorSetup-' + $version.Name + '.exe')
+            try { [IO.File]::WriteAllBytes($path, $bytes) } catch { Write-Output ('Version ' + $version.Name + ': file write blocked.') }
+            $detected = @()
+            for ($i=0; $i -lt 20; $i++) {
+              $detected = @(Get-MpThreatDetection | Where-Object { @($_.Resources | Where-Object { $_ -like ('*AITaskMonitorSetup-' + $version.Name + '.exe*') }).Count -gt 0 })
+              if ($detected.Count) { break }
+              Start-Sleep -Milliseconds 500
             }
-          } catch {
-            Write-Output ('Antivirus state unavailable: ' + $_.Exception.Message)
+            if (-not $detected.Count -and [IO.File]::Exists($path)) {
+              Start-MpScan -ScanType CustomScan -ScanPath $path
+              $detected = @(Get-MpThreatDetection | Where-Object { @($_.Resources | Where-Object { $_ -like ('*AITaskMonitorSetup-' + $version.Name + '.exe*') }).Count -gt 0 })
+            }
+            $threatIds = @($detected | ForEach-Object { $_.ThreatID } | Select-Object -Unique)
+            Write-Output ('Version ' + $version.Name + ': detected=' + [bool]$detected.Count + '; threat IDs=' + ($threatIds -join ','))
           }
