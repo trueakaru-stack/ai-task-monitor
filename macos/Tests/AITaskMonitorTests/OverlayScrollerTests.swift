@@ -90,7 +90,7 @@ final class OverlayScrollerTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.75))
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let views = descendants(host)
-        let probe = try XCTUnwrap(views.compactMap { $0 as? OverlayScrollerProbe.Probe }.first { $0.alwaysVisible })
+        let probe = try XCTUnwrap(views.compactMap { $0 as? OverlayScrollerProbe.Probe }.first { $0.identifiesTaskList })
         let tasks = try XCTUnwrap(probe.enclosingScrollView)
         XCTAssertEqual(tasks.scrollerStyle, .legacy)
         XCTAssertTrue(tasks.verticalScroller is OverlayScrollerProbe.TracklessScroller)

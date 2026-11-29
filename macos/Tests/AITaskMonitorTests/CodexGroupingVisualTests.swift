@@ -298,15 +298,27 @@ final class CodexGroupingVisualTests: XCTestCase {
         let clip = scroll.contentView
         let bottom = max(0, document.bounds.height - clip.bounds.height)
         XCTAssertGreaterThan(bottom, 1, "The fixture must exceed the visible plan area")
+        let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.TracklessScroller)
+        XCTAssertEqual(scroll.scrollerStyle, .legacy)
+        XCTAssertTrue(scroll.hasVerticalScroller)
+        XCTAssertTrue(scroll.autohidesScrollers)
         let topY: CGFloat = document.isFlipped ? 0 : bottom
         let bottomY: CGFloat = document.isFlipped ? bottom : 0
         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: topY))
         scroll.reflectScrolledClipView(clip)
+        XCTAssertFalse(scroller.isHidden)
+        XCTAssertTrue(scroller.isEnabled)
+        XCTAssertLessThan(scroller.knobProportion, 1)
+        XCTAssertEqual(scroller.doubleValue, 0, accuracy: 0.01, "The thumb must be at the top")
         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: bottomY))
         scroll.reflectScrolledClipView(clip)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(clip.bounds.origin.y, bottomY, accuracy: 1)
+        XCTAssertFalse(scroller.isHidden)
+        XCTAssertTrue(scroller.isEnabled)
+        XCTAssertLessThan(scroller.knobProportion, 1)
+        XCTAssertEqual(scroller.doubleValue, 1, accuracy: 0.01, "The thumb must be at the bottom")
         XCTAssertTrue(lastAgentIsVisible(in: scroll), "The last assistant must be visible at the end of the plan")
         let name = try XCTUnwrap(findField(longName, in: document))
         let observed = try XCTUnwrap(findField(tr("Последнее: ", "Last: ") + longAction, in: document))
@@ -389,6 +401,51 @@ final class CodexGroupingVisualTests: XCTestCase {
                        "Without an active step, agent names keep the same grid")
         XCTAssertEqual(titleActivity.convert(titleActivity.bounds, to: hosting).minX,
                        pausedStep.convert(pausedStep.bounds, to: hosting).minX, accuracy: 1)
+        let pausedScroll = try XCTUnwrap(pausedStep.enclosingScrollView)
+        let pausedDocument = try XCTUnwrap(pausedScroll.documentView)
+        XCTAssertLessThanOrEqual(pausedDocument.bounds.height, pausedScroll.contentView.bounds.height + 1,
+                                 "The short plan must fit without scrolling")
+        if let idleScroller = pausedScroll.verticalScroller {
+            XCTAssertTrue(idleScroller.isHidden || !idleScroller.isEnabled || idleScroller.knobProportion >= 1,
+                          "A fitting plan must not draw a scrollbar thumb")
+        }
+
+        let otherTasks = (1...8).map { number in
+            MonitoredTask(id: "other-\(number)", provider: .codex, title: "Other task \(number)",
+                          activity: "", isActive: true, progress: nil, progressKind: .none,
+                          steps: [], updatedAt: .distantPast)
+        }
+        let listStore = TaskStore(codexReader: CodexTaskReader(codexHome: root.appendingPathComponent("missing-codex")),
+                                  claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("missing-claude")),
+                                  previewTasks: [task] + otherTasks)
+        listStore.toggleCodexGroup(task.id)
+        let listSize = NSSize(width: 560, height: 700)
+        let listHost = NSHostingView(rootView: RootView().environmentObject(listStore))
+        listHost.frame = NSRect(origin: .zero, size: listSize)
+        let listWindow = NSWindow(contentRect: NSRect(origin: .zero, size: listSize), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+        listWindow.isReleasedWhenClosed = false
+        listWindow.contentView = listHost
+        listWindow.orderFrontRegardless()
+        defer { listWindow.close() }
+        listHost.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        listHost.layoutSubtreeIfNeeded()
+        let taskList = try XCTUnwrap(SnapshotRenderer.taskListScroller(in: listHost))
+        let nestedStep = try XCTUnwrap(findField("Active", in: listHost))
+        let nestedPlan = try XCTUnwrap(nestedStep.enclosingScrollView)
+        XCTAssertFalse(taskList === nestedPlan, "The screenshot must not select the plan scrollbar")
+        XCTAssertTrue(nestedPlan.isDescendant(of: taskList), "The plan must be inside the selected task list")
+        let taskDocument = try XCTUnwrap(taskList.documentView)
+        let taskBottom = taskDocument.bounds.height - taskList.contentView.bounds.height
+        XCTAssertGreaterThan(taskBottom, 1, "The task list fixture must overflow")
+        let originalPlanPosition = nestedPlan.contentView.bounds.origin.y
+        let targetY: CGFloat = taskDocument.isFlipped ? taskBottom : 0
+        taskList.contentView.scroll(to: NSPoint(x: taskList.contentView.bounds.origin.x, y: targetY))
+        taskList.reflectScrolledClipView(taskList.contentView)
+        XCTAssertEqual(taskList.contentView.bounds.origin.y, targetY, accuracy: 1)
+        XCTAssertEqual(nestedPlan.contentView.bounds.origin.y, originalPlanPosition, accuracy: 1,
+                       "Scrolling the task list must not move the nested plan")
     }
     #endif
 
@@ -444,11 +501,12 @@ final class CodexGroupingVisualTests: XCTestCase {
                                        TaskStep(title: tr("Проверить загрузку данных", "Check data loading"), status: .done),
                                        TaskStep(title: tr("Проверить обработку ошибок", "Check error handling"), status: .active),
                                        TaskStep(title: tr("Сравнить результаты", "Compare results"), status: .pending)] :
-                            [TaskStep(title: tr("Первый этап", "First step"), status: .done),
+                            ([TaskStep(title: tr("Первый этап", "First step"), status: .done),
                              TaskStep(title: scenario == "long"
                                 ? tr("Очень длинное название активного этапа для проверки подсказки и счётчика помощников",
                                      "A very long active step title for checking its tooltip and assistant count")
-                                : tr("Второй этап", "Second step"), status: scenario == "no-active" ? .pending : .active)],
+                                : tr("Второй этап", "Second step"), status: scenario == "no-active" ? .pending : .active)] +
+                             (scenario == "many-agents" ? [TaskStep(title: tr("Третий этап", "Third step"), status: .pending)] : [])),
                         updatedAt: Date(), isUnconfirmed: scenario == "task-unconfirmed",
                         planConfirmed: scenario != "plan-unconfirmed", progressBasis: scenario == "percent" ? .task : .steps)
                     let agentNames = ["Curie", "Averroes", "Noether"]
@@ -478,7 +536,7 @@ final class CodexGroupingVisualTests: XCTestCase {
                     var grouped = scenario == "unavailable" ? [unavailable] : CodexTaskGrouping.project([parentTask] + children,
                         parents: [ids[0]: rootID, ids[1]: rootID, ids[2]: ids[0]], titles: [rootID: title], confirmedRoots: [rootID])
                     if scenario == "many-agents" {
-                        let more = (4...9).map { number in
+                        let more = (4...12).map { number in
                             CodexAgentDetail(id: "extra-\(number)", title: tr("Помощник \(number)", "Assistant \(number)"),
                                              activity: tr("Последнее проверенное действие \(number)", "Last observed action \(number)"),
                                              isActive: false, isUnconfirmed: true)
@@ -495,10 +553,10 @@ final class CodexGroupingVisualTests: XCTestCase {
                     if scenario == "unavailable" {
                         XCTAssertEqual(item.displayedActivity, tr("Последнее: Проверка обработки ошибок", "Last: Checking error handling"))
                     } else {
-                        XCTAssertEqual(item.codexAgentCount, scenario == "many-agents" ? 9 : 3)
+                        XCTAssertEqual(item.codexAgentCount, scenario == "many-agents" ? 12 : 3)
                         XCTAssertEqual(item.title, title)
                         XCTAssertEqual(item.progress, parentTask.progress)
-                        XCTAssertEqual(item.codexAgents?.count, scenario == "many-agents" ? 9 : 3)
+                        XCTAssertEqual(item.codexAgents?.count, scenario == "many-agents" ? 12 : 3)
                         XCTAssertEqual(item.codexAgentCountAtTitle,
                                        ["no-active", "plan-unconfirmed", "task-unconfirmed"].contains(scenario))
                         if scenario == "percent" {
@@ -547,6 +605,32 @@ final class CodexGroupingVisualTests: XCTestCase {
                     let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                     try handle.write(contentsOf: bytes)
                     try handle.close()
+                    if scenario == "many-agents" && !compact && disclosureOpen {
+                        func findField(_ text: String, in view: NSView) -> TruncatingTextField? {
+                            if let field = view as? TruncatingTextField, field.stringValue == text { return field }
+                            return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
+                        }
+                        let active = try XCTUnwrap(findField(tr("Второй этап", "Second step"), in: hosting))
+                        let scroll = try XCTUnwrap(active.enclosingScrollView)
+                        let document = try XCTUnwrap(scroll.documentView)
+                        let bottom = document.bounds.height - scroll.contentView.bounds.height
+                        XCTAssertGreaterThan(bottom, 1, "The preview must actually overflow")
+                        let y: CGFloat = document.isFlipped ? bottom : 0
+                        scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: y))
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+                        hosting.layoutSubtreeIfNeeded()
+                        let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.TracklessScroller)
+                        XCTAssertFalse(scroller.isHidden)
+                        XCTAssertTrue(scroller.isEnabled)
+                        XCTAssertLessThan(scroller.knobProportion, 1)
+                        XCTAssertEqual(scroller.doubleValue, 1, accuracy: 0.01)
+                        let bottomBitmap = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+                        hosting.cacheDisplay(in: hosting.bounds, to: bottomBitmap)
+                        let bottomBytes = try XCTUnwrap(bottomBitmap.representation(using: .png, properties: [:]))
+                        let bottomName = name.replacingOccurrences(of: ".png", with: "-bottom.png")
+                        try codexAtomicFixtureWrite(bottomBytes, to: output.appendingPathComponent(bottomName))
+                    }
                     window.close()
                     }
                    }

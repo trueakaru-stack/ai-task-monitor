@@ -104,7 +104,7 @@ struct RootView: View {
                         .padding(.trailing, max(0, 20 - scrollerWidth))
                         .padding(.top, 16)
                         .frame(width: max(0, geometry.size.width - scrollerWidth), alignment: .leading)
-                        .background(OverlayScrollerProbe(alwaysVisible: true).frame(width: 0, height: 0))
+                        .background(OverlayScrollerProbe(alwaysVisible: true, identifiesTaskList: true).frame(width: 0, height: 0))
                     }
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                 }

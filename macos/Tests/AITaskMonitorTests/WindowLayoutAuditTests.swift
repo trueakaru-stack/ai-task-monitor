@@ -76,7 +76,7 @@ final class WindowLayoutAuditTests: XCTestCase {
                     let name = "\(scenario)-\(theme)-\(attached ? "attached" : "unattached").png"
                     try render(host, to: destination.appendingPathComponent(name))
                     let probes = descendants(host).compactMap { $0 as? OverlayScrollerProbe.Probe }
-                    let scroll = probes.first(where: { $0.alwaysVisible })?.enclosingScrollView
+                    let scroll = probes.first(where: { $0.identifiesTaskList })?.enclosingScrollView
                     if attached { XCTAssertNotNil(scroll, "The attached synthetic task list must expose its scroll view.") }
                     var record: [String: Any] = ["file": name, "attached": attached, "scenario": scenario,
                                                   "theme": theme, "probeCount": probes.count]

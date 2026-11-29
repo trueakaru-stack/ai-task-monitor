@@ -3,6 +3,13 @@ import SwiftUI
 
 @MainActor
 enum SnapshotRenderer {
+    static func taskListScroller(in view: NSView) -> NSScrollView? {
+        if let probe = view as? OverlayScrollerProbe.Probe, probe.identifiesTaskList {
+            return probe.enclosingScrollView
+        }
+        return view.subviews.lazy.compactMap { taskListScroller(in: $0) }.first
+    }
+
     static func run(outputDirectory: URL) -> Int32 {
         let previousAppearance = UserDefaults.standard.object(forKey: "appearanceMode")
         defer {
@@ -208,7 +215,7 @@ enum SnapshotRenderer {
             let views = descendants(hosting)
             let scroll: NSScrollView?
             if tasksEnd {
-                scroll = views.compactMap { $0 as? OverlayScrollerProbe.Probe }.first { $0.alwaysVisible }?.enclosingScrollView
+                scroll = taskListScroller(in: hosting)
             } else {
                 scroll = views.compactMap { $0 as? NSScrollView }.first {
                     ($0.documentView?.bounds.width ?? 0) > $0.contentView.bounds.width + 1

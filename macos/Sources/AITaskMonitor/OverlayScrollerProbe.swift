@@ -4,11 +4,15 @@ import SwiftUI
 /// Keeps native scrolling while choosing the requested trackless indicator style.
 struct OverlayScrollerProbe: NSViewRepresentable {
     var alwaysVisible = false
+    var identifiesTaskList = false
 
-    func makeNSView(context: Context) -> Probe { Probe(frame: .zero, alwaysVisible: alwaysVisible) }
+    func makeNSView(context: Context) -> Probe {
+        Probe(frame: .zero, alwaysVisible: alwaysVisible, identifiesTaskList: identifiesTaskList)
+    }
 
     func updateNSView(_ view: Probe, context: Context) {
         view.alwaysVisible = alwaysVisible
+        view.identifiesTaskList = identifiesTaskList
         view.configure()
     }
 
@@ -22,11 +26,13 @@ struct OverlayScrollerProbe: NSViewRepresentable {
 
     final class Probe: NSView {
         var alwaysVisible: Bool
+        var identifiesTaskList: Bool
         private weak var observedScrollView: NSScrollView?
         private var scrollerStyleObservation: NSKeyValueObservation?
 
-        init(frame: NSRect, alwaysVisible: Bool = false) {
+        init(frame: NSRect, alwaysVisible: Bool = false, identifiesTaskList: Bool = false) {
             self.alwaysVisible = alwaysVisible
+            self.identifiesTaskList = identifiesTaskList
             super.init(frame: frame)
         }
 

@@ -54,11 +54,8 @@ final class NativeWindowCaptureTests: XCTestCase {
         window.orderFrontRegardless()
         defer { window.close() }
 
-        for compact in [false, true] {
-            store.isCompact = compact
-            for (label, appearanceName) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-                window.appearance = NSAppearance(named: appearanceName)
-                try await Task.sleep(nanoseconds: 900_000_000)
+        func capture(_ name: String) async throws {
+                try await Task.sleep(nanoseconds: 400_000_000)
                 host.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
                 let available: SCShareableContent
@@ -100,9 +97,50 @@ final class NativeWindowCaptureTests: XCTestCase {
                     XCTFail("The system capture was empty or could not be encoded")
                     return
                 }
-                let file = output.appendingPathComponent("\(compact ? "compact" : "full")-\(label).png")
+                let file = output.appendingPathComponent(name)
                 try codexAtomicFixtureWrite(png, to: file)
                 print("Native synthetic window capture: \(file.lastPathComponent)")
+        }
+
+        func findField(_ text: String, in view: NSView) -> TruncatingTextField? {
+            if let field = view as? TruncatingTextField, field.stringValue == text { return field }
+            return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
+        }
+
+        for scenario in ["full", "compact", "full-overflow-bottom"] {
+            store.isCompact = scenario == "compact"
+            if scenario == "full-overflow-bottom" {
+                var overflowing = task
+                let more = (3...12).map { number in
+                    CodexAgentDetail(id: "assistant-\(number)", title: "Assistant \(number)",
+                                     activity: "Checking synthetic item \(number)",
+                                     isActive: false, isUnconfirmed: true)
+                }
+                overflowing.codexAgents = agents + more
+                overflowing.codexAgentCount = overflowing.codexAgents?.count
+                store.testReplacePreviewTasks([overflowing])
+            }
+            for (label, appearanceName) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                window.appearance = NSAppearance(named: appearanceName)
+                try await Task.sleep(nanoseconds: 900_000_000)
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if scenario == "full-overflow-bottom" {
+                    let active = try XCTUnwrap(findField("Check data processing", in: host))
+                    let scroll = try XCTUnwrap(active.enclosingScrollView)
+                    let document = try XCTUnwrap(scroll.documentView)
+                    let bottom = document.bounds.height - scroll.contentView.bounds.height
+                    XCTAssertGreaterThan(bottom, 1, "The native capture fixture must overflow")
+                    let y: CGFloat = document.isFlipped ? bottom : 0
+                    scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: y))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                    let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.TracklessScroller)
+                    XCTAssertFalse(scroller.isHidden)
+                    XCTAssertTrue(scroller.isEnabled)
+                    XCTAssertLessThan(scroller.knobProportion, 1)
+                    XCTAssertEqual(scroller.doubleValue, 1, accuracy: 0.01)
+                }
+                try await capture("\(scenario)-\(label).png")
             }
         }
     }
