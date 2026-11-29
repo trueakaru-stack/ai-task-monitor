@@ -7,8 +7,8 @@ if ($errors.Count) { throw 'Unable to parse the application source.' }
 $names = @(
     'Prop', 'Lock-State', 'Find-PriorLifecycle', 'Thread-State', 'Codex-Uncertain',
     'Session-File', 'Session-Workspace', 'Progress-Files', 'Manual-Tasks',
-    'Read-TailText', 'Codex-Plan', 'Codex-TurnStartIndex', 'Codex-ContainsIdentifier', 'Codex-CurrentToolActivity', 'Codex-FigmaCompleted', 'Codex-FirstFigmaCompletion', 'Codex-Activity', 'Read-ObservedCodexTail', 'Codex-ObservedActivity', 'Plan-Progress',
-    'Codex-IndexCandidates', 'Codex-SubagentMetadata', 'Codex-ReadSubagentMetadata', 'Codex-UnindexedCandidates', 'Group-CodexTasks', 'Codex-Tasks', 'Unconfirmed-Tasks', 'Source-Snapshot'
+    'Read-TailText', 'Codex-Plan', 'Codex-TurnStartIndex', 'Codex-ContainsIdentifier', 'Codex-CurrentToolActivity', 'Codex-FigmaCompleted', 'Codex-FirstFigmaCompletion', 'Codex-Activity', 'Read-ObservedCodexTail', 'Codex-ObservedActivity', 'Codex-SafeLastText', 'Codex-ParseLastAgentActivity', 'Codex-LastAgentActivity', 'Confirm-CodexTerminal', 'Plan-Progress',
+    'Codex-IndexCandidates', 'Codex-SubagentMetadata', 'Codex-ReadSubagentMetadata', 'Codex-UnindexedCandidates', 'Group-CodexTasks', 'Codex-Tasks', 'Unconfirmed-Tasks', 'Preserve-CodexTitle', 'Source-Snapshot'
 )
 $definitions = foreach ($name in $names) {
     $node = $ast.Find({ param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name }, $true)

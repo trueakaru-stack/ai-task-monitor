@@ -14,8 +14,8 @@ $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source failed to parse.'}
 $names=@('Prop','Tr','Localized-TaskTitle','Localized-TaskActivity','Localized-CompactTaskActivity','Source-WarningText','Lock-State','Find-PriorLifecycle','Thread-State','Codex-Uncertain','Session-File',
- 'Session-Workspace','Progress-Files','Manual-Tasks','Read-TailText','Codex-Plan','Codex-TurnStartIndex','Codex-ContainsIdentifier','Codex-CurrentToolActivity','Codex-FigmaCompleted','Codex-FirstFigmaCompletion','Codex-Activity','Read-ObservedCodexTail','Codex-ObservedActivity',
- 'Plan-Progress','Codex-IndexCandidates','Codex-SubagentMetadata','Codex-ReadSubagentMetadata','Codex-UnindexedCandidates','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Source-Snapshot')
+ 'Session-Workspace','Progress-Files','Manual-Tasks','Read-TailText','Codex-Plan','Codex-TurnStartIndex','Codex-ContainsIdentifier','Codex-CurrentToolActivity','Codex-FigmaCompleted','Codex-FirstFigmaCompletion','Codex-Activity','Read-ObservedCodexTail','Codex-ObservedActivity','Codex-SafeLastText','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Confirm-CodexTerminal',
+ 'Plan-Progress','Codex-IndexCandidates','Codex-SubagentMetadata','Codex-ReadSubagentMetadata','Codex-UnindexedCandidates','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing monitor function: $name"}
@@ -205,12 +205,12 @@ $record=@{type='response_item';payload=@{type='function_call';name='update_plan'
 Write-Index @((Record 'task-a'))
 $snapshot=Source-Snapshot;$card=@($snapshot.Tasks|Where-Object Id -eq 'task-a')
 Require ($card.Count -eq 1 -and -not $card[0].Active -and $card[0].Status -eq 'Статус не подтверждён' -and
- $card[0].ActivityObserved -and $card[0].Activity -eq 'Synthetic observed action' -and
+ -not $card[0].ActivityObserved -and $card[0].Activity -eq 'Статус не подтверждён' -and
  $null -eq $card[0].Progress -and -not $card[0].PlanConfirmed -and @($card[0].Steps).Count -eq 1) 'A start, message and plan were not retained as unconfirmed.'
 $script:resolvedLanguage='ru'
-Require ((Localized-TaskActivity $card[0]) -ceq 'Статус не подтверждён. Последнее: Synthetic observed action') 'The Russian observed-message label is incorrect.'
+Require ((Localized-TaskActivity $card[0]) -ceq '') 'A past action was displayed in Russian.'
 $script:resolvedLanguage='en'
-Require ((Localized-TaskActivity $card[0]) -ceq 'Status unconfirmed. Last: Synthetic observed action') 'The English observed-message label is incorrect.'
+Require ((Localized-TaskActivity $card[0]) -ceq '') 'A past action was displayed in English.'
 [IO.File]::Delete((Join-Path $lockDirectory 'task-a.lock'))
 $withoutLock=Source-Snapshot
 Require (@($withoutLock.Tasks|Where-Object {$_.Id -eq 'task-a' -and -not $_.Active}).Count -eq 1) 'A missing lock was treated as completion.'
@@ -241,15 +241,15 @@ $legacyItem=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payloa
 Write-Index @((Record $paginatedId),(Record $legacyId))
 $both=Source-Snapshot
 $paged=@($both.Tasks|Where-Object Id -eq $paginatedId);$legacyCard=@($both.Tasks|Where-Object Id -eq $legacyId)
-Require ($paged.Count -eq 1 -and $paged[0].ActivityObserved -and $paged[0].Activity -eq 'Paginated observation' -and -not $paged[0].Active) 'A paginated item with matching thread and turn was not shown as observed.'
-Require ($legacyCard.Count -eq 1 -and $legacyCard[0].ActivityObserved -and $legacyCard[0].Activity -eq 'Legacy message from log' -and -not $legacyCard[0].Active) 'A completed legacy commentary was not shown as an unconfirmed log observation.'
+Require ($paged.Count -eq 1 -and -not $paged[0].ActivityObserved -and $paged[0].Activity -eq 'Статус не подтверждён' -and -not $paged[0].Active) 'A paginated past action was shown as current.'
+Require ($legacyCard.Count -eq 1 -and -not $legacyCard[0].ActivityObserved -and $legacyCard[0].Activity -eq 'Статус не подтверждён' -and -not $legacyCard[0].Active) 'A legacy past action was shown as current.'
 $pendingLegacy=@{timestamp=[DateTime]::UtcNow.AddHours(-1).ToString('o');type='event_msg';payload=@{type='agent_message';phase='commentary';message='Delayed legacy message'}}|ConvertTo-Json -Compress
 [IO.File]::AppendAllText($legacy,$pendingLegacy,[Text.UTF8Encoding]::new($false))
 $pendingSnapshot=Source-Snapshot;$pendingCard=@($pendingSnapshot.Tasks|Where-Object Id -eq $legacyId)
-Require ($pendingCard.Count -eq 1 -and $pendingCard[0].Activity -eq 'Legacy message from log') 'An incomplete final line was treated as a finished commentary.'
+Require ($pendingCard.Count -eq 1 -and $pendingCard[0].Activity -eq 'Статус не подтверждён') 'An incomplete record was shown as current activity.'
 [IO.File]::AppendAllText($legacy,"`n",[Text.UTF8Encoding]::new($false))
 $delayedSnapshot=Source-Snapshot;$delayedCard=@($delayedSnapshot.Tasks|Where-Object Id -eq $legacyId)
-Require ($delayedCard.Count -eq 1 -and $delayedCard[0].Activity -eq 'Delayed legacy message' -and -not $delayedCard[0].Active -and $delayedCard[0].Status -eq 'Статус не подтверждён') 'A delayed completed record was misrepresented or lost.'
+Require ($delayedCard.Count -eq 1 -and $delayedCard[0].Activity -eq 'Статус не подтверждён' -and -not $delayedCard[0].Active -and $delayedCard[0].Status -eq 'Статус не подтверждён') 'A delayed completed record was shown as current.'
 $wrongId='00000000-0000-0000-0000-000000000301';$wrongTurn='00000000-0000-0000-0000-000000000302'
 $wrongPath=New-Session $wrongId $wrongTurn
 $wrongMeta=@{type='session_meta';payload=@{id='different-session'}}|ConvertTo-Json -Compress
@@ -318,7 +318,7 @@ try{
  $noIndex=Source-Snapshot
  $card=@($noIndex.Tasks|Where-Object Id -eq $noIndexId)
  Require ($card.Count -eq 1 -and -not $card[0].Active -and $card[0].Status -eq 'Статус не подтверждён' -and
-  $card[0].TitleGenerated -and $card[0].Title -ceq 'Задача Codex' -and $card[0].ActivityObserved -and
+  $card[0].TitleGenerated -and $card[0].Title -ceq 'Задача Codex' -and -not $card[0].ActivityObserved -and
   $noIndex.CodexIncomplete) 'An unindexed CLI session was lost, confirmed, or not marked partial.'
  $script:resolvedLanguage='en'
  Require ((Localized-TaskTitle $card[0]) -ceq 'Codex task') 'The generated Codex title was not translated.'
@@ -327,18 +327,18 @@ try{
  $script:resolvedLanguage='ru'
  Require ((Localized-TaskTitle $card[0]) -ceq 'Задача Codex') 'The generated Russian Codex title was changed.'
  $observed=[PSCustomObject]@{Provider='codex';Status='Статус не подтверждён';ActivityObserved=$true;Activity='Проверяю окно'}
- Require ((Localized-CompactTaskActivity $observed) -ceq 'Статус не подтверждён. Последнее: Проверяю окно' -and
-  (Localized-TaskActivity $observed) -ceq 'Статус не подтверждён. Последнее: Проверяю окно') 'Compact activity lost uncertainty or changed the expanded text.'
- Require ((Source-WarningText @('Codex') @() @() $true) -ceq 'Список задач Codex может быть неполным' -and
+ Require ((Localized-CompactTaskActivity $observed) -ceq '' -and
+  (Localized-TaskActivity $observed) -ceq '') 'A past action was shown as current.'
+ Require ((Source-WarningText @('Codex') @() @() $true) -ceq '' -and
   (Source-WarningText @('Codex') @() @('Codex') $false) -ceq 'Часть данных недоступна: Codex') 'Codex coverage and read failures were conflated in Russian.'
  Require ((Source-WarningText @('Codex') @() @('Codex') $false $true) -ceq '' -and
-  (Source-WarningText @('Codex') @() @() $true $true) -ceq 'Список задач Codex может быть неполным' -and
+  (Source-WarningText @('Codex') @() @() $true $true) -ceq '' -and
   (Source-WarningText @('Codex') @() @() $false $true) -ceq 'Нет данных от Codex') 'Compact mode hid a different Codex warning or retained its partial-data warning.'
  Require ((Source-WarningText @('Codex','DeepSeek Harness') @() @('Codex','DeepSeek Harness') $false $true) -ceq 'Часть данных недоступна: DeepSeek Harness' -and
   (Source-WarningText @('Codex','DeepSeek Harness') @() @('Codex','DeepSeek Harness') $false) -ceq 'Часть данных недоступна: Codex, DeepSeek Harness') 'Compact filtering changed another source or the expanded warning.'
  $script:resolvedLanguage='en'
- Require ((Localized-CompactTaskActivity $observed) -ceq 'Status unconfirmed. Last: Проверяю окно') 'Compact activity did not preserve the source language or uncertainty.'
- Require ((Source-WarningText @('Codex') @() @() $true) -ceq 'The Codex task list may be incomplete' -and
+ Require ((Localized-CompactTaskActivity $observed) -ceq '') 'An old action was shown as current.'
+ Require ((Source-WarningText @('Codex') @() @() $true) -ceq '' -and
   (Source-WarningText @('Codex') @() @('Codex') $false) -ceq 'Some data is unavailable: Codex') 'Codex coverage and read failures were conflated in English.'
  Require ((Source-WarningText @('Codex') @() @('Codex') $false $true) -ceq '' -and
   (Source-WarningText @('Codex','DeepSeek Harness') @() @('Codex','DeepSeek Harness') $false $true) -ceq 'Some data is unavailable: DeepSeek Harness') 'Compact source filtering differs in English.'

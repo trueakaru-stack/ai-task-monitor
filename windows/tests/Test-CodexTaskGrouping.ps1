@@ -2,7 +2,7 @@ $ErrorActionPreference='Stop'
 $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source did not parse.'}
-$names=@('Prop','Group-CodexTasks','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks')
+$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-StableHeight','Task-VisualActive','Source-WarningText')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
@@ -16,9 +16,18 @@ function Task([string]$id,[string]$title,[bool]$active=$false,[string]$provider=
 $p='10000000-0000-0000-0000-000000000001';$c1='10000000-0000-0000-0000-000000000002';$c2='10000000-0000-0000-0000-000000000003'
 $grand='10000000-0000-0000-0000-000000000004';$done='10000000-0000-0000-0000-000000000005'
 $parent=Task $p 'Parent' $true;$first=Task $c1 'First';$second=Task $c2 'Second';$nested=Task $grand 'Nested';$finished=Task $done 'Finished'
-$finished|Add-Member NoteProperty TerminalConfirmed $true
+$finished|Add-Member NoteProperty AgentClosed $true
 $links=@{};$links[$p]=[PSCustomObject]@{IsRoot=$true};$links[$c1]=[PSCustomObject]@{ParentThreadId=$p};$links[$c2]=[PSCustomObject]@{ParentThreadId=$p};$links[$grand]=[PSCustomObject]@{ParentThreadId=$c1};$links[$done]=[PSCustomObject]@{ParentThreadId=$c1}
 $titles=@{};$titles[$p]='Parent'
+$idleRoot='20000000-0000-0000-0000-000000000001';$idleAgent='20000000-0000-0000-0000-000000000002'
+$links[$idleRoot]=[PSCustomObject]@{IsRoot=$true};$links[$idleAgent]=[PSCustomObject]@{ParentThreadId=$idleRoot}
+$titles[$idleRoot]='Finished chat'
+$terminations=@{};$terminations[$idleRoot]=$true
+$neighbor=@(Group-CodexTasks @($parent,$first,(Task $idleAgent 'Old assistant')) $links $titles $terminations)
+Require ($neighbor.Count -eq 1 -and $neighbor[0].Id -ceq $p -and $neighbor[0].RelatedAgentCount -eq 1) 'An open assistant revived a confirmed finished chat or hid its active neighbor.'
+$restarted=Task $idleRoot 'Finished chat' $true
+$neighbor=@(Group-CodexTasks @($parent,$first,$restarted,(Task $idleAgent 'Old assistant')) $links $titles $terminations)
+Require ($neighbor.Count -eq 2 -and @($neighbor|Where-Object {$_.Id -ceq $idleRoot -and $_.Active}).Count -eq 1) 'An old terminal observation hid a new active turn.'
 foreach($ordered in @(@($parent,$first,$second,$nested,$finished,$second),@($second,$finished,$nested,$parent,$first,$second))){
  $grouped=@(Group-CodexTasks $ordered $links $titles)
  Require ($grouped.Count -eq 1 -and $grouped[0].Id -ceq $p -and $grouped[0].RelatedAgentCount -eq 3 -and $grouped[0].RelatedAgentsUnconfirmed) 'Nested, completed or duplicate agents were counted incorrectly.'
@@ -26,6 +35,18 @@ foreach($ordered in @(@($parent,$first,$second,$nested,$finished,$second),@($sec
   $grouped[0].Progress -eq 55 -and $grouped[0].PlanConfirmed -and @($grouped[0].Steps).Count -eq 1 -and
   @($grouped[0].RelatedAgents).Count -eq 3) 'Grouping changed parent data or discarded its related agent records.'
 }
+$genericParent=$parent.PSObject.Copy();$genericParent.Title='Generic task';$genericParent.TitleGenerated=$true
+$resolvedTitle=@(Group-CodexTasks @($genericParent,$first) $links $titles)
+Require ($resolvedTitle.Count -eq 1 -and $resolvedTitle[0].Title -ceq 'Parent' -and -not $resolvedTitle[0].TitleGenerated) 'The verified parent title was lost during grouping.'
+$unknownTitle=@(Group-CodexTasks @($genericParent,$first) $links @{})
+Require ($unknownTitle.Count -eq 1 -and $unknownTitle[0].Title -ceq 'Generic task' -and $unknownTitle[0].TitleGenerated) 'A parent title was invented.'
+$known=[PSCustomObject]@{Id=$p;Title='Known parent';TitleGenerated=$false;ActivityPath='C:\fixture\one';ActivityIdentity='identity-one'}
+$pending=[PSCustomObject]@{Id=$p;Title='Generic task';TitleGenerated=$true;ActivityPath='C:\fixture\one';ActivityIdentity='identity-one'}
+Preserve-CodexTitle $pending $known
+Require ($pending.Title -ceq 'Known parent' -and -not $pending.TitleGenerated) 'A previously verified title was lost during a temporary read.'
+$differentIdentity=[PSCustomObject]@{Id=$p;Title='Generic task';TitleGenerated=$true;ActivityPath='C:\fixture\one';ActivityIdentity='identity-two'}
+Preserve-CodexTitle $differentIdentity $known
+Require ($differentIdentity.TitleGenerated -and $differentIdentity.Title -ceq 'Generic task') 'A title crossed a changed source identity.'
 $through='10000000-0000-0000-0000-000000000006';$links[$through]=[PSCustomObject]@{ParentThreadId=$done}
 $throughCompleted=@(Group-CodexTasks @($parent,$first,$finished,(Task $through 'Descendant')) $links $titles)
 Require ($throughCompleted.Count -eq 1 -and $throughCompleted[0].RelatedAgentCount -eq 2) 'A completed intermediate agent hid its observed descendant or was counted itself.'
@@ -40,12 +61,18 @@ $lastFingerprint=Related-AgentFingerprint $grouped[0]
 $grouped[0].RelatedAgents[0]|Add-Member NoteProperty ActivityIsLast $true -Force
 Require ((Related-AgentFingerprint $grouped[0]) -cne $lastFingerprint) 'Marking a related action as last did not invalidate the display fingerprint.'
 $unconfirmed=-join @(1057,1090,1072,1090,1091,1089,32,1085,1077,32,1087,1086,1076,1090,1074,1077,1088,1078,1076,1105,1085|ForEach-Object {[char]$_})
+$started=[PSCustomObject]@{Active=$false;Paused=$false;Status=$unconfirmed;StartKey='turn:started'}
+$notStarted=[PSCustomObject]@{Active=$false;Paused=$false;Status=$unconfirmed;StartKey=''}
+Require ((Task-VisualActive $started) -and -not (Task-VisualActive $notStarted)) 'A started and an unobserved task were not distinguished.'
+Require ((Source-WarningText @('Codex') @() @() $true) -ceq '' -and (Source-WarningText @('Codex') @() @('Codex') $false)) 'An ordinary coverage limitation or a real read error was misreported.'
 $lastPrefix=-join @(1055,1086,1089,1083,1077,1076,1085,1077,1077,58,32|ForEach-Object {[char]$_})
 $unknownAction=[PSCustomObject]@{Provider='codex';Status=$unconfirmed;Active=$false;Paused=$false;ActivityObserved=$true;Activity='Observed action'}
 $activeAction=[PSCustomObject]@{Provider='codex';Status='running';Active=$true;Paused=$false;ActivityObserved=$false;Activity='Current action'}
-Require ((Related-AgentActivity $unknownAction $true) -ceq ($lastPrefix+'Observed action') -and
- (Related-AgentActivity $unknownAction $false) -ceq ($unconfirmed+'. '+$lastPrefix+'Observed action') -and
+Require ((Related-AgentActivity $unknownAction $true) -ceq '' -and
+ (Related-AgentActivity $unknownAction $false) -ceq '' -and
  (Related-AgentActivity $activeAction $true) -ceq 'Current action') 'Mixed current and unconfirmed agent actions were labelled incorrectly.'
+$unknownAction.ActivityObserved=$false;$unknownAction.Activity=$unconfirmed
+Require ((Related-AgentActivity $unknownAction $false) -ceq '') 'An unknown agent was given a current action.'
 $activeAgent=Task $c1 'Active agent' $true
 $pausedAgent=Task $c2 'Paused agent';$pausedAgent.Paused=$true;$pausedAgent.Status='paused'
 $mixedKnown=@(Group-CodexTasks @($parent,$activeAgent,$pausedAgent) $links $titles)
@@ -55,15 +82,28 @@ Require ($mixedMissingParent.Count -eq 1 -and -not $mixedMissingParent[0].Active
 $mixedUnknown=@(Group-CodexTasks @($parent,$activeAgent,$pausedAgent,$nested) $links $titles)
 Require ($mixedUnknown.Count -eq 1 -and $mixedUnknown[0].RelatedAgentsUnconfirmed) 'An actually unknown agent did not mark the group unconfirmed.'
 $script:resolvedLanguage='en'
-Require ((Localized-TaskTitle $grouped[0]) -ceq 'Parent (3 agents)' -and (Related-AgentStatus $grouped[0]) -ceq 'Agent status unconfirmed') 'The English count or uncertainty label is incorrect.'
+Require ((Localized-TaskTitle $grouped[0]) -ceq 'Parent (3 agents)' -and (Related-AgentStatus $grouped[0]) -ceq '') 'The English count or agent status is incorrect.'
+Require ((Related-AgentActionText $grouped[0]) -ceq '3 agents working') 'The English step action is incorrect.'
+Require (Related-AgentCountAtStep $grouped[0]) 'The count was not assigned to the active plan step.'
+$betweenSteps=$grouped[0].PSObject.Copy();$betweenSteps.Steps=@([PSCustomObject]@{status='done'},[PSCustomObject]@{status='pending'})
+Require (-not (Related-AgentCountAtStep $betweenSteps)) 'The count was assigned to a non-active step.'
+$uncertainPlan=$grouped[0].PSObject.Copy();$uncertainPlan.PlanConfirmed=$false
+Require (-not (Related-AgentCountAtStep $uncertainPlan)) 'The count was assigned to an unconfirmed step.'
+Require ((Compact-StableHeight 180 200 $true 500) -eq 200 -and (Compact-StableHeight 220 200 $true 500) -eq 220 -and
+ (Compact-StableHeight 220 200 $true 200) -eq 200 -and (Compact-StableHeight 160 200 $false 500) -eq 160) 'Compact height was not stable or exceeded available space.'
 $single=$grouped[0].PSObject.Copy();$single.RelatedAgentCount=1
 Require ((Localized-TaskTitle $single) -ceq 'Parent (1 agent)') 'English singular is incorrect.'
+Require ((Related-AgentActionText $single) -ceq '1 agent working') 'The English singular step action is incorrect.'
 $script:resolvedLanguage='ru'
 $agent=-join @(1072,1075,1077,1085,1090|ForEach-Object {[char]$_})
 $agentsFew=$agent+([char]1072);$agentsMany=$agent+([char]1086)+([char]1074)
+$singularVerb=-join @(1056,1072,1073,1086,1090,1072,1077,1090|ForEach-Object {[char]$_})
+$pluralVerb=-join @(1056,1072,1073,1086,1090,1072,1102,1090|ForEach-Object {[char]$_})
 foreach($entry in @(@(1,$agent),@(2,$agentsFew),@(5,$agentsMany),@(11,$agentsMany),@(21,$agent),@(22,$agentsFew))){
  $sample=$grouped[0].PSObject.Copy();$sample.RelatedAgentCount=$entry[0];$sample.RelatedAgentsUnconfirmed=$false
  Require ((Localized-TaskTitle $sample) -ceq ('Parent ('+$entry[0]+' '+$entry[1]+')')) 'Russian agent count inflection is incorrect.'
+ $verb=if($entry[0] -in @(1,21)){$singularVerb}else{$pluralVerb}
+ Require ((Related-AgentActionText $sample) -ceq ($verb+' '+$entry[0]+' '+$entry[1])) 'Russian agent action inflection is incorrect.'
 }
 $missing=@(Group-CodexTasks @($first,$nested) $links $titles)
 Require ($missing.Count -eq 1 -and $missing[0].Id -ceq $p -and $missing[0].Title -ceq 'Parent' -and

@@ -51,6 +51,7 @@
  [switch]$PreviewRelatedAgentsExpanded,
  [switch]$PreviewRelatedAgentsNamedTitle,
  [switch]$PreviewRelatedAgentsLongActivity,
+ [switch]$PreviewRootLastActivity,
  [switch]$PreviewRelatedAgentsShowcase,
  [switch]$PreviewRelatedAgentsSelectClaude,
  [ValidateSet('','partial-data','partial-connection','partial-both','unavailable')][string]$PreviewSourceWarning = '',
@@ -156,6 +157,7 @@ if($PreviewRelatedAgents -and (-not $SnapshotFile -or $PreviewScenario -ne 'plan
 if($PreviewRelatedAgentsExpanded -and -not $PreviewRelatedAgents){throw 'Expanded agent previews require synthetic grouped agents.'}
 if($PreviewRelatedAgentsNamedTitle -and -not $PreviewRelatedAgents){throw 'A named agent preview requires synthetic grouped agents.'}
 if($PreviewRelatedAgentsLongActivity -and (-not $PreviewRelatedAgents -or $CompactMode)){throw 'Long agent activity requires an expanded synthetic agent preview.'}
+if($PreviewRootLastActivity -and ($PreviewActiveTasks -lt 1 -or -not $PreviewOffscreen -or -not $SnapshotFile)){throw 'Root historical activity requires an isolated synthetic preview.'}
 if($PreviewRelatedAgentsShowcase -and -not $PreviewRelatedAgents){throw 'The agent showcase requires synthetic grouped agents.'}
 if($PreviewRelatedAgentsSelectClaude -and (-not $PreviewRelatedAgentsShowcase -or -not $CompactMode)){throw 'Claude selection requires a compact synthetic agent showcase.'}
 if($PreviewRelatedAgentsUiTest -and (-not $PreviewRelatedAgents -or -not $PreviewOffscreen -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_ACTIONS -cne 'true')){throw 'Agent grouping UI checks require a disposable hosted Windows preview.'}
@@ -205,6 +207,7 @@ $script:lastTasks = @()
 $script:lastAllTasks = @()
 $script:lastCodexTasks = @()
 $script:codexSourcePartial = $false
+$script:codexCoverageLimited = $false
 $script:codexTitleReader = $null
 $script:codexRolloutReader = $null
 $script:codexRolloutPaths = @{}
@@ -382,7 +385,7 @@ namespace AITaskMonitor.CodexTitles {
  }
 
  public sealed class CodexParentReference {
-  public string ParentThreadId,AgentNickname,IdentityToken;
+  public string ParentThreadId,AgentNickname,IdentityToken,EdgeStatus;
   public bool Conflict,IsRoot;
  }
  public sealed class RolloutSnapshot {
@@ -486,7 +489,7 @@ namespace AITaskMonitor.CodexTitles {
        !Reader.CanShareRead(database+"-wal") || !Reader.CanShareRead(database+"-shm")) return result;
     using(var sqlite=new Reader.Native()) {
      if(sqlite.Version()<3031000)return result;
-     IntPtr db=IntPtr.Zero,query=IntPtr.Zero; Reader.Native.ProgressFn progress=null;
+     IntPtr db=IntPtr.Zero,query=IntPtr.Zero,edgeQuery=IntPtr.Zero; Reader.Native.ProgressFn progress=null;
      try {
       int rc=sqlite.Open(Reader.Utf8(database),out db,0x00000001|0x00008000|0x01000000,IntPtr.Zero);
       if(rc!=0 || db==IntPtr.Zero || sqlite.ReadOnly(db,Reader.Utf8("main"))!=1)return result;
@@ -495,6 +498,12 @@ namespace AITaskMonitor.CodexTitles {
       sqlite.SetProgress(db,1000,progress,IntPtr.Zero);
       rc=sqlite.Prepare(db,Reader.Utf8("SELECT rollout_path,history_mode,CAST(archived AS TEXT) FROM main.threads WHERE id=?1 LIMIT 2"),-1,out query,IntPtr.Zero);
       if(rc!=0 || query==IntPtr.Zero || sqlite.StatementReadOnly(query)!=1)return result;
+      // Older Codex versions may not have this table. Its absence is not a
+      // closed-agent signal; continue showing the last verified relationship.
+      int edgeRc=sqlite.Prepare(db,Reader.Utf8("SELECT parent_thread_id,status FROM main.thread_spawn_edges WHERE child_thread_id=?1 LIMIT 2"),-1,out edgeQuery,IntPtr.Zero);
+      if(edgeRc!=0 || edgeQuery==IntPtr.Zero || sqlite.StatementReadOnly(edgeQuery)!=1){
+       if(edgeQuery!=IntPtr.Zero)sqlite.Finalize(edgeQuery);edgeQuery=IntPtr.Zero;
+      }
       foreach(string id in ids) {
        if(stop.IsCancellationRequested || clock.ElapsedMilliseconds>=1500)return result;
        if(String.IsNullOrEmpty(id) || id.Length>128)continue;
@@ -505,11 +514,21 @@ namespace AITaskMonitor.CodexTitles {
        if(sqlite.Step(query)!=101)return result;
        CodexParentReference parent;
        if(archived=="0" && (mode=="paginated" || mode=="legacy") && ValidatePath(root,id,path,out parent)){
+        if(edgeQuery!=IntPtr.Zero && parent!=null && !parent.Conflict && !parent.IsRoot){
+         sqlite.Reset(edgeQuery);sqlite.ClearBindings(edgeQuery);
+         if(sqlite.BindText(edgeQuery,1,key,key.Length-1,new IntPtr(-1))==0 && sqlite.Step(edgeQuery)==100){
+          string edgeParent=sqlite.Column(edgeQuery,0), edgeStatus=sqlite.Column(edgeQuery,1);
+          if(sqlite.Step(edgeQuery)==101){
+           if(!String.Equals(edgeParent,parent.ParentThreadId,StringComparison.OrdinalIgnoreCase))parent.Conflict=true;
+           else if(edgeStatus=="open" || edgeStatus=="closed")parent.EdgeStatus=edgeStatus;
+          }
+         }
+        }
         result.Paths[id]=NormalizeLocal(path);if(parent!=null)result.ParentReferences[id]=parent;
        }
       }
       result.Success=true;
-     } finally {if(query!=IntPtr.Zero)sqlite.Finalize(query);if(db!=IntPtr.Zero)sqlite.Close(db);GC.KeepAlive(progress);}
+     } finally {if(edgeQuery!=IntPtr.Zero)sqlite.Finalize(edgeQuery);if(query!=IntPtr.Zero)sqlite.Finalize(query);if(db!=IntPtr.Zero)sqlite.Close(db);GC.KeepAlive(progress);}
     }
    } catch {result.Paths.Clear();result.ParentReferences.Clear();result.Success=false;}
    finally {if(!result.Success){result.Paths.Clear();result.ParentReferences.Clear();}}
@@ -593,9 +612,11 @@ namespace AITaskMonitor.CodexTitles {
    bool hasHint=meta.ContainsKey("parent_thread_id") || meta.ContainsKey("agent_nickname") || meta.ContainsKey("agent_path") ||
                 (source!=null && source.ContainsKey("subagent"));
    if(!hasHint) {
-    string origin=StringValue(meta,"source"),threadSource=StringValue(meta,"thread_source");
+    string origin=StringValue(meta,"source"); object threadSource;
     bool knownOrigin=origin=="cli" || origin=="vscode" || origin=="exec" || origin=="mcp";
-    bool knownThread=threadSource=="user" || threadSource=="agent_created_thread";
+    bool knownThread=!meta.TryGetValue("thread_source",out threadSource) || threadSource==null ||
+                     String.Equals(threadSource as string,"user",StringComparison.Ordinal) ||
+                     String.Equals(threadSource as string,"agent_created_thread",StringComparison.Ordinal);
     return knownOrigin && knownThread ? new CodexParentReference {IsRoot=true} : new CodexParentReference {Conflict=true};
    }
    Guid parentId,childId;
@@ -635,6 +656,7 @@ $script:sourcePartialData = @()
 $script:sourceCodexIncomplete = $false
 $script:compactTaskId = ""
 $script:compactShowProviderLabels = $false
+$script:compactLayoutIds = ''
 $script:taskPriority = @{}
 $script:taskPriorityCounter = 0
 $script:relatedAgentsExpanded = @{}
@@ -717,7 +739,7 @@ try{
  $script:codexCloudController=New-CodexCloudController
  $script:codexCloudModulesAvailable=$true
 }catch{}
-$script:currentVersion='0.2.13'
+$script:currentVersion='0.2.14'
 $script:availableUpdate=$null
 $script:dismissedUpdate=''
 $script:updateRequest=$null
@@ -1226,11 +1248,13 @@ function Tr([string]$text){
      </StackPanel>
     </Grid>
     <Border Grid.Row="1" BorderThickness="0">
+     <ScrollViewer x:Name="CompactContentScroll" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Focusable="False">
      <StackPanel Margin="16,10,16,12">
       <StackPanel x:Name="CompactTasksPanel"/>
       <StackPanel x:Name="CompactDotsPanel" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,0"/>
       <TextBlock x:Name="CompactMoreText" Visibility="Collapsed" Margin="0,6,0,0" FontFamily="Segoe UI Variable Text" FontSize="11.5" Foreground="{DynamicResource TextMuted}"/>
      </StackPanel>
+     </ScrollViewer>
     </Border>
    </Grid>
 
@@ -1627,6 +1651,7 @@ $minimizeButton = $window.FindName("MinimizeButton")
 $taskbarMinimizeButton = $window.FindName("TaskbarMinimizeButton")
 $closeButton = $window.FindName("CloseButton")
 $compactTasksPanel = $window.FindName("CompactTasksPanel")
+$compactContentScroll = $window.FindName("CompactContentScroll")
 $compactDotsPanel = $window.FindName("CompactDotsPanel")
 $compactMoreText = $window.FindName("CompactMoreText")
 $expandButton = $window.FindName("ExpandButton")
@@ -2069,7 +2094,7 @@ function Claude-InstallationState([string]$profile,[string]$appData,[string]$loc
 }
 
 function Update-SourceSettings {
- $codexSourceStatus.Text=Tr $(if($script:sourcePartialData -contains "Codex"){"Часть данных недоступна"}elseif($script:sourceCodexIncomplete){"Статус не подтверждён"}elseif($script:sourceErrors -contains "Codex"){"Нет данных"}elseif(Test-Path -LiteralPath $sessionIndex){"Подключён"}else{"Не найден"})
+ $codexSourceStatus.Text=Tr $(if($script:sourcePartialData -contains "Codex"){"Часть данных недоступна"}elseif($script:sourceErrors -contains "Codex"){"Нет данных"}elseif(Test-Path -LiteralPath $sessionIndex){"Подключён"}else{"Не найден"})
  Update-CodexCloudSourceSettings
  Update-OpenCodeSourceSettings
  Update-KimiSourceSettings
@@ -2498,7 +2523,7 @@ function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
  $lock=if($hasStart){Lock-State (Join-Path $lockDirectory "$id.lock")}else{"missing"}
  if($lock -eq "unavailable"){throw "Codex session lock cannot be checked."}
  $state=if($lifecycle -eq "task_complete"){"completed"}elseif($lifecycle -eq "turn_aborted"){"interrupted"}else{"unknown"}
- return [PSCustomObject]@{State=$state;HasStartMarker=$hasStart;AmbiguousTerminal=($lifecycle -eq 'uncertain_terminal');UpdatedUtc=$file.LastWriteTimeUtc;StartKey=$startKey;StartedUtc=$startedUtc;LockState=$lock}
+ return [PSCustomObject]@{State=$state;HasStartMarker=$hasStart;AmbiguousTerminal=($lifecycle -eq 'uncertain_terminal');UpdatedUtc=$file.LastWriteTimeUtc;ObservedLength=[long]$file.Length;ObservedStamp=[long]$file.LastWriteTimeUtc.Ticks;StartKey=$startKey;StartedUtc=$startedUtc;LockState=$lock}
 }
 
 function Codex-Uncertain([string]$id,$threadState) {
@@ -2543,7 +2568,8 @@ function Update-CodexRolloutPaths($snapshot,$sessions) {
  $script:codexRolloutPaths=$next;$script:codexRolloutSnapshot=$snapshot
 }
 
-function Confirm-CodexTerminal([string]$id,$state,[string]$path) {
+function Confirm-CodexTerminal([string]$id,$state,[string]$path,[string]$identity='') {
+ if([string](Prop $state 'State' '') -notin @('completed','interrupted')){return $false}
  $reader=Get-Variable -Scope Script -Name codexRolloutReader -ErrorAction SilentlyContinue
  if($null -eq $reader){return $true}
  if($null -eq $reader.Value -or -not $script:codexRolloutPaths.ContainsKey($id) -or
@@ -2551,7 +2577,14 @@ function Confirm-CodexTerminal([string]$id,$state,[string]$path) {
     -not $script:codexObservedStarts.ContainsKey($id)){return $false}
  $start=$script:codexObservedStarts[$id]
  if(-not [string]::Equals([string]$start.Path,$path,[StringComparison]::OrdinalIgnoreCase) -or
-    -not $state.StartKey -or [string]$start.StartKey -cne [string]$state.StartKey){return $false}
+    -not $state.StartKey -or [string]$start.StartKey -cne [string]$state.StartKey -or
+    -not $identity -or [string](Prop $start 'Identity' '') -cne $identity){return $false}
+ try{
+  if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return $false}
+  $current=Get-Item -LiteralPath $path -ErrorAction Stop
+  if([long]$current.Length -ne [long](Prop $state 'ObservedLength' -1) -or
+     [long]$current.LastWriteTimeUtc.Ticks -ne [long](Prop $state 'ObservedStamp' 0)){return $false}
+ }catch{return $false}
  $check=if($script:codexTerminalChecks.ContainsKey($id)){$script:codexTerminalChecks[$id]}else{$null}
  if($null -eq $check -or -not [string]::Equals([string]$check.Path,$path,[StringComparison]::OrdinalIgnoreCase) -or
     [string]$check.StartKey -cne [string]$state.StartKey){
@@ -2559,7 +2592,14 @@ function Confirm-CodexTerminal([string]$id,$state,[string]$path) {
   $script:codexTerminalChecks[$id]=$check
  }
  $checked=Prop $script:codexRolloutSnapshot 'CheckedTicks'
- if($null -ne $checked -and $checked.ContainsKey($id) -and [long]$checked[$id] -gt [long]$check.After){return $true}
+ if($null -ne $checked -and $checked.ContainsKey($id) -and [long]$checked[$id] -gt [long]$check.After){
+  try{
+   $current=Get-Item -LiteralPath $path -ErrorAction Stop
+   if([long]$current.Length -eq [long](Prop $state 'ObservedLength' -1) -and [long]$current.LastWriteTimeUtc.Ticks -eq [long](Prop $state 'ObservedStamp' 0) -and
+      [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -ceq $identity){return $true}
+  }catch{}
+  return $false
+ }
  $reader.Value.RefreshSoon($id)
  return $false
 }
@@ -3000,80 +3040,8 @@ function Codex-FirstFigmaCompletion([string[]]$lines,[int]$startIndex,[int]$cand
 }
 
 function Codex-Activity([string]$id) {
- $path = Session-File $id
- if (-not $path) { return "" }
- try {
-  $tail=Read-TailText $path 2097152 $true
-  $lines=$tail -split "`r?`n"; $startIndex=-1; $turnId=""; $latestCommentary=""
-  for($index=$lines.Count-1;$index -ge 0;$index--){
-   $line=$lines[$index]
-   if($line.Length -gt 1048576 -or $line -notmatch '"(task_started|turn_started)"'){continue}
-   try{$record=$line|ConvertFrom-Json -ErrorAction Stop}catch{continue}
-   $payload=Prop $record "payload"
-   if([string](Prop $record "type" "") -eq "event_msg" -and [string](Prop $payload "type" "") -in @("task_started","turn_started")){
-    $startIndex=$index;$turnId=[string](Prop $payload "turn_id" "");break
-   }
-  }
-  $currentTool=Codex-CurrentToolActivity $lines $turnId;$laterAction=$false;$figmaSuppressed=$false
-  if($currentTool){return $currentTool}
-  for($index=$lines.Count-1;$index -gt $startIndex;$index--){
-   $line=$lines[$index]
-   if($figmaSuppressed -and $line -notmatch '"(agent_reasoning|reasoning|Reasoning|commentary|AgentMessage)"'){continue}
-   if($line.Length -gt 1048576 -or $line -notmatch '"(agent_reasoning|reasoning|Reasoning|commentary|item_completed)"'){continue}
-   try{$record=$line|ConvertFrom-Json -ErrorAction Stop}catch{continue}
-   $payload=Prop $record "payload"
-   $recordType=[string](Prop $record "type" ""); $kind=[string](Prop $payload "type" "")
-   $eventTurn=[string](Prop $payload "turn_id" "")
-   if($turnId -and $eventTurn -and $turnId -cne $eventTurn){continue}
-   $eventThread=[string](Prop $payload 'thread_id' '')
-   if($eventThread -and $eventThread -cne $id){continue}
-   $eventRole=[string](Prop $payload 'role' '')
-   if($eventRole -and $eventRole -cne 'assistant'){continue}
-   if($recordType -eq 'event_msg' -and $kind -eq 'item_completed' -and
-      (-not $eventThread -or $eventThread -ceq $id) -and (-not $eventTurn -or $eventTurn -ceq $turnId)){
-    $completedItem=Prop $payload 'item';$completedType=[string](Prop $completedItem 'type' '')
-    if($completedType -notin @('Reasoning','AgentMessage')){
-     $figma=Codex-FigmaCompleted $payload $id $turnId
-     if($null -ne $figma){
-      if(-not $laterAction -and -not $latestCommentary -and (Codex-FirstFigmaCompletion $lines $startIndex $index $figma)){$prefix=if($script:resolvedLanguage -eq 'en'){'Last Figma action: '}else{'Последнее действие в Figma: '};return $prefix+$figma.Description}
-      $figmaSuppressed=$true;$laterAction=$true;continue
-     }
-     $laterAction=$true
-    }
-   }
-   $summary=""
-   if($recordType -eq "event_msg" -and $kind -eq "agent_reasoning"){
-    $summary=[string](Prop $payload "text" "")
-   }elseif(-not $latestCommentary -and $recordType -eq 'event_msg' -and $kind -eq 'agent_message' -and [string](Prop $payload 'phase' '') -eq 'commentary'){
-    $text=[string](Prop $payload 'message' '');if($text.Trim()){$latestCommentary=$text}
-   }elseif($recordType -eq "response_item" -and $kind -eq "reasoning"){
-    foreach($part in @(Prop $payload "summary" @())){
-     if([string](Prop $part "type" "") -eq "summary_text" -and [string](Prop $part "text" "")){$summary=[string](Prop $part "text" "")}
-    }
-   }elseif($recordType -ceq 'event_msg' -and $kind -ceq 'item_completed' -and $turnId -and $eventTurn -ceq $turnId -and $eventThread -ceq $id){
-    $item=Prop $payload "item"
-    if([string](Prop $item "type" "") -eq "Reasoning"){
-     foreach($part in @(Prop $item "summary_text" @())){if($part -is [string] -and $part.Trim()){$summary=[string]$part}}
-    }elseif(-not $latestCommentary -and [string](Prop $item "type" "") -eq "AgentMessage" -and [string](Prop $item "phase" "") -eq "commentary"){
-     $itemRole=[string](Prop $item 'role' '')
-     if(-not $itemRole -or $itemRole -ceq 'assistant'){foreach($part in @(Prop $item "content" @())){if([string](Prop $part "type" "") -eq "Text"){$text=[string](Prop $part "text" "");if($text.Trim()){$latestCommentary=$text}}}}
-    }
-   }elseif(-not $latestCommentary -and $recordType -eq 'response_item' -and $kind -eq "message" -and [string](Prop $payload "phase" "") -eq "commentary" -and [string](Prop $payload 'role' '') -ceq 'assistant'){
-    foreach($part in @(Prop $payload "content" @())){if([string](Prop $part "type" "") -eq "output_text"){$text=[string](Prop $part "text" "");if($text.Trim()){$latestCommentary=$text}}}
-   }
-   if($latestCommentary){return [regex]::Replace($latestCommentary.Trim(),'\s+',' ')}
-   if($summary){
-    $firstLine=@($summary -split "`r?`n" | Where-Object {$_.Trim()} | Select-Object -First 1)
-    if($firstLine.Count -gt 0){
-     $value=$firstLine[0].Trim()
-     if($value -match '^\*\*(?<heading>.+?)\*\*'){$value=$Matches.heading}
-     return [regex]::Replace($value,'\s+',' ')
-    }
-   }
-  }
-  if($latestCommentary){return [regex]::Replace($latestCommentary.Trim(),'\s+',' ')}
- } catch {}
- return ""
+ # Persisted call records cannot prove that an operation is currently executing.
+ return ''
 }
 
 function Read-ObservedCodexTail([string]$path,[string]$id) {
@@ -3117,59 +3085,85 @@ function Read-ObservedCodexTail([string]$path,[string]$id) {
 }
 
 function Codex-ObservedActivity([string]$id,[string]$startKey) {
- $path=Session-File $id
- if(-not $path){return ''}
+ # A retained observation is not a live execution signal.
+ return ''
+}
+
+function Codex-SafeLastText($text,[bool]$requireHeading=$false) {
+ if($text -isnot [string] -or [string]::IsNullOrWhiteSpace($text) -or $text.Length -gt 4096){return ''}
+ # Only user-facing commentary, a concise reasoning summary heading, or the
+ # whitelisted Figma description can reach this filter. Never use tool output,
+ # raw reasoning, source code, or arbitrary tool arguments as a label.
+ if($text -match '(?i)(api[ _-]?key|access[ _-]?token|refresh[ _-]?token|password|secret|private[ _-]?key|authorization|bearer\s+\S|-----BEGIN|[?&](token|code|key)=|\b(sk|ghp|gho|github_pat|xoxb|xoxp)[-_][a-z0-9_-]{12,}|\b[a-f0-9]{40,}\b)'){return ''}
+ $first=@($text -split "`r?`n" | Where-Object {$_.Trim()} | Select-Object -First 1)
+ if(-not $first.Count){return ''}
+ $value=$first[0].Trim()
+ if($requireHeading){if($value -notmatch '^\*\*(?<heading>[^*\r\n]{1,240})\*\*'){return ''};$value=$Matches.heading}
+ elseif($value -match '^\*\*(?<heading>[^*\r\n]{1,240})\*\*'){$value=$Matches.heading}
+ if($value.Length -gt 512){return ''}
+ return [regex]::Replace($value,'\s+',' ')
+}
+
+function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn) {
+ if(-not $id -or -not $turn){return ''}
  try{
-  $tail=Read-ObservedCodexTail $path $id
-  $lines=$tail -split "`r?`n"
-  $turn=if($startKey.StartsWith('turn:',[StringComparison]::Ordinal)){$startKey.Substring(5)}else{''}
-  $currentTool=Codex-CurrentToolActivity $lines $turn
-  if($currentTool){return $currentTool}
-  $startIndex=Codex-TurnStartIndex $lines $turn;$laterAction=$false;$figmaSuppressed=$false
-  for($index=$lines.Count-1;$index -gt $startIndex;$index--){
+  $start=Codex-TurnStartIndex $lines $turn;if($start -lt 0){return ''}
+  $end=$lines.Count
+  for($index=$start+1;$index -lt $lines.Count;$index++){
+   $line=$lines[$index];if($line.Length -gt 1048576 -or $line -notmatch '"(task_complete|turn_complete|turn_aborted)"'){continue}
+   try{$boundary=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{continue}
+   $boundaryPayload=Prop $boundary 'payload';$boundaryTurn=[string](Prop $boundaryPayload 'turn_id' '')
+   if([string](Prop $boundary 'type' '') -ceq 'event_msg' -and [string](Prop $boundaryPayload 'type' '') -in @('task_complete','turn_complete','turn_aborted') -and
+      (-not $boundaryTurn -or $boundaryTurn -ceq $turn)){$end=$index;break}
+  }
+  for($index=$end-1;$index -gt $start;$index--){
    $line=$lines[$index]
-   if($figmaSuppressed -and $line -notmatch '"(Reasoning|AgentMessage|agent_message|commentary)"'){continue}
-   if($line.Length -gt 1048576 -or $line -notmatch '"(item_completed|agent_message|commentary)"'){continue}
-   try{$record=$line|ConvertFrom-Json -ErrorAction Stop}catch{continue}
-   $payload=Prop $record 'payload';$recordType=[string](Prop $record 'type' '');$kind=[string](Prop $payload 'type' '')
-   $message=''
-   $eventThread=[string](Prop $payload 'thread_id' '');$eventTurn=[string](Prop $payload 'turn_id' '')
-   if(($eventThread -and $eventThread -cne $id) -or ($turn -and $eventTurn -and $eventTurn -cne $turn)){continue}
-   $eventRole=[string](Prop $payload 'role' '')
-   if($eventRole -and $eventRole -cne 'assistant'){continue}
-   if($recordType -eq 'event_msg' -and $kind -eq 'item_completed' -and
-      (-not $eventThread -or $eventThread -ceq $id) -and (-not $eventTurn -or $eventTurn -ceq $turn)){
-    $actionItem=Prop $payload 'item';$actionType=[string](Prop $actionItem 'type' '')
-    if($actionType -notin @('Reasoning','AgentMessage')){
-     $figma=Codex-FigmaCompleted $payload $id $turn
-     if($null -ne $figma){
-      if(-not $laterAction -and (Codex-FirstFigmaCompletion $lines $startIndex $index $figma)){$prefix=if($script:resolvedLanguage -eq 'en'){'Last Figma action: '}else{'Последнее действие в Figma: '};return $prefix+$figma.Description}
-      $figmaSuppressed=$true;$laterAction=$true;continue
-     }
-     $laterAction=$true
-    }
-   }
-   if($recordType -eq 'event_msg' -and $kind -eq 'item_completed' -and $turn -and
-      [string](Prop $payload 'thread_id' '') -eq $id -and [string](Prop $payload 'turn_id' '') -ceq $turn){
+   if($line.Length -gt 1048576 -or $line -notmatch '"(item_completed|agent_message|message)"'){continue}
+   try{$record=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{continue}
+   $payload=Prop $record 'payload'
+   $recordType=[string](Prop $record 'type' '');$kind=[string](Prop $payload 'type' '');$text='';$headingOnly=$false
+   if($recordType -ceq 'response_item'){
+    if($kind -cne 'message' -or [string](Prop $payload 'role' '') -cne 'assistant' -or [string](Prop $payload 'phase' '') -cne 'commentary'){continue}
+    $responseThread=[string](Prop $payload 'thread_id' '');$responseTurn=[string](Prop $payload 'turn_id' '')
+    if(($responseThread -and $responseThread -cne $id) -or ($responseTurn -and $responseTurn -cne $turn)){continue}
+    foreach($part in @(Prop $payload 'content' @())){if([string](Prop $part 'type' '') -ceq 'output_text'){$text=[string](Prop $part 'text' '')}}
+   }elseif($recordType -cne 'event_msg' -or
+      [string](Prop $payload 'thread_id' '') -cne $id -or [string](Prop $payload 'turn_id' '') -cne $turn){continue}
+   elseif($kind -ceq 'item_completed'){
     $item=Prop $payload 'item';$itemType=[string](Prop $item 'type' '')
-    if($itemType -eq 'Reasoning'){
-     foreach($part in @(Prop $item 'summary_text' @())){if($part -is [string] -and $part.Trim()){$message=[string]$part}}
-    }elseif($itemType -eq 'AgentMessage' -and [string](Prop $item 'phase' '') -eq 'commentary'){
-     $itemRole=[string](Prop $item 'role' '')
-     if(-not $itemRole -or $itemRole -ceq 'assistant'){foreach($part in @(Prop $item 'content' @())){if([string](Prop $part 'type' '') -eq 'Text'){$message=[string](Prop $part 'text' '')}}}
+    if($itemType -ceq 'Reasoning'){
+     $headingOnly=$true;foreach($part in @(Prop $item 'summary_text' @())){if($part -is [string] -and $part.Trim()){$text=$part}}
+    }elseif($itemType -ceq 'AgentMessage' -and [string](Prop $item 'phase' '') -ceq 'commentary'){
+     foreach($part in @(Prop $item 'content' @())){if([string](Prop $part 'type' '') -cin @('Text','text','output_text')){$text=[string](Prop $part 'text' '')}}
+    }elseif($itemType -ceq 'McpToolCall'){
+     $figma=Codex-FigmaCompleted $payload $id $turn;if($null -ne $figma){$text=[string]$figma.Description}
     }
-   }elseif($recordType -eq 'event_msg' -and $kind -eq 'agent_message' -and [string](Prop $payload 'phase' '') -eq 'commentary'){
-    $message=[string](Prop $payload 'message' '')
-   }elseif($recordType -eq 'response_item' -and $kind -eq 'message' -and [string](Prop $payload 'role' '') -ceq 'assistant' -and [string](Prop $payload 'phase' '') -eq 'commentary'){
-    foreach($part in @(Prop $payload 'content' @())){if([string](Prop $part 'type' '') -eq 'output_text'){$message=[string](Prop $part 'text' '')}}
-   }
-   if($message){
-    $first=@($message -split "`r?`n"|Where-Object {$_.Trim()}|Select-Object -First 1)
-    if($first.Count){$value=$first[0].Trim();if($value -match '^\*\*(?<heading>.+?)\*\*'){$value=$Matches.heading};return [regex]::Replace($value,'\s+',' ')}
-   }
+   }elseif($kind -ceq 'agent_message' -and [string](Prop $payload 'phase' '') -ceq 'commentary'){$text=[string](Prop $payload 'message' '')}
+   $safe=Codex-SafeLastText $text $headingOnly;if($safe){return $safe}
   }
  }catch{}
  return ''
+}
+
+function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expectedPath,[string]$identity,$version) {
+ if(-not $startKey.StartsWith('turn:',[StringComparison]::Ordinal) -or -not $expectedPath -or -not $identity){return ''}
+ $turn=$startKey.Substring(5);if(-not $turn){return ''}
+ $path=Session-File $id
+ if(-not [string]::Equals($path,$expectedPath,[StringComparison]::OrdinalIgnoreCase)){return ''}
+ try{
+  if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return ''}
+  if($null -eq (Get-Variable -Scope Script -Name codexLastAgentCache -ErrorAction SilentlyContinue)){$script:codexLastAgentCache=@{}}
+  $length=[long](Prop $version 'FileLength' -1);$written=[long](Prop $version 'LastWriteUtcTicks' 0)
+  $cached=$script:codexLastAgentCache[$id]
+  if($null -ne $cached -and $length -ge 0 -and $written -gt 0 -and $cached.StartKey -ceq $startKey -and
+     $cached.Path -ceq $path -and $cached.Identity -ceq $identity -and $cached.Length -eq $length -and $cached.Written -eq $written){return [string]$cached.Value}
+  $lines=(Read-ObservedCodexTail $path $id) -split "`r?`n"
+  $last=Codex-ParseLastAgentActivity $lines $id $turn
+  if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return ''}
+  if($script:codexLastAgentCache.Count -ge 256){$script:codexLastAgentCache.Clear()}
+  if($length -ge 0 -and $written -gt 0){$script:codexLastAgentCache[$id]=[PSCustomObject]@{Path=$path;Identity=$identity;StartKey=$startKey;Length=$length;Written=$written;Value=$last}}
+  return $last
+ }catch{return ''}
 }
 
 function Plan-Progress($steps, [int]$fallback) {
@@ -3184,6 +3178,13 @@ function Codex-IndexCandidates {
  $needed=New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
  foreach($id in @($script:observedCodex.Keys)){
   if([string]$id -match '^[A-Za-z0-9_-]{1,128}$'){[void]$needed.Add([string]$id)}
+ }
+ $priorTasks=Get-Variable -Scope Script -Name lastCodexTasks -ErrorAction SilentlyContinue
+ if($null -ne $priorTasks){
+  foreach($task in @($priorTasks.Value)){
+   $id=[string](Prop $task 'Id' '')
+   if([string](Prop $task 'AgentNickname' '') -and $id -match '^[A-Za-z0-9_-]{1,128}$'){[void]$needed.Add($id)}
+  }
  }
  if(Test-Path -LiteralPath $lockDirectory -PathType Container -ErrorAction Stop){
   foreach($lock in Get-ChildItem -LiteralPath $lockDirectory -File -Filter '*.lock' -ErrorAction Stop){
@@ -3402,13 +3403,13 @@ function Codex-UnindexedCandidates([bool]$HasIndexedHistory=$false) {
  return $items
 }
 
-function Group-CodexTasks($tasks,$links,$titles) {
+function Group-CodexTasks($tasks,$links,$titles,$confirmedTerminations=@{}) {
  $uuid='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
  $local=@{};$other=New-Object 'Collections.Generic.List[object]'
  foreach($task in @($tasks)){
   $id=[string](Prop $task 'Id' '')
   if([string](Prop $task 'Provider' '') -cne 'codex' -or [string](Prop $task 'Source' '') -ceq 'Codex Cloud' -or $id -notmatch $uuid){$other.Add($task);continue}
-  if([bool](Prop $task 'TerminalConfirmed' $false)){continue}
+  if([bool](Prop $task 'AgentClosed' $false)){continue}
   if(-not $local.ContainsKey($id)){$local[$id]=$task}
  }
  $groups=@{};$members=@{};$resolvedRoots=@{};$invalidChains=@{}
@@ -3432,10 +3433,21 @@ function Group-CodexTasks($tasks,$links,$titles) {
   if(-not $groups.ContainsKey($cursor)){$groups[$cursor]=@{}}
   $groups[$cursor][$id]=$true;$members[$id]=$cursor
  }
+ $hiddenRoots=@{}
+ foreach($root in @($groups.Keys)){
+  if($null -ne $confirmedTerminations -and $confirmedTerminations.ContainsKey($root) -and [bool]$confirmedTerminations[$root]){
+   # A current active root wins over a stale terminal observation.
+   if(-not $local.ContainsKey($root) -or -not [bool](Prop $local[$root] 'Active' $false)){$hiddenRoots[$root]=$true}
+  }
+ }
  $result=New-Object 'Collections.Generic.List[object]'
  foreach($id in @($local.Keys)){
-  if($members.ContainsKey($id)){continue}
+  if($members.ContainsKey($id) -or $hiddenRoots.ContainsKey($id)){continue}
   $task=$local[$id]
+  if([bool](Prop $task 'TitleGenerated' $false) -and $titles.ContainsKey($id)){
+   $knownTitle=[string]$titles[$id]
+   if(-not [string]::IsNullOrWhiteSpace($knownTitle) -and $knownTitle -cne 'Guardian review'){$task=$task.PSObject.Copy();$task.Title=$knownTitle;$task.TitleGenerated=$false}
+  }
   if($groups.ContainsKey($id)){
    $task=$task.PSObject.Copy();$unknown=$false
    $agentIds=[string[]]@($groups[$id].Keys);[Array]::Sort($agentIds,[StringComparer]::OrdinalIgnoreCase)
@@ -3446,7 +3458,7 @@ function Group-CodexTasks($tasks,$links,$titles) {
   $result.Add($task)
  }
  foreach($parent in @($groups.Keys)){
-  if($local.ContainsKey($parent)){continue}
+  if($local.ContainsKey($parent) -or $hiddenRoots.ContainsKey($parent)){continue}
   $title=if($titles.ContainsKey($parent)){[string]$titles[$parent]}else{''};$generated=([string]::IsNullOrWhiteSpace($title) -or $title -ceq 'Guardian review')
   if($generated){$title='Задача Codex'}
   $agentIds=[string[]]@($groups[$parent].Keys);[Array]::Sort($agentIds,[StringComparer]::OrdinalIgnoreCase)
@@ -3460,6 +3472,7 @@ function Group-CodexTasks($tasks,$links,$titles) {
 
 function Codex-Tasks {
  $script:codexSourcePartial=$false
+ $script:codexCoverageLimited=$false
  $script:codexDiscoveryFailed=$false
  $script:codexTerminated=@{}
  $script:codexUnconfirmedEndings=@{}
@@ -3472,9 +3485,9 @@ function Codex-Tasks {
   if(@($script:lastCodexTasks).Count -gt 0){throw 'Codex source is unavailable.'}
   return @()
  }
- # Local journals and lock-file presence do not establish a complete set of
- # current tasks, even when all of the readable events are well formed.
- $script:codexSourcePartial=$true
+ # Local journals do not prove coverage of all live tasks. Keep this separate
+ # from an actual source read failure so ordinary refreshes are not errors.
+ $script:codexCoverageLimited=$true
  $sessions=@()
  if($indexAvailable){$sessions=@(Codex-IndexCandidates)}
  $indexed=@{}
@@ -3494,6 +3507,7 @@ function Codex-Tasks {
   $sessions+=@($candidate)
   $script:unindexedPaths[$id]=[string]$candidate.path
  }
+ $script:codexSourcePartial=[bool]$script:codexDiscoveryFailed
  $rolloutReader=Get-Variable -Scope Script -Name codexRolloutReader -ErrorAction SilentlyContinue
  $snapshot=$null
  if($null -ne $rolloutReader){
@@ -3507,7 +3521,7 @@ function Codex-Tasks {
   Update-CodexRolloutPaths $snapshot $sessions
  }
  $codexTitles=$null
- $parentTitles=@{};$subagentRefs=@{};$groupLinks=@{};$activityIdentities=@{}
+ $parentTitles=@{};$subagentRefs=@{};$groupLinks=@{};$activityIdentities=@{};$activityVersions=@{}
  $verifiedReferences=Prop $snapshot 'ParentReferences'
  $identityObserver=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
  $verifiedPaths=Prop $snapshot 'Paths'
@@ -3521,7 +3535,7 @@ function Codex-Tasks {
   if($null -ne $identityObserver -and $null -ne $identityObserver.Value -and $null -ne $verifiedPaths -and $verifiedPaths.ContainsKey($parentId)){
    try{
     $check=$identityObserver.Value.Snapshot($parentId,[string]$verifiedPaths[$parentId])
-    if([bool]$check.BaselineReady -and [string]$check.IdentityToken){$activityIdentities[$parentId]=[string]$check.IdentityToken}
+    if([bool]$check.BaselineReady -and [string]$check.IdentityToken){$activityIdentities[$parentId]=[string]$check.IdentityToken;$activityVersions[$parentId]=$check}
    }catch{}
   }
   if($null -ne $verifiedReferences -and $verifiedReferences.ContainsKey($parentId)){
@@ -3602,7 +3616,27 @@ function Codex-Tasks {
   if([string]::IsNullOrWhiteSpace($title)){$title='Задача Codex';$titleGenerated=$true}
   $unindexed=[bool](Prop $session 'unindexed' $false)
   if($title -eq "Guardian review"){continue}
+  $agentLink=if($groupLinks.ContainsKey($id) -and -not [bool](Prop $groupLinks[$id] 'Conflict' $false)){$groupLinks[$id]}else{$null}
+  if($null -ne $agentLink -and [string](Prop $agentLink 'EdgeStatus' '') -ceq 'closed'){$script:codexTerminated[$id]=$true;continue}
   $threadState = Thread-State $id $unindexed
+  $agentPath=if($null -ne $verifiedPaths -and $verifiedPaths.ContainsKey($id)){[string]$verifiedPaths[$id]}else{''}
+  $agentIdentity=if($activityIdentities.ContainsKey($id)){$activityIdentities[$id]}else{''}
+  $knownAgent=$null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false) -and [string](Prop $agentLink 'EdgeStatus' '') -ceq 'open'
+  if(-not $knownAgent -and $null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false) -and $agentPath -and $agentIdentity){
+   foreach($previous in @($script:lastCodexTasks)){
+    if([string](Prop $previous 'Id' '') -ceq $id -and [bool](Prop $previous 'AgentKnownOpen' $false) -and
+       [string]::Equals([string](Prop $previous 'ActivityPath' ''),$agentPath,[StringComparison]::OrdinalIgnoreCase) -and
+       [string](Prop $previous 'ActivityIdentity' '') -ceq $agentIdentity){$knownAgent=$true;break}
+   }
+  }
+  if($knownAgent -and $threadState.State -in @('completed','interrupted')){
+   # A completed turn does not close its assistant. Keep the verified member
+   # in the count without presenting its previous action as current.
+   $agentStart=[string](Prop $threadState 'StartKey' '')
+   $agentLast=if($agentPath -and $agentIdentity){Codex-LastAgentActivity $id $agentStart $agentPath $agentIdentity $activityVersions[$id]}else{''}
+   $items.Add([PSCustomObject]@{Id=$id;Title=$title;TitleGenerated=$titleGenerated;Activity='';AgentLastActivity=$agentLast;AgentKnownOpen=$true;ActivityGenerated=$true;ActivityObserved=$false;ActivityPath=$agentPath;ActivityIdentity=$agentIdentity;Active=$false;Paused=$false;Progress=$null;ProgressKind='none';ProgressBasis='task';Provider='codex';ProviderName='Codex';Status='Статус не подтверждён';Updated=[DateTime]::MinValue;Started=[DateTime]::MinValue;StartKey='';Steps=@();Source='Оценка активности';PlanConfirmed=$false;AgentNickname=[string](Prop $agentLink 'AgentNickname' '')})
+   continue
+  }
   $recentObserved=$false;$currentPath=''
   if($null -ne $rolloutReader){
    $currentPath=Session-File $id
@@ -3625,14 +3659,25 @@ function Codex-Tasks {
     [void]$script:codexObservedStarts.Remove($id);[void]$script:codexTerminalChecks.Remove($id)
    }
    if($threadState.State -in @('completed','interrupted') -or [bool](Prop $threadState 'AmbiguousTerminal' $false)){
-    # A database path and a matching historical turn do not establish that a
-    # newer rollout has not taken over. Keep any previously seen card unknown.
+    $sourceIdentity=if($activityIdentities.ContainsKey($id)){$activityIdentities[$id]}else{''}
+    if($threadState.State -in @('completed','interrupted') -and $sourceIdentity -and (Confirm-CodexTerminal $id $threadState $currentPath $sourceIdentity)){
+     $script:codexTerminated[$id]=$true
+     $openChild=$false
+     foreach($reference in @($groupLinks.Values)){
+      if(-not [bool](Prop $reference 'Conflict' $false) -and [string](Prop $reference 'ParentThreadId' '') -ceq $id -and [string](Prop $reference 'EdgeStatus' '') -cne 'closed'){$openChild=$true;break}
+     }
+     if($openChild){$script:observedCodex[$id]=$true}else{[void]$script:observedCodex.Remove($id);[void]$script:codexObservedStarts.Remove($id);[void]$script:codexTerminalChecks.Remove($id)}
+     continue
+    }
+    # Until both the same turn/file identity and a later database lookup are
+    # verified, a terminal does not prove that a newer rollout is absent.
     if(-not ($recentObserved -and $threadState.State -eq 'unknown' -and [bool](Prop $threadState 'AmbiguousTerminal' $false))){
      $script:codexUnconfirmedEndings[$id]=$true
      continue
     }
    }elseif($currentPath -and $threadState.State -eq 'unknown' -and $threadState.HasStartMarker -and $threadState.StartKey){
-    $script:codexObservedStarts[$id]=[PSCustomObject]@{Path=$currentPath;StartKey=[string]$threadState.StartKey}
+    $startIdentity=if($activityIdentities.ContainsKey($id) -and $script:codexRolloutPaths.ContainsKey($id)){$activityIdentities[$id]}else{''}
+    $script:codexObservedStarts[$id]=[PSCustomObject]@{Path=$currentPath;StartKey=[string]$threadState.StartKey;Identity=$startIdentity}
     [void]$script:codexTerminalChecks.Remove($id)
    }
   }
@@ -3692,7 +3737,7 @@ function Codex-Tasks {
   $activity = if($uncertain){
    $observed=if($observationOnly){''}else{Codex-ObservedActivity $id $startKey}
    if($observed){$activityObserved=$true;$activityGenerated=$false;$observed}else{"Статус не подтверждён"}
-  }elseif($running){$currentActivity=Codex-Activity $id;if($currentActivity){$currentActivity}else{$activityGenerated=$true;"Выполняется"}}else{""}
+  }elseif($running){$currentActivity=Codex-Activity $id;if($currentActivity){$currentActivity}else{$activityGenerated=$true;''}}else{""}
   if($unindexed -and -not $running -and -not $paused -and $status -notin @('Статус не подтверждён','Ожидает подтверждения')){
    $oldPath=[string]$script:unindexedPaths[$id];[void]$script:unindexedPaths.Remove($id)
    foreach($cacheName in @('lifecycleState','planCache')){$item=Get-Variable -Scope Script -Name $cacheName -ErrorAction SilentlyContinue;if($null -ne $item -and $null -ne $item.Value -and $oldPath){[void]$item.Value.Remove($oldPath)}}
@@ -3700,7 +3745,11 @@ function Codex-Tasks {
   $agentNickname=if($groupLinks.ContainsKey($id) -and -not [bool](Prop $groupLinks[$id] 'Conflict' $false)){[string](Prop $groupLinks[$id] 'AgentNickname' '')}else{''}
   $activityPath=if($currentPath -and $script:codexRolloutPaths.ContainsKey($id) -and [string]::Equals([string]$script:codexRolloutPaths[$id],$currentPath,[StringComparison]::OrdinalIgnoreCase)){$currentPath}else{''}
   $activityIdentity=if($activityPath -and $activityIdentities.ContainsKey($id)){$activityIdentities[$id]}else{''}
-  $items.Add([PSCustomObject]@{ Id=$id; Title=$title; TitleGenerated=$titleGenerated; Activity=$activity; ActivityGenerated=$activityGenerated; ActivityObserved=$activityObserved; ActivityPath=$activityPath; ActivityIdentity=$activityIdentity; Active=$running; Paused=$paused; Progress=$progress; ProgressKind=$progressKind; ProgressBasis=$progressBasis; Provider="codex"; ProviderName="Codex"; Status=$status; Updated=$updated; Started=$started; StartKey=$startKey; Steps=$steps; Source=$source; PlanConfirmed=$planConfirmed; AgentNickname=$agentNickname })
+  $lastAvailable=if($activityPath -and $activityIdentity){Codex-LastAgentActivity $id $startKey $activityPath $activityIdentity $activityVersions[$id]}else{''}
+  $isAgent=$null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false)
+  $agentLast=if($isAgent){$lastAvailable}else{''};$taskLast=if($isAgent){''}else{$lastAvailable}
+  $agentKnownOpen=$isAgent -and ($knownAgent -or [bool](Prop $threadState 'HasStartMarker' $false))
+  $items.Add([PSCustomObject]@{ Id=$id; Title=$title; TitleGenerated=$titleGenerated; Activity=$activity; TaskLastActivity=$taskLast; AgentLastActivity=$agentLast; AgentKnownOpen=$agentKnownOpen; ActivityGenerated=$activityGenerated; ActivityObserved=$activityObserved; ActivityPath=$activityPath; ActivityIdentity=$activityIdentity; Active=$running; Paused=$paused; Progress=$progress; ProgressKind=$progressKind; ProgressBasis=$progressBasis; Provider="codex"; ProviderName="Codex"; Status=$status; Updated=$updated; Started=$started; StartKey=$startKey; Steps=$steps; Source=$source; PlanConfirmed=$planConfirmed; AgentNickname=$agentNickname })
  }
  if($null -ne $codexTitles){foreach($parentId in @($codexTitles.Keys)){$parentTitle=[string]$codexTitles[$parentId];if(-not $parentTitles.ContainsKey($parentId) -and $parentTitle -cne 'Guardian review'){$parentTitles[$parentId]=$parentTitle}}}
  $script:codexGroupLinks=$groupLinks;$script:codexGroupTitles=$parentTitles
@@ -3807,33 +3856,40 @@ function Claude-Tasks {
  return @($items|Sort-Object Updated -Descending)
 }
 
+function Preserve-CodexTitle($task,$prior) {
+ if($null -eq $task -or $null -eq $prior -or -not [bool](Prop $task 'TitleGenerated' $false) -or
+    [bool](Prop $prior 'TitleGenerated' $false) -or [string]::IsNullOrWhiteSpace([string](Prop $prior 'Title' '')) -or
+    [string](Prop $prior 'Title' '') -ceq 'Guardian review' -or
+    -not [string]::Equals([string](Prop $task 'Id' ''),[string](Prop $prior 'Id' ''),[StringComparison]::OrdinalIgnoreCase)){return}
+ $origin=[string](Prop $task 'ActivityPath' '');$identity=[string](Prop $task 'ActivityIdentity' '')
+ if(-not $origin -or -not $identity -or -not [string]::Equals([string](Prop $prior 'ActivityPath' ''),$origin,[StringComparison]::OrdinalIgnoreCase) -or
+    [string](Prop $prior 'ActivityIdentity' '') -cne $identity){return}
+ $task.Title=[string]$prior.Title;$task.TitleGenerated=$false
+}
+
 function Source-Snapshot {
  $codex=@(); $claude=@(); $external=@(); $cloud=@(); $unavailable=New-Object Collections.Generic.List[string]
  $partialConnection=New-Object Collections.Generic.List[string];$partialData=New-Object Collections.Generic.List[string]
- $codexIncomplete=$false
+ $codexIncomplete=$false;$confirmedTerminations=@{}
  try{
   $previousCodex=@($script:lastCodexTasks)
   $codex=@(Codex-Tasks)
   $previousById=@{};foreach($task in $previousCodex){$previousById[[string]$task.Id]=$task}
   foreach($task in $codex){
-   $id=[string]$task.Id;$turn=[string](Prop $task 'StartKey' '')
-   if([string](Prop $task 'Status' '') -ne 'Статус не подтверждён' -or [bool](Prop $task 'ActivityObserved' $false) -or
-      -not $turn -or -not $previousById.ContainsKey($id)){continue}
-   $prior=$previousById[$id]
-   $origin=[string](Prop $task 'ActivityPath' '');$identity=[string](Prop $task 'ActivityIdentity' '')
-   if(-not $origin -or -not $identity -or -not [string]::Equals([string](Prop $prior 'ActivityPath' ''),$origin,[StringComparison]::OrdinalIgnoreCase) -or
-      [string](Prop $prior 'ActivityIdentity' '') -cne $identity -or
-      [string](Prop $prior 'StartKey' '') -cne $turn -or [bool](Prop $prior 'ActivityGenerated' $false) -or
-      -not ([bool](Prop $prior 'Active' $false) -or [bool](Prop $prior 'ActivityObserved' $false) -or [bool](Prop $prior 'ActivityIsLast' $false)) -or
-      [string]::IsNullOrWhiteSpace([string](Prop $prior 'Activity' ''))){continue}
-   $task.Activity=[string]$prior.Activity;$task.ActivityGenerated=$false
-   if($null -eq $task.PSObject.Properties['ActivityIsLast']){$task|Add-Member NoteProperty ActivityIsLast $true}else{$task.ActivityIsLast=$true}
+   $id=[string]$task.Id
+   if(-not [bool](Prop $task 'TitleGenerated' $false) -or -not $previousById.ContainsKey($id)){continue}
+   Preserve-CodexTitle $task $previousById[$id]
   }
   $codexPartial=Get-Variable -Scope Script -Name codexSourcePartial -ErrorAction SilentlyContinue
+  $coverage=Get-Variable -Scope Script -Name codexCoverageLimited -ErrorAction SilentlyContinue
+  if($null -ne $coverage -and [bool]$coverage.Value){$codexIncomplete=$true}
   if($null -ne $codexPartial -and $codexPartial.Value){
+   $codexIncomplete=$false
    [void]$unavailable.Add('Codex')
    $discoveryFailed=Get-Variable -Scope Script -Name codexDiscoveryFailed -ErrorAction SilentlyContinue
-   if($null -ne $discoveryFailed -and [bool]$discoveryFailed.Value){[void]$partialData.Add('Codex')}else{$codexIncomplete=$true}
+   if($null -ne $discoveryFailed -and [bool]$discoveryFailed.Value){[void]$partialData.Add('Codex')}
+  }
+  if($codexIncomplete -or ($null -ne $codexPartial -and $codexPartial.Value)){
    $seenCodex=@{};foreach($task in $codex){$seenCodex[[string]$task.Id]=$true}
    $terminated=Get-Variable -Scope Script -Name codexTerminated -ErrorAction SilentlyContinue
    foreach($task in $previousCodex){
@@ -3852,13 +3908,15 @@ function Source-Snapshot {
    }
   }
   $script:lastCodexTasks=$codex
- }catch{[void]$unavailable.Add("Codex");$codex=@(Unconfirmed-Tasks $script:lastCodexTasks)}
+  $terminalState=Get-Variable -Scope Script -Name codexTerminated -ErrorAction SilentlyContinue
+  if($null -ne $terminalState -and $null -ne $terminalState.Value){$confirmedTerminations=$terminalState.Value}
+ }catch{$codexIncomplete=$false;[void]$unavailable.Add("Codex");$codex=@(Unconfirmed-Tasks $script:lastCodexTasks)}
  $links=Get-Variable -Scope Script -Name codexGroupLinks -ErrorAction SilentlyContinue
  $titles=Get-Variable -Scope Script -Name codexGroupTitles -ErrorAction SilentlyContinue
  $hasRelation=$false
  if($null -ne $links -and $null -ne $links.Value){foreach($reference in $links.Value.Values){if(-not [bool](Prop $reference 'Conflict' $false) -and -not [bool](Prop $reference 'IsRoot' $false)){$hasRelation=$true;break}}}
  if($hasRelation -and $null -ne $titles -and $null -ne $titles.Value){
-  $codex=@(Group-CodexTasks $codex $links.Value $titles.Value)
+  $codex=@(Group-CodexTasks $codex $links.Value $titles.Value $confirmedTerminations)
  }
  try{
   $connectionState=if($ClaudeEventFile){"connected"}else{Claude-ConnectionState}
@@ -4007,9 +4065,8 @@ function Unconfirmed-Tasks($tasks) {
   if(-not $task.Active -and [string](Prop $task "Status" "") -ne "Статус не подтверждён"){continue}
   $copy=$task.PSObject.Copy()
   $copy.Active=$false; $copy.Status="Статус не подтверждён"
-  $keepLast=[string](Prop $copy 'Provider' '') -eq 'codex' -and -not [bool](Prop $copy 'ActivityGenerated' $false) -and
-   -not [string]::IsNullOrWhiteSpace([string](Prop $copy 'Activity' '')) -and
-   ([bool](Prop $task 'Active' $false) -or [bool](Prop $copy 'ActivityObserved' $false) -or [bool](Prop $copy 'ActivityIsLast' $false))
+  foreach($property in @('TaskLastActivity','AgentLastActivity')){if($null -ne $copy.PSObject.Properties[$property]){$copy.$property=''}}
+  $keepLast=$false
   if(-not $keepLast){$copy.Activity="Статус не подтверждён"}
   if($null -eq $copy.PSObject.Properties['ActivityIsLast']){$copy|Add-Member NoteProperty ActivityIsLast ([bool]$keepLast)}else{$copy.ActivityIsLast=[bool]$keepLast}
   if([string](Prop $copy 'Provider' '') -in @('claude','codex')){
@@ -4183,20 +4240,39 @@ function Localized-TaskTitle($task,[switch]$BaseOnly,[switch]$SuffixOnly) {
  return $title+$agentSuffix
 }
 
+function Related-AgentCountAtStep($task) {
+ if([int](Prop $task 'RelatedAgentCount' 0) -le 0 -or -not [bool](Prop $task 'PlanConfirmed' $true) -or
+    [string](Prop $task 'Status' '') -eq 'Статус не подтверждён'){return $false}
+ $active=@(Prop $task 'Steps' @() | Where-Object {[string](Prop $_ 'status' '') -eq 'active'})
+ return $active.Count -eq 1
+}
+
+function Related-AgentActionText($task) {
+ $count=[int](Prop $task 'RelatedAgentCount' 0)
+ if($count -le 0){return ''}
+ $suffix=(Localized-TaskTitle $task -SuffixOnly).Trim()
+ if($suffix.Length -lt 3){return ''}
+ $words=$suffix.Substring(1,$suffix.Length-2)
+ if($script:resolvedLanguage -eq 'en'){return $words+' working'}
+ $lastHundred=$count%100;$lastDigit=$count%10
+ $verb=if($lastDigit -eq 1 -and ($lastHundred -lt 11 -or $lastHundred -gt 14)){'Работает'}else{'Работают'}
+ return $verb+' '+$words
+}
+
 function Related-AgentStatus($task) {
- if(-not [bool](Prop $task 'RelatedAgentsUnconfirmed' $false) -or [int](Prop $task 'RelatedAgentCount' 0) -le 0){return ''}
- if($script:resolvedLanguage -eq 'en'){return 'Agent status unconfirmed'}
- if([int](Prop $task 'RelatedAgentCount' 0) -eq 1){return 'Статус агента не подтверждён'}
- return 'Статус агентов не подтверждён'
+ return ''
 }
 
 function Localized-TaskActivity($task) {
  $activity=[string](Prop $task 'Activity' '')
- if(-not $activity){return ''}
- if([string](Prop $task 'Provider' '') -eq 'codex' -and [string](Prop $task 'Status' '') -eq 'Статус не подтверждён' -and
-    ([bool](Prop $task 'ActivityObserved' $false) -or [bool](Prop $task 'ActivityIsLast' $false))){
-  return (Tr 'Статус не подтверждён. Последнее: ')+$activity
+ if([string](Prop $task 'Provider' '') -eq 'codex'){
+  if($activity -and [string](Prop $task 'Status' '') -ne 'Статус не подтверждён' -and -not [bool](Prop $task 'ActivityIsLast' $false)){return $activity}
+  $last=[string](Prop $task 'TaskLastActivity' '')
+  if($last){return (Tr 'Последнее: ')+$last}
+  return ''
  }
+ if(-not $activity){return ''}
+ if([string](Prop $task 'Status' '') -eq 'Статус не подтверждён' -and $activity -eq 'Статус не подтверждён'){return ''}
  if([bool](Prop $task 'ActivityGenerated' $false) -or [string](Prop $task 'Status' '') -eq 'Статус не подтверждён'){return (Tr $activity)}
  if([string](Prop $task 'Provider' '') -eq 'claude'){
   foreach($prefix in @('Выполняет: ','Завершено: ','Ошибка: ','Добавлен этап: ','Завершён этап: ')){
@@ -4263,7 +4339,7 @@ function Add-LoopWarning($container,$task,[bool]$compact) {
  $container.Children.Add($row)|Out-Null
 }
 
-function Add-Steps($container, $steps, [bool]$hidePlanState=$false) {
+function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null) {
  $all = @($steps)
  if($all.Count -eq 0){
   $empty = Text (Tr "План ещё не опубликован этой задачей") 12.5 $script:palette.Activity
@@ -4279,6 +4355,8 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false) {
   $c2=New-Object Windows.Controls.ColumnDefinition; $c2.Width=New-Object Windows.GridLength(1,"Star")
   $row.ColumnDefinitions.Add($c1); $row.ColumnDefinitions.Add($c2)
   $state=[string](Prop $step "status" "pending")
+  $showAgentCount=$state -eq 'active' -and -not $hidePlanState -and $null -ne $task -and (Related-AgentCountAtStep $task)
+  if($showAgentCount){$c3=New-Object Windows.Controls.ColumnDefinition;$c3.Width=[Windows.GridLength]::Auto;$row.ColumnDefinitions.Add($c3)}
   if($state -eq "active" -and $activeIndex -lt 0){$activeIndex=$stepIndex}
   if($state -eq "pending" -and $pendingIndex -lt 0){$pendingIndex=$stepIndex}
   if($hidePlanState){$state="pending"}
@@ -4297,6 +4375,12 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false) {
   $label=Text $stepTitle 13 $labelColor $labelWeight
   $label.Margin=New-Object Windows.Thickness(4,0,0,0); $label.TextWrapping="NoWrap"; $label.TextTrimming="CharacterEllipsis"; Add-ConditionalHint $label $stepTitle "line"; $label.VerticalAlignment="Center"; [Windows.Controls.Grid]::SetColumn($label,1)
   $row.Children.Add($marker)|Out-Null; $row.Children.Add($label)|Out-Null; $rail.Children.Add($row)|Out-Null
+  if($showAgentCount){$agentButton=New-RelatedAgentButton $task 'expanded' $true;[Windows.Controls.Grid]::SetColumn($agentButton,2);$row.Children.Add($agentButton)|Out-Null}
+  if($showAgentCount){
+   $agentDetails=New-Object Windows.Controls.StackPanel;$agentDetails.Margin=New-Object Windows.Thickness(22,0,0,0)
+   Add-RelatedAgentContent $agentDetails $task
+   if($agentDetails.Children.Count -gt 0){$rail.Children.Add($agentDetails)|Out-Null}
+  }
   $stepIndex++
  }
  $focusIndex=if($activeIndex -ge 0){$activeIndex}elseif($pendingIndex -ge 0){$pendingIndex}else{[Math]::Max(0,$all.Count-2)}
@@ -4321,6 +4405,12 @@ function Refresh-ActivityMotion {
  if($enabled -ne $script:motionEnabled){$script:motionEnabled=$enabled;$script:fingerprint=""}
 }
 
+function Task-VisualActive($task) {
+ if([bool](Prop $task 'Paused' $false)){return $false}
+ if([bool](Prop $task 'Active' $false)){return $true}
+ return [string](Prop $task 'Status' '') -eq 'Статус не подтверждён' -and -not [string]::IsNullOrWhiteSpace([string](Prop $task 'StartKey' ''))
+}
+
 function New-ActivityIndicator([bool]$active) {
  $track=New-Object Windows.Controls.Canvas; $track.Width=16; $track.Height=4; $track.ClipToBounds=$true; $track.IsHitTestVisible=$false; $track.Tag="ActivityIndicator"
  $geometry=New-Object Windows.Media.RectangleGeometry; $geometry.Rect=[Windows.Rect]::new(0,0,4,4); $geometry.RadiusX=2; $geometry.RadiusY=2
@@ -4342,8 +4432,8 @@ function New-ActivityIndicator([bool]$active) {
 
 function New-TaskTitleLine($task,[double]$rightMargin,[bool]$fixedHeight) {
  $baseTitle=Localized-TaskTitle $task -BaseOnly
- $suffix=if($fixedHeight){Localized-TaskTitle $task -SuffixOnly}else{''}
- $displayTitle=if($fixedHeight){Localized-TaskTitle $task}else{$baseTitle}
+ $suffix=if(-not (Related-AgentCountAtStep $task)){Localized-TaskTitle $task -SuffixOnly}else{''}
+ $displayTitle=$baseTitle+$suffix
  $title=Text $baseTitle 16 $script:palette.Primary 'SemiBold'
  $title.TextWrapping='NoWrap';$title.TextTrimming='CharacterEllipsis';$title.MaxWidth=390
  Add-ConditionalHint $title $baseTitle 'line'
@@ -4359,9 +4449,22 @@ function New-TaskTitleLine($task,[double]$rightMargin,[bool]$fixedHeight) {
  $nameColumn=New-Object Windows.Controls.ColumnDefinition;$nameColumn.Width=New-Object Windows.GridLength(1,'Star')
  $countColumn=New-Object Windows.Controls.ColumnDefinition;$countColumn.Width=[Windows.GridLength]::Auto
  $line.ColumnDefinitions.Add($nameColumn);$line.ColumnDefinitions.Add($countColumn)
+ if(-not $fixedHeight){
+  $count=Text $suffix 16 $script:palette.Primary 'SemiBold';$count.TextWrapping='NoWrap';$count.Tag='related-agent-count'
+  [Windows.Controls.Grid]::SetColumn($count,1);$line.Children.Add($title)|Out-Null;$line.Children.Add($count)|Out-Null
+  return $line
+ }
+ $button=New-RelatedAgentButton $task 'expanded'
+ [Windows.Controls.Grid]::SetColumn($button,1)
+ $line.Children.Add($title)|Out-Null;$line.Children.Add($button)|Out-Null
+ return $line
+}
+
+function New-RelatedAgentButton($task,[string]$mode,[bool]$activeStep=$false) {
+ $suffix=if($activeStep){Related-AgentActionText $task}else{Localized-TaskTitle $task -SuffixOnly}
  $id=[string](Prop $task 'Id' '');$expanded=$script:relatedAgentsExpanded.ContainsKey($id)
  $button=New-Object Windows.Controls.Button;$button.Style=$window.Resources['ProviderTabStyle'];$button.Height=22;$button.Padding=New-Object Windows.Thickness(0);$button.Margin=New-Object Windows.Thickness(0);$button.Cursor=[Windows.Input.Cursors]::Hand
- $mode=if($fixedHeight){'expanded'}else{'compact'};$button.Tag=[PSCustomObject]@{Id=$id;Mode=$mode}
+ $button.Tag=[PSCustomObject]@{Id=$id;Mode=$mode}
  $buttonContent=New-Object Windows.Controls.StackPanel;$buttonContent.Orientation='Horizontal'
  $count=Text $suffix 16 $script:palette.Primary 'SemiBold';$count.TextWrapping='NoWrap';$count.Tag='related-agent-count'
  $arrow=New-Object Windows.Shapes.Path;$arrow.Data=[Windows.Media.Geometry]::Parse('M 4,7 L 10,13 L 16,7');$arrow.Width=9;$arrow.Height=6;$arrow.Stretch='Uniform';$arrow.Stroke=Brush $script:palette.Secondary;$arrow.StrokeThickness=1.3;$arrow.StrokeStartLineCap='Round';$arrow.StrokeEndLineCap='Round';$arrow.StrokeLineJoin='Round';$arrow.Margin=New-Object Windows.Thickness(4,0,0,0);$arrow.VerticalAlignment='Center'
@@ -4378,28 +4481,24 @@ function New-TaskTitleLine($task,[double]$rightMargin,[bool]$fixedHeight) {
   if($script:relatedAgentButtons.ContainsKey($key)){[void]$script:relatedAgentButtons[$key].Focus()}
  })
  $script:relatedAgentButtons[$mode+'|'+$id]=$button
- [Windows.Controls.Grid]::SetColumn($button,1)
- $line.Children.Add($title)|Out-Null;$line.Children.Add($button)|Out-Null
- return $line
+ return $button
 }
 
 function Related-ContentHeight($task) {
  $status=if(Related-AgentStatus $task){20}else{0}
  $id=[string](Prop $task 'Id' '');$count=@(Prop $task 'RelatedAgents' @()).Count
- $list=if($count -gt 0 -and $script:relatedAgentsExpanded.ContainsKey($id)){5+[Math]::Min(110,$count*22)}else{0}
+ $list=if($count -gt 0 -and $script:relatedAgentsExpanded.ContainsKey($id) -and -not (Related-AgentCountAtStep $task)){5+[Math]::Min(110,$count*22)}else{0}
  return ($status+$list)
 }
 
 function Related-AgentActivity($agent,[bool]$compact) {
- if([bool](Prop $agent 'Paused' $false)){return (Tr 'На паузе')}
  $active=[bool](Prop $agent 'Active' $false)
- $known=[bool](Prop $agent 'ActivityObserved' $false) -or [bool](Prop $agent 'ActivityIsLast' $false)
- $raw=[string](Prop $agent 'Activity' '')
- if(-not $active -and -not $known){return (Tr 'Статус не подтверждён')}
- if($compact -and -not $active -and $known -and $raw){return (Tr 'Последнее: ')+$raw}
- $activity=Localized-TaskActivity $agent
- if(-not $activity){return (Tr $(if($active){'Выполняется'}else{'Статус не подтверждён'}))}
- return $activity
+ $known=[bool](Prop $agent 'ActivityObserved' $false)
+ if(($active -or $known) -and -not [bool](Prop $agent 'ActivityIsLast' $false)){$activity=Localized-TaskActivity $agent;if($activity){return $activity}}
+ $last=[string](Prop $agent 'AgentLastActivity' '')
+ if(-not $compact -and $last){return (Tr 'Последнее: ')+$last}
+ if([bool](Prop $agent 'Paused' $false)){return (Tr 'На паузе')}
+ return ''
 }
 
 function Add-RelatedAgentContent($container,$task,[bool]$compact=$false) {
@@ -4419,9 +4518,14 @@ function Add-RelatedAgentContent($container,$task,[bool]$compact=$false) {
   $name=[string](Prop $agent 'AgentNickname' '')
   if(-not $name){$name=if($script:resolvedLanguage -eq 'en'){'Agent'}else{'Агент'}}
   $activity=Related-AgentActivity $agent $compact
-  $text=$name+': '+$activity
-  $row=Text $text 12 $script:palette.Activity;$row.Height=22;$row.TextWrapping='NoWrap';$row.TextTrimming='CharacterEllipsis';$row.VerticalAlignment='Center'
-  Add-ConditionalHint $row $text 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($row,'related-agent-action')
+  $row=New-Object Windows.Controls.Grid;$row.Height=22
+  $nameColumn=New-Object Windows.Controls.ColumnDefinition;$nameColumn.Width=[Windows.GridLength]::Auto;$row.ColumnDefinitions.Add($nameColumn)
+  $activityColumn=New-Object Windows.Controls.ColumnDefinition;$activityColumn.Width=[Windows.GridLength]::new(1,[Windows.GridUnitType]::Star);$row.ColumnDefinitions.Add($activityColumn)
+  $nameText=if($activity){$name+':'}else{$name}
+  $nameBlock=Text $nameText 12 $script:palette.Activity;$nameBlock.MaxWidth=140;$nameBlock.TextWrapping='NoWrap';$nameBlock.TextTrimming='CharacterEllipsis';$nameBlock.VerticalAlignment='Center'
+  Add-ConditionalHint $nameBlock $nameText 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($nameBlock,'related-agent-name');$row.Children.Add($nameBlock)|Out-Null
+  $activityBlock=Text $activity 12 $script:palette.Activity;$activityBlock.Margin=New-Object Windows.Thickness(3,0,0,0);$activityBlock.TextWrapping='NoWrap';$activityBlock.TextTrimming='CharacterEllipsis';$activityBlock.VerticalAlignment='Center'
+  [Windows.Controls.Grid]::SetColumn($activityBlock,1);Add-ConditionalHint $activityBlock $activity 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($activityBlock,'related-agent-action');$row.Children.Add($activityBlock)|Out-Null
   $rows.Children.Add($row)|Out-Null
  }
  $scroll.Content=$rows;$container.Children.Add($scroll)|Out-Null
@@ -4432,7 +4536,7 @@ function Add-Card($task) {
  $hideClaudePlanState=([string]$task.Provider -in @("claude","codex") -and (-not [bool](Prop $task "PlanConfirmed" $true) -or [string](Prop $task "Status" "") -eq "Статус не подтверждён"))
  $hasLoopWarning=$null -ne (Get-LoopWarning $task)
  $card=New-Object Windows.Controls.Grid; if($stepCount -gt 0){$card.Height=$(if($script:showProviderLabels){278}else{258})+$(if($hasLoopWarning){64}else{0})+(Related-ContentHeight $task)}; $card.Margin=New-Object Windows.Thickness(0,0,0,12)
- $cardShape=New-Object Windows.Shapes.Path; $cardShape.Fill=Brush $script:palette.Raised; $cardShape.Stroke=Brush $(if($task.Active){$script:palette.CardBorder}else{$script:palette.Border}); $cardShape.StrokeThickness=1; $cardShape.IsHitTestVisible=$false
+ $cardShape=New-Object Windows.Shapes.Path; $cardShape.Fill=Brush $script:palette.Raised; $cardShape.Stroke=Brush $(if(Task-VisualActive $task){$script:palette.CardBorder}else{$script:palette.Border}); $cardShape.StrokeThickness=1; $cardShape.IsHitTestVisible=$false
  $cardContent=New-Object Windows.Controls.Border; $cardContent.Padding=New-Object Windows.Thickness(16,15,16,14)
  $card.Children.Add($cardShape)|Out-Null; $card.Children.Add($cardContent)|Out-Null
  $card.Tag=$cardShape
@@ -4454,21 +4558,21 @@ function Add-Card($task) {
     if([Math]::Abs($card.Height-$nextHeight) -gt 0.25){$card.Height=$nextHeight}
    }).GetNewClosure())
   }
- }else{$activity.Height=34}
+  }elseif($activityText){$activity.Height=34}
  if($activityText){Add-ConditionalHint $activity $activityText "wrap"}
- $activityRow=New-Object Windows.Controls.Grid; $activityRow.Margin=New-Object Windows.Thickness(0,5,14,0)
+ $activityRow=New-Object Windows.Controls.Grid; $activityRow.Margin=if($activityText){New-Object Windows.Thickness(0,5,14,0)}else{New-Object Windows.Thickness(0)}
  $activityMarkColumn=New-Object Windows.Controls.ColumnDefinition; $activityMarkColumn.Width=New-Object Windows.GridLength(22); $activityTextColumn=New-Object Windows.Controls.ColumnDefinition; $activityTextColumn.Width=New-Object Windows.GridLength(1,"Star"); $activityRow.ColumnDefinitions.Add($activityMarkColumn); $activityRow.ColumnDefinitions.Add($activityTextColumn)
- if($activityText){$indicator=New-ActivityIndicator ([bool]$task.Active);$indicator.Margin=New-Object Windows.Thickness(0,7,6,0);$indicator.VerticalAlignment="Top";$indicator.HorizontalAlignment="Left";$activityRow.Children.Add($indicator)|Out-Null}
+ if($activityText){$indicator=New-ActivityIndicator (Task-VisualActive $task);$indicator.Margin=New-Object Windows.Thickness(0,7,6,0);$indicator.VerticalAlignment="Top";$indicator.HorizontalAlignment="Left";$activityRow.Children.Add($indicator)|Out-Null}
  [Windows.Controls.Grid]::SetColumn($activity,1);$activityRow.Children.Add($activity)|Out-Null;$titleStack.Children.Add($activityRow)|Out-Null
  if(-not $CompactMode -and $PreviewActiveTasks -ge 0 -and $null -eq $script:previewHintTarget -and $activityText){$script:previewHintTarget=$activity}
  $progressLabel=Progress-Label $task
  $percent=Text $progressLabel 16 $script:palette.Primary "SemiBold"; $percent.Height=22; $percent.VerticalAlignment="Top"; if($task.ProgressKind -eq "approximate"){$percent.ToolTip=Tr "Приблизительная оценка"}; [Windows.Controls.Grid]::SetColumn($percent,1)
  $header.Children.Add($titleStack)|Out-Null; $header.Children.Add($percent)|Out-Null; $stack.Children.Add($header)|Out-Null
- Add-RelatedAgentContent $stack $task
+ if(-not (Related-AgentCountAtStep $task)){Add-RelatedAgentContent $stack $task}
  Add-LoopWarning $stack $task $false
  if(-not $hideClaudePlanState -and $task.ProgressKind -ne "none" -and $null -ne $task.Progress){$bar=New-Object Windows.Controls.ProgressBar; $bar.Maximum=100; $bar.Value=$task.Progress; $bar.Margin=New-Object Windows.Thickness(0,14,0,0); $stack.Children.Add($bar)|Out-Null}
  if($stepCount -gt 0){
-  Add-Steps $stack $task.Steps $hideClaudePlanState
+  Add-Steps $stack $task.Steps $hideClaudePlanState $task
   $planNote=Plan-StatusNote $task
   $metaText=$(if($planNote){$planNote}else{Tr 'План задачи'})+' · '+(Plan-StepCount $stepCount)
   if($task.Updated -ne [DateTime]::MinValue){$metaText += " · "+$task.Updated.ToString("HH:mm")}
@@ -4492,17 +4596,18 @@ function Add-CompactTask($task) {
  $header.ColumnDefinitions.Add($c1); $header.ColumnDefinitions.Add($c2)
  $title=New-TaskTitleLine $task 10 $false
  $progressLabel=Progress-Label $task
+ if($progressLabel -and (Related-AgentCountAtStep $task)){$progressLabel+=Localized-TaskTitle $task -SuffixOnly}
  $percent=Text $progressLabel 16 $script:palette.Primary "SemiBold"; $percent.VerticalAlignment="Center"; if($task.ProgressKind -eq "approximate"){$percent.ToolTip=Tr "Приблизительная оценка"}
  [Windows.Controls.Grid]::SetColumn($title,0); [Windows.Controls.Grid]::SetColumn($percent,1)
  $header.Children.Add($title)|Out-Null; $header.Children.Add($percent)|Out-Null
  [Windows.Controls.Grid]::SetRow($header,0); $container.Children.Add($header)|Out-Null
 
- $activityText=Localized-CompactTaskActivity $task; if(-not $activityText){$activityText=Tr "Выполняется"}
+ $activityText=Localized-CompactTaskActivity $task
  $activity=Text $activityText 11.5 $script:palette.Activity; $activity.TextWrapping="NoWrap"; $activity.TextTrimming="CharacterEllipsis"; Add-ConditionalHint $activity $activityText "line"; [Windows.Automation.AutomationProperties]::SetName($activity,$activityText)
  [Windows.Automation.AutomationProperties]::SetAutomationId($activity,'compact-task-activity')
  $activityRow=New-Object Windows.Controls.Grid; $activityRow.Margin=New-Object Windows.Thickness(0,2,0,0)
  $activityMarkColumn=New-Object Windows.Controls.ColumnDefinition; $activityMarkColumn.Width=New-Object Windows.GridLength(22); $activityTextColumn=New-Object Windows.Controls.ColumnDefinition; $activityTextColumn.Width=New-Object Windows.GridLength(1,"Star"); $activityRow.ColumnDefinitions.Add($activityMarkColumn); $activityRow.ColumnDefinitions.Add($activityTextColumn)
- $indicator=New-ActivityIndicator ([bool]$task.Active);$indicator.Margin=New-Object Windows.Thickness(0,7,6,0);$indicator.VerticalAlignment="Top";$indicator.HorizontalAlignment="Left";$activityRow.Children.Add($indicator)|Out-Null
+ if($activityText){$indicator=New-ActivityIndicator (Task-VisualActive $task);$indicator.Margin=New-Object Windows.Thickness(0,7,6,0);$indicator.VerticalAlignment="Top";$indicator.HorizontalAlignment="Left";$activityRow.Children.Add($indicator)|Out-Null}
  [Windows.Controls.Grid]::SetColumn($activity,1);$activityRow.Children.Add($activity)|Out-Null
  if($CompactMode -and $PreviewActiveTasks -ge 0 -and $null -eq $script:previewHintTarget){$script:previewHintTarget=$activity}
  [Windows.Controls.Grid]::SetRow($activityRow,1); $container.Children.Add($activityRow)|Out-Null
@@ -4624,7 +4729,6 @@ function Source-WarningText([string[]]$Unavailable,[string[]]$PartialConnection,
  if($full.Count){$parts.Add((Tr 'Нет данных от ')+($full -join ', '))}
  if($connection.Count){$parts.Add((Tr 'Подключён частично')+': '+($connection -join ', '))}
  if($data.Count){$parts.Add((Tr 'Часть данных недоступна')+': '+($data -join ', '))}
- if($coverage){$parts.Add((Tr 'Список задач Codex может быть неполным'))}
  return ($parts -join '; ')
 }
 
@@ -4637,7 +4741,7 @@ function Render-CompactTasks($tasks) {
  if($visibleTasks.Count -eq 0){
   $script:compactTaskId=""
   $hiddenCodexPartial=$script:sourceErrors -ccontains 'Codex' -and $script:sourcePartialData -ccontains 'Codex'
-  $compactEmpty=Text $(if($warningText){$warningText}elseif(Compact-HasHiddenAgentTasks $tasks){Tr 'Список задач Codex может быть неполным'}elseif($hiddenCodexPartial){Tr 'Нет отображаемых задач'}else{Tr 'Активных задач сейчас нет'}) 12.5 $script:palette.Activity
+  $compactEmpty=Text $(if($warningText){$warningText}elseif((Compact-HasHiddenAgentTasks $tasks) -or $hiddenCodexPartial -or $script:sourceCodexIncomplete){Tr 'Нет отображаемых задач'}else{Tr 'Активных задач сейчас нет'}) 12.5 $script:palette.Activity
   $compactEmpty.Margin=New-Object Windows.Thickness(0,5,0,5)
   if($warningText){$compactEmpty.Tag='source-warning'}
   $compactTasksPanel.Children.Add($compactEmpty)|Out-Null
@@ -4657,9 +4761,23 @@ function Render-CompactTasks($tasks) {
  $hiddenCount=[Math]::Max(0,$compactTasks.Count-3)
  $compactMoreText.Visibility=$(if($hiddenCount -gt 0){"Visible"}else{"Collapsed"})
  $compactMoreText.Text=$(if($hiddenCount -gt 0){if($script:resolvedLanguage -eq 'en'){"$hiddenCount more tasks"}else{"Ещё $hiddenCount задач"}}else{""})
- $hasLoopWarning=$visibleTasks.Count -gt 0 -and $null -ne (Get-LoopWarning $selected[0])
- $hasUnconfirmedPlan=$visibleTasks.Count -gt 0 -and [bool](Plan-StatusNote $selected[0])
- if($script:isCompact){$window.Height=Compact-Height $compactTasks.Count ([bool]$warningText) $hasLoopWarning $hasUnconfirmedPlan;Move-CompactWindow}
+ $hasLoopWarning=@($visibleTasks|Where-Object {$null -ne (Get-LoopWarning $_)}).Count -gt 0
+ $hasUnconfirmedPlan=@($visibleTasks|Where-Object {[bool](Plan-StatusNote $_)}).Count -gt 0
+ if($script:isCompact){
+  $ids=(@($compactTasks|ForEach-Object {[string]$_.Id}|Sort-Object) -join '|')
+  $desired=Compact-Height $compactTasks.Count ([bool]$warningText) $hasLoopWarning $hasUnconfirmedPlan
+  $sameTasks=$ids -ceq $script:compactLayoutIds
+  $space=[Windows.SystemParameters]::WorkArea.Bottom-$window.Top
+  $height=Compact-StableHeight $desired $window.Height $sameTasks $space
+  $script:compactLayoutIds=$ids
+  $compactContentScroll.VerticalScrollBarVisibility=if($desired -gt $height+0.5){'Auto'}else{'Hidden'}
+  if([Math]::Abs($window.Height-$height) -gt 0.25){$top=$window.Top;$window.Height=$height;$window.Top=$top}
+ }
+}
+
+function Compact-StableHeight([double]$desired,[double]$current,[bool]$sameTasks,[double]$available) {
+ $next=if($sameTasks){[Math]::Max($desired,$current)}else{$desired}
+ return [Math]::Min($next,[Math]::Max(132,$available))
 }
 
 function Compact-Height([int]$activeCount,[bool]$hasSourceErrors=$false,[bool]$hasLoopWarning=$false,[bool]$hasUnconfirmedPlan=$false) {
@@ -4690,11 +4808,13 @@ function Set-CompactMode([bool]$compact) {
   $compactTasks=@(Compact-VisibleTasks $script:lastAllTasks)
   $compactCount=$compactTasks.Count
   $script:compactShowProviderLabels=Compact-ShowProviderLabels $compactTasks
-  $selectedTask=@($script:lastAllTasks|Where-Object {[string]$_.Id -eq $script:compactTaskId}|Select-Object -First 1)
-  $hasLoopWarning=$selectedTask.Count -gt 0 -and $null -ne (Get-LoopWarning $selectedTask[0])
-  $hasUnconfirmedPlan=$selectedTask.Count -gt 0 -and [bool](Plan-StatusNote $selectedTask[0])
+  $visibleTasks=@($compactTasks|Select-Object -First 3)
+  $hasLoopWarning=@($visibleTasks|Where-Object {$null -ne (Get-LoopWarning $_)}).Count -gt 0
+  $hasUnconfirmedPlan=@($visibleTasks|Where-Object {[bool](Plan-StatusNote $_)}).Count -gt 0
   $compactWarning=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete $true
   $window.Height=Compact-Height $compactCount ([bool]$compactWarning) $hasLoopWarning $hasUnconfirmedPlan
+  $compactContentScroll.VerticalScrollBarVisibility='Hidden'
+  $script:compactLayoutIds=(@($compactTasks|ForEach-Object {[string]$_.Id}|Sort-Object) -join '|')
   $windowFrame.Margin=New-Object Windows.Thickness(16)
   $script:isCompact=$true; $window.Topmost=$true; Move-CompactWindow
  }else{
@@ -5220,7 +5340,7 @@ function Related-AgentFingerprint($task) {
  $parts=New-Object 'Collections.Generic.List[string]'
  foreach($agent in @(Prop $task 'RelatedAgents' @())){
   foreach($value in @([string](Prop $agent 'Id' ''),[string](Prop $agent 'AgentNickname' ''),[string](Prop $agent 'Status' ''),
-                     [string](Prop $agent 'Activity' ''),[string][bool](Prop $agent 'Active' $false),[string][bool](Prop $agent 'Paused' $false),[string][bool](Prop $agent 'ActivityObserved' $false),[string][bool](Prop $agent 'ActivityIsLast' $false))){
+                     [string](Prop $agent 'Activity' ''),[string](Prop $agent 'AgentLastActivity' ''),[string][bool](Prop $agent 'Active' $false),[string][bool](Prop $agent 'Paused' $false),[string][bool](Prop $agent 'ActivityObserved' $false),[string][bool](Prop $agent 'ActivityIsLast' $false))){
    $parts.Add(([string]$value).Length.ToString()+':'+[string]$value)
   }
  }
@@ -5234,9 +5354,10 @@ function Render-CurrentTasks($tasks,$allTasks) {
   $focusKey=[string]$focused.Tag.Mode+'|'+[string]$focused.Tag.Id
  }
  $script:relatedAgentButtons=@{};$tasksPanel.Children.Clear()
- if($script:sourceErrors.Count -gt 0){$warning=Text (Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete) 14 $script:palette.Secondary; $warning.Margin=New-Object Windows.Thickness(4,0,0,12); $tasksPanel.Children.Add($warning)|Out-Null}
+ $warningText=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete
+ if($warningText){$warning=Text $warningText 14 $script:palette.Secondary; $warning.Margin=New-Object Windows.Thickness(4,0,0,12); $tasksPanel.Children.Add($warning)|Out-Null}
  foreach($task in @($tasks)){Add-Card $task}
- if(@($tasks).Count -eq 0 -and $script:sourceErrors.Count -eq 0){$empty=Text (Tr "Активных задач сейчас нет") 14 $script:palette.Secondary; $empty.Margin=New-Object Windows.Thickness(4,24,0,0); $tasksPanel.Children.Add($empty)|Out-Null}
+ if(@($tasks).Count -eq 0 -and -not $warningText){$empty=Text (Tr $(if($script:sourceCodexIncomplete){'Нет отображаемых задач'}else{'Активных задач сейчас нет'})) 14 $script:palette.Secondary; $empty.Margin=New-Object Windows.Thickness(4,24,0,0); $tasksPanel.Children.Add($empty)|Out-Null}
  Render-CompactTasks $allTasks
  if($focusKey -and $script:relatedAgentButtons.ContainsKey($focusKey)){[void]$script:relatedAgentButtons[$focusKey].Focus()}
 }
@@ -5309,6 +5430,10 @@ function Update-View {
     $previewObserved=($previewIsUnconfirmed -and $PreviewSourceWarning -and $PreviewWarningProvider -eq 'codex')
     $allTasks += [PSCustomObject]@{Id="preview-$i";Title=$previewTitles[$i];Activity=$previewActivity;ActivityGenerated=($PreviewManyProviders -and $i -ge 2);ActivityObserved=[bool]$previewObserved;Active=(-not $previewIsUnconfirmed);Paused=$false;Progress=$previewValue;ProgressKind=$previewKind;Provider=$previewProviders[$i];ProviderName=$previewProviderNames[$i];Status=$previewStatus;Updated=$previewTime;Started=$previewTime;StartKey="preview-$i";Steps=$previewSteps;Source="Предпросмотр";PlanConfirmed=(-not ($PreviewPlanUnconfirmed -and $i -eq 0))}
    }
+   if($PreviewRootLastActivity){
+    $allTasks[0].Activity=''
+    $allTasks[0]|Add-Member -MemberType NoteProperty -Name TaskLastActivity -Value (Preview-Text 'Проверка компонентов Figma' 'Checking Figma components') -Force
+   }
    if($PreviewRelatedAgents){
     $parent='10000000-0000-0000-0000-000000000001';$first='10000000-0000-0000-0000-000000000002'
     $second='10000000-0000-0000-0000-000000000003';$nested='10000000-0000-0000-0000-000000000004'
@@ -5332,12 +5457,18 @@ function Update-View {
     foreach($agentId in @($first,$second,$nested)){
      $agent=$rootTask.PSObject.Copy();$agent.Id=$agentId;$agent.Active=$false;$agent.Status='Статус не подтверждён'
      $agent.Activity='Статус не подтверждён';$agent.Progress=$null;$agent.ProgressKind='none';$agent.Steps=@();$agent.PlanConfirmed=$false
+     if($null -ne $agent.PSObject.Properties['TaskLastActivity']){$agent.TaskLastActivity=''}
      $agent|Add-Member -MemberType NoteProperty -Name AgentNickname -Value (@('Atlas','Boreal','Cedar')[$agentIndex]) -Force
+     $agent|Add-Member -MemberType NoteProperty -Name AgentLastActivity -Value (@((Preview-Text 'Проверка исходных данных' 'Checking source data'),(Preview-Text 'Проверка сохранения результатов' 'Checking saved results'),(Preview-Text 'Сравнение результатов' 'Comparing results'))[$agentIndex]) -Force
      if($agentIndex -eq 0){$agent.Activity=Preview-Text 'Проверяю исходные данные' 'Checking source data';$agent.ActivityObserved=$true}
      if($PreviewRelatedAgentsShowcase){
       $agent.AgentNickname=@('Curie','Averroes','Noether')[$agentIndex]
       $agent.Activity=@((Preview-Text 'Проверка обработки ошибок' 'Checking error handling'),(Preview-Text 'Проверка загрузки данных' 'Checking data loading'),(Preview-Text 'Сравнение результатов проверок' 'Comparing check results'))[$agentIndex]
       $agent.Active=$false;$agent.Status='Статус не подтверждён';$agent.ActivityObserved=$true
+     }
+     if($PreviewRelatedAgentsLongActivity -and $agentIndex -eq 0){
+      $agent.AgentNickname='Synthetic-agent-with-a-very-long-name-for-truncation'
+      $agent.AgentLastActivity=Preview-Text 'Проверка длинного описания последнего действия помощника и сохранения полного текста в подсказке' 'Checking a long agent action and preserving the complete text in its hint'
      }
      $agentIndex++
      $previewTasks+=@($agent)
@@ -5375,7 +5506,7 @@ function Update-View {
   Render-ProviderTabs $allTasks
   $tasks=@(Filtered-Tasks $allTasks)
   $script:lastTasks=$tasks
-  $next=$script:selectedProvider+"|"+$script:compactTaskId+"|"+($script:sourceErrors -join ",")+"|"+($script:sourcePartialConnections -join ",")+"|"+($script:sourcePartialData -join ",")+"|"+$script:sourceCodexIncomplete+"|"+(($allTasks|ForEach-Object{$stepState=(@($_.Steps)|ForEach-Object{"$(Prop $_ 'title' '')=$(Prop $_ 'status' '')"})-join","; $loop=Get-LoopWarning $_;$loopState=if($null -ne $loop){"$($loop.Threshold):$($loop.WindowMinutes)"}else{"none"}; "$($_.Id):$($_.Provider):$($_.Title):$(Prop $_ 'RelatedAgentCount' 0):$(Prop $_ 'RelatedAgentsUnconfirmed' $false):$(Related-AgentFingerprint $_):$($_.Active):$($_.ProgressKind):$(Prop $_ 'ProgressBasis' ''):$($_.Progress):$(Prop $_ 'PlanConfirmed' $true):$(Prop $_ 'RetainedPlanIncomplete' $false):$($_.Status):$($_.Activity):$(Prop $_ 'ActivityObserved' $false):$(Prop $_ 'ActivityIsLast' $false):$stepState`:$loopState"})-join"|")
+  $next=$script:selectedProvider+"|"+$script:compactTaskId+"|"+($script:sourceErrors -join ",")+"|"+($script:sourcePartialConnections -join ",")+"|"+($script:sourcePartialData -join ",")+"|"+$script:sourceCodexIncomplete+"|"+(($allTasks|ForEach-Object{$stepState=(@($_.Steps)|ForEach-Object{"$(Prop $_ 'title' '')=$(Prop $_ 'status' '')"})-join","; $loop=Get-LoopWarning $_;$loopState=if($null -ne $loop){"$($loop.Threshold):$($loop.WindowMinutes)"}else{"none"}; "$($_.Id):$($_.Provider):$($_.Title):$(Prop $_ 'RelatedAgentCount' 0):$(Prop $_ 'RelatedAgentsUnconfirmed' $false):$(Related-AgentFingerprint $_):$($_.Active):$($_.ProgressKind):$(Prop $_ 'ProgressBasis' ''):$($_.Progress):$(Prop $_ 'PlanConfirmed' $true):$(Prop $_ 'RetainedPlanIncomplete' $false):$($_.Status):$($_.Activity):$(Prop $_ 'TaskLastActivity' ''):$(Prop $_ 'ActivityObserved' $false):$(Prop $_ 'ActivityIsLast' $false):$stepState`:$loopState"})-join"|")
   if($next -ne $script:fingerprint){
    $script:fingerprint=$next
    Render-CurrentTasks $tasks $allTasks
@@ -5606,9 +5737,10 @@ if ($SnapshotFile) {
     if($kind -eq 'count' -and $parent.Tag -ceq 'related-agent-count'){return $parent}
     if($kind -eq 'status' -and $parent.Tag -ceq 'related-agent-status'){return $parent}
     if($kind -eq 'action' -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq 'related-agent-action'){return $parent}
+    if($kind -eq 'name' -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq 'related-agent-name'){return $parent}
     if($kind -eq 'activity' -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq 'related-parent-activity'){return $parent}
     if($kind -eq 'compact-activity' -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq 'compact-task-activity'){return $parent}
-    if($kind -eq 'progress' -and $parent.Text -ceq (Progress-Label $script:lastAllTasks[0])){return $parent}
+    if($kind -eq 'progress' -and $parent.Text.StartsWith((Progress-Label $script:lastAllTasks[0]),[StringComparison]::Ordinal)){return $parent}
    }
    for($index=0;$index -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$index++){
     $found=Find-RelatedPreview ([Windows.Media.VisualTreeHelper]::GetChild($parent,$index)) $kind
@@ -5623,14 +5755,14 @@ if ($SnapshotFile) {
      $title.TextTrimming -ne [Windows.TextTrimming]::CharacterEllipsis){throw 'The task title or progress is not visible.'}
   if($CompactMode){
    $activity=Find-RelatedPreview $surface 'compact-activity'
-   if($null -ne $count -or $null -ne $status -or $null -ne (Find-RelatedPreview $surface 'action') -or
+   $countVisible=$null -ne $count -or $progress.Text.EndsWith((Localized-TaskTitle $script:lastAllTasks[0] -SuffixOnly),[StringComparison]::Ordinal)
+   if(-not $countVisible -or $null -ne $status -or $null -ne (Find-RelatedPreview $surface 'action') -or
       $null -eq $activity -or $activity.Text -cne (Localized-CompactTaskActivity $script:lastAllTasks[0]) -or
       [Windows.Automation.AutomationProperties]::GetName($title) -cne (Localized-TaskTitle $script:lastAllTasks[0] -BaseOnly)){
     throw 'Compact view exposed agent details or lost the task activity.'
    }
-  }elseif($null -eq $count -or $count.ActualWidth -le 0 -or $count.ActualWidth+0.5 -lt $count.DesiredSize.Width -or
-         $null -eq $status -or $status.Text -cne (Related-AgentStatus $script:lastAllTasks[0])){
-   throw 'The full view lost the agent count or its uncertainty.'
+  }elseif($null -eq $count -or $count.ActualWidth -le 0 -or $count.ActualWidth+0.5 -lt $count.DesiredSize.Width -or $null -ne $status){
+   throw 'The full view lost the agent count or displayed an obsolete status.'
   }
   Update-ConditionalHint $title
   if(-not $PreviewRelatedAgentsNamedTitle -and ($title.ToolTip -isnot [Windows.Controls.ToolTip] -or [string]$title.ToolTip.Content -cne [string]$title.Text)){throw 'The truncated title hover hint is missing.'}
@@ -5646,23 +5778,21 @@ if ($SnapshotFile) {
     if($parentActivity.ActualHeight -lt 25 -or $parentActivity.ToolTip -isnot [Windows.Controls.ToolTip] -or
        [string]$parentActivity.ToolTip.Content -cne [string]$parentActivity.Text){throw 'A long related activity lost its two-line view or full hint.'}
    }else{
-    $activityBottom=$parentActivity.TranslatePoint([Windows.Point]::new(0,$parentActivity.ActualHeight),$surface).Y
-    $statusTop=$status.TranslatePoint([Windows.Point]::new(0,0),$surface).Y
-    if($parentActivity.ActualHeight -gt 20 -or $statusTop-$activityBottom -gt 6){throw 'A one-line related activity left a large empty gap.'}
+    if($parentActivity.ActualHeight -gt 20){throw 'A one-line related activity left a large empty gap.'}
    }
   }
   if($compactDotsPanel.Visibility -ne [Windows.Visibility]::Collapsed){throw 'Hidden related agents must not create extra task dots.'}
   $id=[string]$script:lastAllTasks[0].Id;$mode=if($CompactMode){'compact'}else{'expanded'};$key=$mode+'|'+$id
   if($CompactMode){
    if($script:relatedAgentButtons.ContainsKey($key)){throw 'Compact view has an agent action control.'}
-   $beforeHeight=$window.Height
+   $beforeHeight=$window.Height;$beforeTop=$window.Top
    if($script:relatedAgentsExpanded.ContainsKey($id)){[void]$script:relatedAgentsExpanded.Remove($id)}else{$script:relatedAgentsExpanded[$id]=$true}
    Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
-   if($window.Height -ne $beforeHeight -or $null -ne (Find-RelatedPreview $compactTasksPanel 'count') -or
+   if($window.Height -ne $beforeHeight -or $window.Top -ne $beforeTop -or
       $null -ne (Find-RelatedPreview $compactTasksPanel 'status') -or $null -ne (Find-RelatedPreview $compactTasksPanel 'action')){
     throw 'Agent expansion changed the compact view.'
    }
-   Write-Output 'Compact view: current task and progress visible; agent count, status, actions and expansion hidden.'
+   Write-Output 'Compact view: task and agent count remain visible; agent details stay in the full view.'
   }else{
   $button=$script:relatedAgentButtons[$key]
   if($null -eq $button -or -not $button.Focusable -or -not $button.IsTabStop -or $null -ne $button.ToolTip){throw 'The agent action control is not keyboard reachable or has an unexpected hint.'}
@@ -5679,6 +5809,17 @@ if ($SnapshotFile) {
   $surface=if($CompactMode){$compactTasksPanel}else{$tasksPanel};$row=Find-RelatedPreview $surface 'action'
   if(-not $script:relatedAgentsExpanded.ContainsKey($id) -or $null -eq $row -or
      ($CompactMode -and $window.Height -le $closedHeight)){throw 'Accessible invocation did not expand the agent actions.'}
+  $nameRow=Find-RelatedPreview $surface 'name'
+  if($null -eq $nameRow -or $row.ActualWidth -le 0 -or $nameRow.ActualHeight -le 0 -or
+     [Math]::Abs($row.TranslatePoint([Windows.Point]::new(0,0),$surface).Y-$nameRow.TranslatePoint([Windows.Point]::new(0,0),$surface).Y) -gt 1 -or
+     $row.TranslatePoint([Windows.Point]::new(0,0),$surface).X -lt ($nameRow.TranslatePoint([Windows.Point]::new(0,0),$surface).X+$nameRow.ActualWidth)){
+   throw 'The agent name and action did not share one row.'
+  }
+  if($PreviewRelatedAgentsLongActivity){
+   Update-ConditionalHint $nameRow;Update-ConditionalHint $row
+   if($nameRow.ToolTip -isnot [Windows.Controls.ToolTip] -or [string]$nameRow.ToolTip.Content -cne [string]$nameRow.Text -or
+      $row.ToolTip -isnot [Windows.Controls.ToolTip] -or [string]$row.ToolTip.Content -cne [string]$row.Text){throw 'A truncated agent name or action lost its full hover hint.'}
+  }
   $script:fingerprint='';Update-View;$window.UpdateLayout()
   $surface=if($CompactMode){$compactTasksPanel}else{$tasksPanel}
   if(-not $script:relatedAgentsExpanded.ContainsKey($id) -or $null -eq (Find-RelatedPreview $surface 'action')){throw 'Refreshing lost the expanded agent list.'}
@@ -5719,13 +5860,15 @@ if ($SnapshotFile) {
   $otherTask=@($script:lastAllTasks|Where-Object {[string]$_.Id -ceq $otherId})
   if($initialTask.Count -ne 1 -or $otherTask.Count -ne 1){throw 'The compact preview tasks are unavailable.'}
   $initialTitle=Localized-TaskTitle $initialTask[0] -BaseOnly;$otherTitle=Localized-TaskTitle $otherTask[0] -BaseOnly
+  $initialHeight=$window.Height;$initialTop=$window.Top
   if($initialTitle -ceq $otherTitle -or -not (Find-CompactPreviewText $compactTasksPanel $initialTitle)){
    throw 'The initial compact task title was not rendered.'
   }
   $beforeDigest=Get-CompactPreviewRenderDigest
   $script:fingerprint='';Update-View;$window.UpdateLayout()
   if($compactDotsPanel.Children.Count -ne 2 -or -not [object]::ReferenceEquals($firstDot,$compactDotsPanel.Children[0]) -or
-     -not [object]::ReferenceEquals($secondDot,$compactDotsPanel.Children[1]) -or $script:compactTaskId -cne $initialId){
+     -not [object]::ReferenceEquals($secondDot,$compactDotsPanel.Children[1]) -or $script:compactTaskId -cne $initialId -or
+     $window.Height -ne $initialHeight -or $window.Top -ne $initialTop){
    throw 'A compact refresh replaced task buttons or changed the selection.'
   }
   $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -5735,7 +5878,7 @@ if ($SnapshotFile) {
   if($script:compactTaskId -cne $otherId -or -not (Find-CompactPreviewText $compactTasksPanel $otherTitle) -or
      (Find-CompactPreviewText $compactTasksPanel $initialTitle) -or
      $otherButton[0].Content.Background.Color -ne (Brush $script:accentHex).Color -or
-     $initialButton[0].Content.Background.Color -ne (Brush $script:palette.Scroll).Color){
+     $initialButton[0].Content.Background.Color -ne (Brush $script:palette.Scroll).Color -or $window.Height -ne $initialHeight -or $window.Top -ne $initialTop){
    throw 'The scripted Click did not render the other compact task and selected dot.'
   }
   $afterDigest=Get-CompactPreviewRenderDigest
@@ -5743,7 +5886,7 @@ if ($SnapshotFile) {
   $script:fingerprint='';Update-View;$window.UpdateLayout()
   if($script:compactTaskId -cne $otherId -or $compactDotsPanel.Children.Count -ne 2 -or
      -not [object]::ReferenceEquals($firstDot,$compactDotsPanel.Children[0]) -or
-     -not [object]::ReferenceEquals($secondDot,$compactDotsPanel.Children[1])){
+     -not [object]::ReferenceEquals($secondDot,$compactDotsPanel.Children[1]) -or $window.Height -ne $initialHeight -or $window.Top -ne $initialTop){
    throw 'A compact refresh did not preserve the scripted selection and task buttons.'
   }
   $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -5755,9 +5898,19 @@ if ($SnapshotFile) {
      $initialButton[0].Content.Background.Color -ne (Brush $script:accentHex).Color -or
      $otherButton[0].Content.Background.Color -ne (Brush $script:palette.Scroll).Color -or
      $compactDotsPanel.Children.Count -ne 2 -or -not [object]::ReferenceEquals($firstDot,$compactDotsPanel.Children[0]) -or
-     -not [object]::ReferenceEquals($secondDot,$compactDotsPanel.Children[1])){
+     -not [object]::ReferenceEquals($secondDot,$compactDotsPanel.Children[1]) -or $window.Height -ne $initialHeight -or $window.Top -ne $initialTop){
    throw 'The scripted Click did not restore the initial compact task and selected dot.'
   }
+  $savedErrors=@($script:sourceErrors);$savedData=@($script:sourcePartialData);$savedConnections=@($script:sourcePartialConnections)
+  try{
+   $script:sourceErrors=@('DeepSeek Harness');$script:sourcePartialData=@('DeepSeek Harness');$script:sourcePartialConnections=@()
+   Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
+   $warningHeight=$window.Height
+   if($window.Top -ne $initialTop){throw 'An appearing warning moved the compact window.'}
+   $script:sourceErrors=$savedErrors;$script:sourcePartialData=$savedData;$script:sourcePartialConnections=$savedConnections
+   Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
+   if($window.Height -ne $warningHeight -or $window.Top -ne $initialTop){throw 'A disappearing warning moved or resized the compact window.'}
+  }finally{$script:sourceErrors=$savedErrors;$script:sourcePartialData=$savedData;$script:sourcePartialConnections=$savedConnections}
   $measurement=[ordered]@{scriptedClicks=2;firstHandlerMs=[Math]::Round($firstHandlerMs,2);secondHandlerMs=[Math]::Round($secondHandlerMs,2);buttonsPreserved=$true;renderingChanged=$true}
   Write-Output ('CompactSwitchUi: '+($measurement|ConvertTo-Json -Compress))
  }
@@ -5776,7 +5929,7 @@ if ($SnapshotFile) {
   $demoSurface=if($CompactMode){$compactTasksPanel}else{$tasksPanel}
   $demoStatus=Find-ShowcaseAgentStatus $demoSurface
   if($CompactMode -and $null -ne $demoStatus){throw 'Compact showcase exposed agent uncertainty.'}
-  if(-not $CompactMode -and ($null -eq $demoStatus -or $demoStatus.Text -cne (Related-AgentStatus $demoCodex[0]))){throw 'The showcase agent uncertainty is not visible.'}
+  if(-not $CompactMode -and $null -ne $demoStatus){throw 'The showcase exposed an obsolete agent status.'}
   if($PreviewRelatedAgentsSelectClaude){
    $demoDot=@($compactDotsPanel.Children|Where-Object {[string]$_.Tag -ceq [string]$demoClaude[0].Id})
    if($demoDot.Count -ne 1){throw 'The Claude task switch is missing.'}
@@ -5830,11 +5983,11 @@ if ($SnapshotFile) {
  }
  if($PreviewSourceWarning -eq 'partial-data' -and $PreviewWarningProvider -eq 'codex'){
   $actual=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete
-  if($actual -cne (Tr 'Список задач Codex может быть неполным')){throw 'The Codex coverage warning is incorrect.'}
+  if($actual){throw 'The obsolete Codex coverage warning is visible.'}
  }
  if($PreviewSourceWarning -and $PreviewWarningProvider -eq 'codex' -and $PreviewActiveTasks -eq 1 -and $PreviewUnconfirmed){
   $previewTask=@($script:lastAllTasks|Where-Object Id -eq 'preview-0')
-  if($previewTask.Count -ne 1 -or (Localized-TaskActivity $previewTask[0]) -cne ((Tr 'Статус не подтверждён. Последнее: ')+$previewTask[0].Activity)){throw 'The observed Codex message lacks its unconfirmed status.'}
+  if($previewTask.Count -ne 1 -or (Localized-TaskActivity $previewTask[0])){throw 'An old Codex action was presented as current.'}
  }
  if($PreviewSourceWarning -in @('partial-data','partial-both') -and $script:isCompact){
   Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()

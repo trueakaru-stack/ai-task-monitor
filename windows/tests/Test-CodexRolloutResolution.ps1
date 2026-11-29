@@ -7,7 +7,7 @@ Add-Type -TypeDefinition $readerSource.Groups[1].Value -ErrorAction Stop
 Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -ErrorAction Stop
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The application source did not parse.'}
-$names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Update-CodexRolloutPaths','Confirm-CodexTerminal','Session-File','Codex-Uncertain','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Source-Snapshot')
+$names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Update-CodexRolloutPaths','Confirm-CodexTerminal','Session-File','Codex-Uncertain','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
 $definitions=foreach($name in $names){
  $function=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
  if($null -eq $function){throw "Missing function: $name"};$function.Extent.Text
@@ -215,8 +215,8 @@ $script:fixtureNoActivity=$true
 $unverified=Source-Snapshot
 Require (@($unverified.Tasks).Count -eq 4) 'Tasks were grouped without verified links or were lost when verification disappeared.'
 $separateChild=@($unverified.Tasks|Where-Object Id -eq $firstId)
-Require ($separateChild.Count -eq 1 -and -not $separateChild[0].Active -and $separateChild[0].ActivityIsLast -and
- [string]$separateChild[0].Activity -ceq 'Synthetic activity') 'An ungrouped uncertain agent lost its last known action.'
+Require ($separateChild.Count -eq 1 -and -not $separateChild[0].Active -and -not $separateChild[0].ActivityIsLast -and
+ [string]$separateChild[0].Activity -ceq $unconfirmed) 'An unverified historical action was presented as current.'
 $rotated=Join-Path $dated ('rollout-2026-11-23T10-30-00-'+$firstId+'_20000000-0000-0000-0000-000000000003.jsonl')
 [IO.File]::WriteAllText($rotated,"{}`n",[Text.UTF8Encoding]::new($false));Write-Event $rotated 'task_started' ('turn-'+$firstId)
 $paths[$firstId]=$rotated;$ticks[$firstId]=[Diagnostics.Stopwatch]::GetTimestamp()
@@ -230,8 +230,8 @@ Require ($newChild.Count -eq 1 -and -not [bool](Prop $newChild[0] 'ActivityIsLas
 $script:fixtureNoActivity=$false
 $knownAction=[PSCustomObject]@{Id='retained';Provider='codex';Active=$true;Status='running';Activity='Known action';ActivityGenerated=$false;Progress=20;ProgressKind='exact';Steps=@()}
 $lastAction=@(Unconfirmed-Tasks @($knownAction))
-Require ($lastAction.Count -eq 1 -and -not $lastAction[0].Active -and $lastAction[0].ActivityIsLast -and
- $lastAction[0].Activity -ceq 'Known action' -and [string]$lastAction[0].Status -ceq $unconfirmed) 'A source outage did not retain a previously observed action as last.'
+Require ($lastAction.Count -eq 1 -and -not $lastAction[0].Active -and -not $lastAction[0].ActivityIsLast -and
+ $lastAction[0].Activity -ceq $unconfirmed -and [string]$lastAction[0].Status -ceq $unconfirmed) 'A source outage presented a previous action as current.'
 $script:codexRecentEventObserver=$null
 $otherParent='60000000-0000-0000-0000-000000000005'
 $alternate=Join-Path $dated ('rollout-2026-11-23T11-00-00-'+$firstId+'_20000000-0000-0000-0000-000000000001.jsonl')

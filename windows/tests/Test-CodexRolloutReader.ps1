@@ -17,7 +17,7 @@ public sealed class SyntheticRolloutDatabase : IDisposable {
  private static byte[] Utf8(string value){return Encoding.UTF8.GetBytes(value+"\0");}
  public SyntheticRolloutDatabase(string path){
   if(sqlite3_open_v2(Utf8(path),out db,2|4|0x8000,IntPtr.Zero)!=0)throw new Exception("Synthetic database open failed.");
-  Execute("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT,history_mode TEXT,archived INTEGER);");
+  Execute("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE threads(id TEXT PRIMARY KEY,rollout_path TEXT,history_mode TEXT,archived INTEGER); CREATE TABLE thread_spawn_edges(parent_thread_id TEXT NOT NULL,child_thread_id TEXT PRIMARY KEY,status TEXT NOT NULL);");
  }
  public void Execute(string sql){if(sqlite3_exec(db,Utf8(sql),IntPtr.Zero,IntPtr.Zero,IntPtr.Zero)!=0)throw new Exception("Synthetic database command failed.");}
  public void Dispose(){if(db!=IntPtr.Zero){sqlite3_close_v2(db);db=IntPtr.Zero;}}
@@ -66,7 +66,8 @@ try{
   @{source=@{unexpected='value'};thread='user';root=$false},
   @{source='vscode';thread='subagent';root=$false},
   @{source='vscode';thread='unknown';root=$false},
-  @{source='vscode';thread=$null;root=$false}
+  @{source='vscode';thread=$null;root=$true},
+  @{source='vscode';thread=1;root=$false}
  )
  $rootIds=[Collections.Generic.List[string]]::new()
  for($case=0;$case -lt $rootCases.Count;$case++){
@@ -182,6 +183,18 @@ try{
  Require ($links.Success -and $links.Paths.ContainsKey($childId) -and $links.ParentReferences[$childId].ParentThreadId -ceq $firstId -and
  -not $links.ParentReferences[$childId].Conflict -and $links.Paths.ContainsKey($badChild) -and $links.ParentReferences[$badChild].Conflict -and
  $links.ParentReferences[$partialChild].Conflict) 'Verified parent metadata or conflicting metadata was misclassified.'
+  $database.Execute(('INSERT INTO thread_spawn_edges VALUES('+(Quote-Sql $firstId)+','+(Quote-Sql $childId)+",'open');"))
+  $beforeDb=Hash-File $dbPath;$beforeWal=Hash-File ($dbPath+'-wal')
+  $openEdge=[AITaskMonitor.CodexTitles.RolloutReader]::ReadNow($fixtureRoot,[string[]]@($childId))
+  Require ($openEdge.Success -and $openEdge.ParentReferences[$childId].EdgeStatus -ceq 'open' -and
+   (Hash-File $dbPath) -ceq $beforeDb -and (Hash-File ($dbPath+'-wal')) -ceq $beforeWal) 'An open edge was not read without changing the database.'
+  $database.Execute(('UPDATE thread_spawn_edges SET status=''closed'' WHERE child_thread_id='+(Quote-Sql $childId)+';'))
+  $closedEdge=[AITaskMonitor.CodexTitles.RolloutReader]::ReadNow($fixtureRoot,[string[]]@($childId))
+  Require ($closedEdge.Success -and $closedEdge.ParentReferences[$childId].EdgeStatus -ceq 'closed') 'An explicitly closed edge was not recognized.'
+  $database.Execute(('UPDATE thread_spawn_edges SET parent_thread_id='+(Quote-Sql $wrongId)+' WHERE child_thread_id='+(Quote-Sql $childId)+';'))
+  $foreignEdge=[AITaskMonitor.CodexTitles.RolloutReader]::ReadNow($fixtureRoot,[string[]]@($childId))
+  Require ($foreignEdge.Success -and $foreignEdge.ParentReferences[$childId].Conflict) 'An edge for another parent was trusted.'
+  $database.Execute(('DELETE FROM thread_spawn_edges WHERE child_thread_id='+(Quote-Sql $childId)+';'))
  $duplicateIds=New-Object 'Collections.Generic.List[string]'
  foreach($field in @('id','parent_thread_id','agent_nickname','agent_path','nested_parent','nested_nickname','nested_path')){
   $duplicateId='11000000-0000-0000-0000-{0:D12}' -f $duplicateIds.Count;$duplicateIds.Add($duplicateId)

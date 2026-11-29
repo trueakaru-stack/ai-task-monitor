@@ -2,6 +2,9 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 function Check([bool]$value,[string]$message){if(-not $value){throw $message}}
 Check ($env:CI -ceq 'true' -and $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $env:RUNNER_OS -ceq 'Windows' -and $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -ceq '0') 'A disposable hosted Windows runner is required.'
+$taskRegistration=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall\AI-Task-Monitor-{BA2D88F2-CAEA-4F2E-B634-7B22F50D02CD}',$false)
+try{Check ($null -eq $taskRegistration) 'The synthetic runner already has an application registration.'}
+finally{if($null -ne $taskRegistration){$taskRegistration.Dispose()}}
 $source=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $temp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
 $fixture=[IO.Path]::GetFullPath((Join-Path $temp ('aitm-safe-uninstall-'+[Guid]::NewGuid().ToString('N'))))
@@ -40,7 +43,7 @@ foreach($name in $inventory){
  $synthetic=Join-Path $payload ($name.Replace('/','\'))
  $parent=Split-Path -Parent $synthetic
  [void][IO.Directory]::CreateDirectory($parent)
- if($name -in @('SafeUninstall.cs','Configure-ClaudeIntegration.ps1')){
+ if($name -in @('SafeUninstall.cs','AppRegistration.cs','Configure-ClaudeIntegration.ps1')){
   [IO.File]::Copy((Join-Path $source ('windows/app/'+$name)),$synthetic,$false)
  }else{[IO.File]::WriteAllText($synthetic,'synthetic-payload:'+$name)}
  $map[$name]=$synthetic
@@ -148,9 +151,9 @@ try{
  $out=$process.StandardOutput.ReadToEndAsync();$err=$process.StandardError.ReadToEndAsync()
  $question=Find-Dialog $process 'Disconnect Claude Code'
  Press-Button $question $process 'Yes'
- $result=Find-Dialog $process 'Claude Code disconnection was checked.'
+ $result=Find-Dialog $process 'Removal is incomplete'
  Press-Button $result $process 'OK'
- Check ($process.WaitForExit(15000) -and $process.ExitCode -eq 0) 'The synthetic uninstaller did not complete.'
+ Check ($process.WaitForExit(15000) -and $process.ExitCode -eq 1) 'An incomplete synthetic removal did not report failure.'
 }finally{if(-not $process.HasExited){$process.Kill($true);[void]$process.WaitForExit(5000)};$process.Dispose()}
 Check (-not [IO.File]::Exists((Join-Path $install 'CodexProgress.ps1'))) 'An unchanged owned file was not removed.'
 Check ([IO.File]::ReadAllText($changed) -ceq 'synthetic-user-change') 'A modified file was changed.'
@@ -162,4 +165,4 @@ $remaining=[IO.File]::ReadAllText((Join-Path $claude 'settings.json'))|ConvertFr
 Check ($remaining.model -ceq 'synthetic-preserved') 'Unrelated Claude settings were changed.'
 $commands=@($remaining.hooks.Stop|ForEach-Object {$_.hooks}|ForEach-Object {$_.command})
 Check ($commands -ccontains 'echo synthetic-other' -and $commands -cnotcontains $command) 'Claude hook removal changed another hook or retained its own.'
-Write-Output 'Synthetic uninstall: ambiguous and unreadable Claude settings refused; owned file removed; modified and foreign files, junction target and unconfirmed providers preserved; Claude own hook removed and other hook retained.'
+Write-Output 'Synthetic uninstall: ambiguous and unreadable Claude settings refused; incomplete removal reported; owned file removed; modified and foreign files, junction target and unconfirmed providers preserved; Claude own hook removed and other hook retained.'
