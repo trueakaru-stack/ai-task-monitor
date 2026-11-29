@@ -140,7 +140,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         let title = String(repeating: "A long step title for layout inspection ", count: 5)
         let agent = CodexAgentDetail(id: "agent", title: "Assistant", activity: "Observed action",
                                      isActive: false, isUnconfirmed: true)
-        let task = MonitoredTask(id: "synthetic", provider: .codex, title: "Task", activity: "",
+        let task = MonitoredTask(id: "synthetic", provider: .codex, title: "Task", activity: "Checking the snapshot",
             isActive: true, progress: nil, progressKind: .none,
             steps: [TaskStep(id: "done", title: "Completed step", status: .done),
                     TaskStep(id: "active", title: title, status: .active),
@@ -153,11 +153,14 @@ final class CodexGroupingVisualTests: XCTestCase {
         let size = NSSize(width: 360, height: 400)
         var measured: (title: CGRect, disclosure: CGRect)?
         var rows: [String: (title: CGRect, mark: CGRect)] = [:]
+        var activityFrames: (indicator: CGRect, title: CGRect)?
         let observe: (CGRect, CGRect) -> Void = { title, disclosure in measured = (title, disclosure) }
         let observeRow: (String, CGRect, CGRect) -> Void = { id, title, mark in rows[id] = (title, mark) }
+        let observeActivity: (CGRect, CGRect) -> Void = { indicator, title in activityFrames = (indicator, title) }
         let hosting = NSHostingView(rootView: SyntheticAgentTaskCard().environmentObject(store)
             .environment(\.codexAgentStepLayoutObserver, observe)
-            .environment(\.codexStepRowLayoutObserver, observeRow))
+            .environment(\.codexStepRowLayoutObserver, observeRow)
+            .environment(\.activityStatusLayoutObserver, observeActivity))
         hosting.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
@@ -186,6 +189,10 @@ final class CodexGroupingVisualTests: XCTestCase {
             window.appearance = NSAppearance(named: appearance)
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             hosting.layoutSubtreeIfNeeded()
+            let activity = try XCTUnwrap(activityFrames, "The activity row must report its indicator and text")
+            XCTAssertEqual(activity.indicator.width, 16, accuracy: 0.5)
+            XCTAssertEqual(activity.indicator.height, 16, accuracy: 0.5)
+            XCTAssertEqual(activity.title.minX - activity.indicator.minX, 24, accuracy: 0.5)
             for (id, step) in [("done", "Completed step"), ("active", title), ("pending", "Pending step")] {
                 let rendered = try XCTUnwrap(findField(step, in: hosting))
                 let renderedFont = try XCTUnwrap(rendered.font)
@@ -197,8 +204,12 @@ final class CodexGroupingVisualTests: XCTestCase {
                     rendered.firstBaselineOffsetFromTop - renderedFont.capHeight / 2
                 XCTAssertEqual(row.mark.midY, glyphCenter, accuracy: 2,
                                "The marker must be centered on the visible text")
-                XCTAssertEqual(row.mark.width, 14, accuracy: 0.5)
+                XCTAssertEqual(row.mark.width, 16, accuracy: 0.5)
                 XCTAssertEqual(row.mark.height, 16, accuracy: 0.5)
+                XCTAssertEqual(row.mark.minX, activity.indicator.minX, accuracy: 0.5,
+                               "The activity and step marker canvases share the same leading edge")
+                XCTAssertEqual(row.title.minX, activity.title.minX, accuracy: 0.5,
+                               "The activity and step labels share the same text axis")
             }
             XCTAssertEqual(field.accessibilityHelp(), title)
         }

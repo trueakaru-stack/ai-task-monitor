@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 enum CodexToolEventKind: String {
-    case commandStarted, commandFinished, fileStarted, fileFinished
+    case commandStarted, commandFinished, fileStarted, fileFinished, turnBoundary, sourceIdentity
 }
 
 struct CodexToolEvent: Equatable {
@@ -17,14 +17,55 @@ struct CodexToolEvent: Equatable {
 }
 
 enum CodexToolEventParser {
-    static func parse(tail: String, since: Date, now: Date) -> [CodexToolEvent] {
+    static func parse(tail: String, since: Date, now: Date, sessionID: String,
+                      file: CodexFileIdentity, startKey: String) -> [CodexToolEvent] {
+        guard !sessionID.isEmpty, sessionID.utf8.count <= 128,
+              sessionID.unicodeScalars.allSatisfy({
+                  (48...57).contains($0.value) || (65...90).contains($0.value) ||
+                  (97...122).contains($0.value) || $0.value == 45 || $0.value == 95
+              }), !startKey.isEmpty, startKey.utf8.count <= 512 else { return [] }
+        func digest(_ value: String) -> String {
+            SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        // A stable, source-bound marker also handles a new turn whose start
+        // is no longer present in the bounded tail at the next poll.
+        let sourceKey = "\(sessionID)\0\(file.device)\0\(file.inode)\0\(startKey)"
+        let marker = CodexToolEvent(id: "source-" + digest(sourceKey), kind: .sourceIdentity,
+                                    time: now, command: nil, workingDirectory: nil, status: "", exitCode: nil)
         var result: [CodexToolEvent] = []
-        for line in tail.split(whereSeparator: \.isNewline) where line.contains("item_started") || line.contains("item_completed") {
+        var visibleStartKey: String?
+        for line in tail.split(whereSeparator: \.isNewline) where
+            line.contains("item_started") || line.contains("item_completed") ||
+            line.contains("task_started") || line.contains("turn_started") ||
+            line.contains("task_complete") || line.contains("turn_complete") ||
+            line.contains("turn_aborted") || line.contains("thread_rolled_back") {
             guard line.utf8.count <= 1_048_576, let record = FileHelpers.jsonObject(line),
                   record.string("type") == "event_msg", let payload = record.object("payload"),
-                  let item = payload.object("item"), let time = FileHelpers.isoDate(record["timestamp"]),
+                  let time = FileHelpers.isoDate(record["timestamp"]),
                   time >= since, time <= now.addingTimeInterval(300) else { continue }
+            if let thread = payload["thread_id"], (thread as? String) != sessionID { continue }
             let eventType = payload.string("type")
+            let turn = payload.string("turn_id")
+            if ["task_started", "turn_started"].contains(eventType) {
+                let timestamp = record.string("timestamp")
+                let eventStartKey = !turn.isEmpty ? "turn:\(turn)" : (timestamp.isEmpty ? "" : "time:\(timestamp)")
+                visibleStartKey = eventStartKey
+                guard eventStartKey == startKey else { continue }
+                // Discard any ambiguous prefix before this verified start.
+                result.removeAll(keepingCapacity: true)
+            } else {
+                if let visibleStartKey, visibleStartKey != startKey { continue }
+                if !turn.isEmpty && startKey != "turn:\(turn)" { continue }
+            }
+            if ["task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted", "thread_rolled_back"].contains(eventType) {
+                // Tails overlap between reads. A stable digest avoids replaying a
+                // previously processed boundary without retaining its contents.
+                let id = "record-" + digest(String(line))
+                result.append(CodexToolEvent(id: id, kind: .turnBoundary, time: time,
+                                             command: nil, workingDirectory: nil, status: "", exitCode: nil))
+                continue
+            }
+            guard let item = payload.object("item") else { continue }
             let itemType = item.string("type")
             let kind: CodexToolEventKind
             switch (eventType, itemType) {
@@ -47,7 +88,7 @@ enum CodexToolEventParser {
             result.append(CodexToolEvent(id: id, kind: kind, time: time, command: item["command"] as? [String],
                                          workingDirectory: item["cwd"] as? String, status: item.string("status"), exitCode: code))
         }
-        return Array(result.suffix(4_096))
+        return [marker] + Array(result.suffix(4_095))
     }
 }
 
@@ -67,6 +108,7 @@ struct LoopDetector {
     private var times: [Date] = []
     private var seen: Set<Data> = []
     private var seenOrder: [Data] = []
+    private var sourceIdentity: String?
     private(set) var threshold: Int
     private(set) var windowMinutes: Int
     private(set) var dismissed = false
@@ -99,11 +141,25 @@ struct LoopDetector {
     }
 
     mutating func consume(_ event: CodexToolEvent, now: Date) -> DiagnosticEventType? {
+        if event.kind == .sourceIdentity {
+            if sourceIdentity != event.id {
+                resetSequence()
+                seen.removeAll(keepingCapacity: true)
+                seenOrder.removeAll(keepingCapacity: true)
+                sourceIdentity = event.id
+            }
+            return nil
+        }
         let eventKey = digest("event\0\(event.kind.rawValue)\0\(event.id)")
         guard seen.insert(eventKey).inserted else { return nil }
         seenOrder.append(eventKey)
         if seenOrder.count > 4_096 { seen.remove(seenOrder.removeFirst()) }
         switch event.kind {
+        case .sourceIdentity:
+            return nil
+        case .turnBoundary:
+            resetSequence()
+            return nil
         case .fileStarted:
             return .toolStarted
         case .fileFinished:

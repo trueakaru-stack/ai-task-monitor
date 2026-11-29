@@ -443,9 +443,18 @@ jobs:
           grep -Eq 'Executed 2 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/window-events.log"
           AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CompactWindowLayoutTests "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/window-layout.log"
           if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$AITM_TEST_TASK_ROOT/window-layout.log"; then echo 'Window layout test skipped.' >&2; exit 1; fi
-          grep -Eq 'Executed 5 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/window-layout.log"
+          grep -Eq 'Executed 6 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/window-layout.log"
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CodexGroupingVisualTests/testAgentCountFollowsConfirmedStepAndPause "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/count-placement.log"
           grep -Eq 'Executed 1 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/count-placement.log"
+      - name: Verify Codex loop isolation offline
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$AITM_TEST_TASK_ROOT/codex-loop-isolation.log"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.LoopDetectorTests "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
+          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo 'Codex loop tests skipped.' >&2; exit 1; fi
+          grep -Eq 'Executed 5 tests?, with 0 failures' "$log"
       - name: Verify offline Codex discovery
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         shell: bash

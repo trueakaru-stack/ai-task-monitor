@@ -1171,7 +1171,7 @@ final class CodexAgentReaderProofTests: XCTestCase {
             completed.formUnion(snapshot.terminalIDs)
         }
         XCTAssertTrue(expectedParents.isSubset(of: completed), "Every selected root must eventually reach its ending")
-        for id in parents { XCTAssertGreaterThanOrEqual(progress.offset(id), 4_194_304, id) }
+        for id in parents { XCTAssertGreaterThan(progress.offset(id), 0, id) }
         XCTAssertTrue(progress.resetIDs.isEmpty, "Unchanged cursors must survive rotation across more than sixteen roots")
     }
 

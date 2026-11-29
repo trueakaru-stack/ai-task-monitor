@@ -93,6 +93,52 @@ final class CompactWindowLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactDotsStayPutWhenSwitchingPlanAndNoPlan() throws {
+        _ = NSApplication.shared
+        let withPlan = MonitoredTask(id: "compact-plan", provider: .codex, title: "Review event loading",
+            activity: "Checking the event source", isActive: true, progress: 50, progressKind: .exact,
+            steps: [TaskStep(title: "Inspect the source", status: .active),
+                    TaskStep(title: "Review the results", status: .pending)], updatedAt: .distantPast,
+            progressBasis: .task, codexAgentCount: 3)
+        let withoutPlan = MonitoredTask(id: "compact-no-plan", provider: .claude, title: "Review access settings",
+            activity: "Checking permissions", isActive: true, progress: nil, progressKind: .none,
+            steps: [], updatedAt: .distantPast)
+        XCTAssertNotNil(withPlan.compactExtraAgentStepLabel, "The plan fixture must occupy more vertical space")
+
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            let store = TaskStore(previewTasks: [withPlan, withoutPlan])
+            store.isCompact = true
+            var dotsFrame: CGRect?
+            let observer: (CGRect) -> Void = { dotsFrame = $0 }
+            let host = NSHostingView(rootView: RootView().environmentObject(store)
+                .environment(\.compactDotsFrameObserver, observer))
+            let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 260),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: appearance)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFrontRegardless()
+            defer { window.close() }
+            RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+            let originalWindow = window.frame
+            let originalDots = try XCTUnwrap(dotsFrame)
+            XCTAssertEqual(store.compactDots.count, 2)
+
+            for selection in [1, 0] {
+                store.selectCompactTask(dot: store.compactDots[selection])
+                RunLoop.current.run(until: Date().addingTimeInterval(0.75))
+                XCTAssertEqual(store.compactSelectedIndex, selection)
+                XCTAssertEqual(window.frame.height, originalWindow.height, accuracy: 0.5)
+                XCTAssertEqual(window.frame.maxY, originalWindow.maxY, accuracy: 0.5)
+                let currentDots = try XCTUnwrap(dotsFrame)
+                XCTAssertEqual(currentDots.minY, originalDots.minY, accuracy: 0.5,
+                               "The dots must remain at the same height across tasks")
+                XCTAssertEqual(currentDots.height, originalDots.height, accuracy: 0.5)
+            }
+        }
+    }
+
+    @MainActor
     func testCompactWindowKeepsSizeAndTopEdgeWhenSwitchingTasks() throws {
         _ = NSApplication.shared
         let store = TaskStore.loopPreview(unavailableSources: [.claude])

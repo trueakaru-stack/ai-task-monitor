@@ -1,11 +1,48 @@
 import AppKit
 import SwiftUI
 
+private struct SettingsIconSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+private struct SettingsIconSizeObserverKey: EnvironmentKey {
+    static var defaultValue: ((CGSize) -> Void)? = nil
+}
+
+private struct CompactDotsFrameKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+private struct CompactDotsFrameObserverKey: EnvironmentKey {
+    static var defaultValue: ((CGRect) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var settingsIconSizeObserver: ((CGSize) -> Void)? {
+        get { self[SettingsIconSizeObserverKey.self] }
+        set { self[SettingsIconSizeObserverKey.self] = newValue }
+    }
+    var compactDotsFrameObserver: ((CGRect) -> Void)? {
+        get { self[CompactDotsFrameObserverKey.self] }
+        set { self[CompactDotsFrameObserverKey.self] = newValue }
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject private var store: TaskStore
     @AppStorage("appearanceMode") private var appearanceRaw = AppearanceMode.system.rawValue
     @AppStorage("languageMode") private var languageRaw = AppLanguage.system.rawValue
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.settingsIconSizeObserver) private var settingsIconSizeObserver
+    @Environment(\.compactDotsFrameObserver) private var compactDotsFrameObserver
     @State private var compactMeasurement = CompactContentMeasurement()
     @State private var compactScreenHeight: CGFloat = 0
 
@@ -112,8 +149,23 @@ struct RootView: View {
             Button {
                 store.showsSettings = true
             } label: {
-                Label(tr("Настройки", "Settings"), systemImage: "gearshape")
-                    .font(.system(size: 12.5))
+                Label {
+                    Text(tr("Настройки", "Settings"))
+                } icon: {
+                    Image(systemName: "gearshape")
+                        .frame(width: 16, height: 16)
+                        .background {
+                            if settingsIconSizeObserver != nil {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: SettingsIconSizeKey.self, value: geometry.size)
+                                }
+                            }
+                        }
+                        .onPreferenceChange(SettingsIconSizeKey.self) { size in
+                            if size != .zero { settingsIconSizeObserver?(size) }
+                        }
+                }
+                .font(.system(size: 12.5))
             }
             .buttonStyle(.plain)
             .foregroundStyle(MonitorTheme.secondary)
@@ -207,6 +259,17 @@ struct RootView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
+                    .background {
+                        if compactDotsFrameObserver != nil {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: CompactDotsFrameKey.self,
+                                    value: geometry.frame(in: .global))
+                            }
+                        }
+                    }
+                    .onPreferenceChange(CompactDotsFrameKey.self) { frame in
+                        if frame != .zero { compactDotsFrameObserver?(frame) }
+                    }
                 }
             }
         }

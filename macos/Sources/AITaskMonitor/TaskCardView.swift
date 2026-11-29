@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 private enum PlanStepLayout {
-    static let markerWidth: CGFloat = 14
-    static let markerGap: CGFloat = 9
+    static let markerWidth: CGFloat = ActivityIndicator.layoutWidth
+    static let markerGap: CGFloat = 8
     static let textInset = markerWidth + markerGap
 }
 

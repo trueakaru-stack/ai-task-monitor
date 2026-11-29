@@ -39,7 +39,7 @@ struct ActivityIndicator: View {
                 Circle().fill(isActive ? Color.accentColor : MonitorTheme.muted).frame(width: 4, height: 4)
             }
         }
-        .frame(width: Self.layoutWidth, height: 4, alignment: .leading)
+        .frame(width: Self.layoutWidth, height: Self.layoutWidth, alignment: .leading)
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -47,6 +47,7 @@ struct ActivityIndicator: View {
 }
 
 struct ActivityStatusRow: View {
+    @Environment(\.activityStatusLayoutObserver) private var layoutObserver
     let text: String
     let isActive: Bool
     let fontSize: CGFloat
@@ -54,9 +55,57 @@ struct ActivityStatusRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: leadingSpacing) {
-            ActivityIndicator(isActive: isActive).padding(.top, 7)
+            ActivityIndicator(isActive: isActive)
+                .background {
+                    if layoutObserver != nil {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: ActivityStatusFramesKey.self,
+                                value: ActivityStatusFrames(indicator: geometry.frame(in: .named("activity-status-row"))))
+                        }
+                    }
+                }
+                .padding(.top, 1)
             TruncatingText(text: text, font: .systemFont(ofSize: fontSize), color: .secondaryLabelColor)
                 .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)
+                .background {
+                    if layoutObserver != nil {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: ActivityStatusFramesKey.self,
+                                value: ActivityStatusFrames(title: geometry.frame(in: .named("activity-status-row"))))
+                        }
+                    }
+                }
         }
+        .coordinateSpace(name: "activity-status-row")
+        .onPreferenceChange(ActivityStatusFramesKey.self) { frames in
+            if let indicator = frames.indicator, let title = frames.title {
+                layoutObserver?(indicator, title)
+            }
+        }
+    }
+}
+
+private struct ActivityStatusFrames: Equatable {
+    var indicator: CGRect?
+    var title: CGRect?
+}
+
+private struct ActivityStatusFramesKey: PreferenceKey {
+    static var defaultValue = ActivityStatusFrames()
+    static func reduce(value: inout ActivityStatusFrames, nextValue: () -> ActivityStatusFrames) {
+        let next = nextValue()
+        if let indicator = next.indicator { value.indicator = indicator }
+        if let title = next.title { value.title = title }
+    }
+}
+
+private struct ActivityStatusLayoutObserverKey: EnvironmentKey {
+    static var defaultValue: ((CGRect, CGRect) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var activityStatusLayoutObserver: ((CGRect, CGRect) -> Void)? {
+        get { self[ActivityStatusLayoutObserverKey.self] }
+        set { self[ActivityStatusLayoutObserverKey.self] = newValue }
     }
 }

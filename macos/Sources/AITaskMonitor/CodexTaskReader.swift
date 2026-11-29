@@ -323,7 +323,9 @@ struct CodexTaskReader {
                     }
                     var events: [CodexToolEvent]?
                     if previouslyObserved.contains(id), let observedSince {
-                        events = CodexToolEventParser.parse(tail: tail, since: observedSince, now: now)
+                        events = CodexToolEventParser.parse(tail: tail, since: observedSince, now: now,
+                            sessionID: id, file: CodexFileIdentity(device: expectedStamp.device, inode: expectedStamp.inode),
+                            startKey: state.startKey)
                     }
                     var activity: CodexTerminalActivity?
                     if let digest = verifiedTitleHeaderDigest(file, id: id, expected: expectedStamp) {
@@ -349,7 +351,9 @@ struct CodexTaskReader {
                 }
             }
             if let observedSince {
-                result.toolEvents[id] = CodexToolEventParser.parse(tail: tail, since: observedSince, now: now)
+                result.toolEvents[id] = CodexToolEventParser.parse(tail: tail, since: observedSince, now: now,
+                    sessionID: id, file: CodexFileIdentity(device: expectedStamp.device, inode: expectedStamp.inode),
+                    startKey: state.startKey)
             }
 
             let plan = try planCache.read(from: file)
@@ -527,7 +531,9 @@ struct CodexTaskReader {
                         }
                         if interrupted { result.interruptedIDs.insert(id) }
                         if previouslyObserved.contains(id), let observedSince {
-                            result.toolEvents[id] = CodexToolEventParser.parse(tail: record.tail, since: observedSince, now: now)
+                            result.toolEvents[id] = CodexToolEventParser.parse(tail: record.tail, since: observedSince, now: now,
+                                sessionID: id, file: CodexFileIdentity(device: record.device, inode: record.inode),
+                                startKey: state.startKey)
                         }
                     }
                     continue
@@ -535,7 +541,9 @@ struct CodexTaskReader {
                 let currentSince = (previouslyObserved.contains(id) || lateWithWriterFile) ? nil : observedSince
                 guard state.isRunning(observedSince: currentSince) else { continue }
                 if let observedSince {
-                    result.toolEvents[id] = CodexToolEventParser.parse(tail: record.tail, since: observedSince, now: now)
+                    result.toolEvents[id] = CodexToolEventParser.parse(tail: record.tail, since: observedSince, now: now,
+                        sessionID: id, file: CodexFileIdentity(device: record.device, inode: record.inode),
+                        startKey: state.startKey)
                 }
                 let plan = CodexPlanParser.parse(record.tail)
                 let steps = plan.steps

@@ -43,7 +43,13 @@ final class NativeWindowCaptureTests: XCTestCase {
                               claudeReader: ClaudeTaskReader(eventFile: output.appendingPathComponent("missing-claude")),
                               previewTasks: [task])
         store.toggleCodexGroup(task.id)
-        let host = NSHostingView(rootView: RootView().environmentObject(store))
+        var settingsIconSize: CGSize?
+        var compactDotsFrame: CGRect?
+        let observeSettingsIcon: (CGSize) -> Void = { settingsIconSize = $0 }
+        let observeCompactDots: (CGRect) -> Void = { compactDotsFrame = $0 }
+        let host = NSHostingView(rootView: RootView().environmentObject(store)
+            .environment(\.settingsIconSizeObserver, observeSettingsIcon)
+            .environment(\.compactDotsFrameObserver, observeCompactDots))
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 560, height: 700),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
@@ -107,10 +113,25 @@ final class NativeWindowCaptureTests: XCTestCase {
             return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
         }
 
-        for scenario in ["full", "compact", "full-overflow-top", "full-overflow-bottom",
+        var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
+        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "full-overflow-top", "full-overflow-bottom",
                          "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
-            store.isCompact = scenario == "compact"
-            if scenario.hasPrefix("full-overflow-") {
+            store.isCompact = scenario.hasPrefix("compact")
+            if scenario == "full-tabs" {
+                let secondTask = MonitoredTask(id: "second-synthetic-task", provider: .claude,
+                    title: "Review access settings", activity: "Checking permissions", isActive: true,
+                    progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
+                store.testReplacePreviewTasks([task, secondTask])
+                XCTAssertEqual(store.providers.count, 2, "The capture must include the provider tabs")
+            } else if scenario == "compact-plan" || scenario == "compact-no-plan" {
+                let secondTask = MonitoredTask(id: "second-synthetic-task", provider: .claude,
+                    title: "Review access settings", activity: "Checking permissions", isActive: true,
+                    progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
+                store.testReplacePreviewTasks([task, secondTask])
+                store.selectCompactTask(dot: store.compactDots[scenario == "compact-plan" ? 0 : 1])
+            } else if scenario == "full" || scenario == "compact" {
+                store.testReplacePreviewTasks([task])
+            } else if scenario.hasPrefix("full-overflow-") {
                 var overflowing = task
                 if scenario.contains("-realistic-") {
                     let third = CodexAgentDetail(id: "assistant-3", title: "Averroes",
@@ -141,6 +162,22 @@ final class NativeWindowCaptureTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 900_000_000)
                 host.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
+                if !scenario.hasPrefix("compact") {
+                    let icon = try XCTUnwrap(settingsIconSize, "The settings icon must report its canvas")
+                    XCTAssertEqual(icon.width, 16, accuracy: 0.5)
+                    XCTAssertEqual(icon.height, 16, accuracy: 0.5)
+                }
+                if scenario == "compact-plan" || scenario == "compact-no-plan" {
+                    let dots = try XCTUnwrap(compactDotsFrame, "The compact dots must be visible")
+                    if scenario == "compact-plan" {
+                        compactPlanFrames[label] = (dots: dots, window: window.frame)
+                    } else {
+                        let planned = try XCTUnwrap(compactPlanFrames[label])
+                        XCTAssertEqual(dots.minY, planned.dots.minY, accuracy: 0.5)
+                        XCTAssertEqual(window.frame.height, planned.window.height, accuracy: 0.5)
+                        XCTAssertEqual(window.frame.maxY, planned.window.maxY, accuracy: 0.5)
+                    }
+                }
                 if scenario.hasPrefix("full-overflow-") {
                     let active = try XCTUnwrap(findField("Check data processing", in: host))
                     let scroll = try XCTUnwrap(active.enclosingScrollView)
