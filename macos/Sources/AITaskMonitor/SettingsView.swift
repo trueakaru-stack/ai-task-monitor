@@ -526,8 +526,8 @@ struct SettingsView: View {
             content()
                 .labelsHidden()
                 .modifier(SourceProfileMenuWidth(width: sourceProfileMenuWidth))
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Spacer().frame(width: (sourceProfileActionWidths.values.min() ?? 0) + 20)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.leading, (sourceProfileActionWidths.values.min() ?? 0) + 20)
         }
     }
 
