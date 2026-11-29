@@ -2584,6 +2584,11 @@ function Update-CodexRolloutPaths($snapshot,$sessions) {
    $prior=[string]$script:unindexedPaths[$id];[void]$script:unindexedPaths.Remove($id)
    [void]$script:lifecycleState.Remove($prior);[void]$script:planCache.Remove($prior)
   }
+  $watches=Get-Variable -Scope Script -Name unindexedWatch -ErrorAction SilentlyContinue
+  if($null -ne $watches -and $null -ne $watches.Value -and $watches.Value.ContainsKey($id) -and
+     -not [string]::Equals([string]$watches.Value[$id].Path,$new,[StringComparison]::OrdinalIgnoreCase)){
+   [void]$watches.Value.Remove($id)
+  }
   if($old -and -not [string]::Equals($old,$new,[StringComparison]::OrdinalIgnoreCase)){
    [void]$script:lifecycleState.Remove($old);[void]$script:planCache.Remove($old)
   }
@@ -3433,7 +3438,7 @@ function Codex-UnindexedCandidates([bool]$HasIndexedHistory=$false) {
  }
  $items=@($found.Values)
  $script:codexDiscoveryFailed=$failed
- $script:unindexedScan=[PSCustomObject]@{Root=$sessionsDirectory;Tick=$now;Items=$items;CheckedFiles=$count;BytesRead=$bytesRead;Failed=$failed;RootMissing=$rootMissing}
+ $script:unindexedScan=[PSCustomObject]@{Root=$sessionsDirectory;Tick=$now;Items=$items;AmbiguousIDs=@($ambiguous);CheckedFiles=$count;BytesRead=$bytesRead;Failed=$failed;RootMissing=$rootMissing}
  return $items
 }
 
@@ -3527,20 +3532,64 @@ function Codex-Tasks {
  if($indexAvailable){$sessions=@(Codex-IndexCandidates)}
  $indexed=@{}
  if($null -eq (Get-Variable -Scope Script -Name unindexedPaths -ErrorAction SilentlyContinue)){$script:unindexedPaths=@{}}
+ if($null -eq (Get-Variable -Scope Script -Name unindexedWatch -ErrorAction SilentlyContinue)){$script:unindexedWatch=@{}}
+ if($null -eq (Get-Variable -Scope Script -Name unindexedBlocked -ErrorAction SilentlyContinue)){$script:unindexedBlocked=@{}}
+ $previousUnindexed=@{};foreach($oldTask in @($script:lastCodexTasks)){$oldID=[string](Prop $oldTask 'Id' '');if($oldID){$previousUnindexed[$oldID]=$oldTask}}
+ $identityReader='AITaskMonitor.CodexObservation.CodexRecentEventObserver' -as [type]
  foreach($session in $sessions){
   $id=[string](Prop $session 'id' '')
   $indexed[$id]=$true
-  if($id){[void]$script:unindexedPaths.Remove($id)}
+  if($id){[void]$script:unindexedPaths.Remove($id);[void]$script:unindexedWatch.Remove($id);[void]$script:unindexedBlocked.Remove($id)}
  }
- foreach($candidate in @(Codex-UnindexedCandidates -HasIndexedHistory ($sessions.Count -gt 0))){
+ $unindexedPage=@(Codex-UnindexedCandidates -HasIndexedHistory ($sessions.Count -gt 0))
+ $unindexedScan=Get-Variable -Scope Script -Name unindexedScan -ErrorAction SilentlyContinue
+ if($null -ne $unindexedScan -and $null -ne $unindexedScan.Value){
+  foreach($ambiguousID in @(Prop $unindexedScan.Value 'AmbiguousIDs' @())){
+   $ambiguousID=[string]$ambiguousID
+   if(-not $ambiguousID -or $indexed.ContainsKey($ambiguousID)){continue}
+   $script:unindexedBlocked[$ambiguousID]=$true;[void]$script:unindexedWatch.Remove($ambiguousID);[void]$script:unindexedPaths.Remove($ambiguousID);$script:codexIdentityPending[$ambiguousID]=$true
+  }
+ }
+ foreach($candidate in $unindexedPage){
   $id=[string]$candidate.id
   if($indexed.ContainsKey($id)){continue}
+  if($script:unindexedBlocked.ContainsKey($id)){continue}
   if($script:unindexedPaths.ContainsKey($id) -and
-     -not [string]::Equals([string]$script:unindexedPaths[$id],[string]$candidate.path,[StringComparison]::OrdinalIgnoreCase)){continue}
+     -not [string]::Equals([string]$script:unindexedPaths[$id],[string]$candidate.path,[StringComparison]::OrdinalIgnoreCase)){
+   $script:unindexedBlocked[$id]=$true;[void]$script:unindexedWatch.Remove($id);[void]$script:unindexedPaths.Remove($id);$script:codexIdentityPending[$id]=$true
+   continue
+  }
   if(-not $script:unindexedPaths.ContainsKey($id) -and $script:unindexedPaths.Count -ge 256){continue}
+  $identity=if($null -ne $identityReader){$identityReader::CaptureHeaderIdentity([string]$candidate.path,$id)}else{''}
+  if($identity -and -not $script:unindexedWatch.ContainsKey($id)){
+   if($script:unindexedWatch.Count -ge 256){
+    $evict=@($script:unindexedWatch.Keys|Where-Object {-not $previousUnindexed.ContainsKey($_)}|Select-Object -First 1)
+    if($evict.Count){[void]$script:unindexedWatch.Remove([string]$evict[0])}
+   }
+   if($script:unindexedWatch.Count -lt 256){$script:unindexedWatch[$id]=[PSCustomObject]@{Path=[string]$candidate.path;Identity=$identity;Length=[long]-1;Stamp=[long]0}}
+  }
   $indexed[$id]=$true
   $sessions+=@($candidate)
   $script:unindexedPaths[$id]=[string]$candidate.path
+ }
+ # A bounded directory page is not a complete refresh. Re-read only a
+ # previously identified active file or a known file changed since its last
+ # inspection; never transfer a task to a replacement or conflicting path.
+ foreach($id in @($script:unindexedWatch.Keys)){
+  if($indexed.ContainsKey($id) -or $script:unindexedBlocked.ContainsKey($id) -or $null -eq $identityReader){continue}
+  $watch=$script:unindexedWatch[$id];$path=[string]$watch.Path
+  try{
+   $root=[IO.Path]::GetFullPath($sessionsDirectory).TrimEnd('\')+'\'
+   if(-not [IO.Path]::GetFullPath($path).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){continue}
+   $item=Get-Item -LiteralPath $path -ErrorAction Stop
+   if(($item.Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -ne 0){throw 'Invalid retained rollout.'}
+   $currentIdentity=$identityReader::CaptureHeaderIdentity($path,$id)
+   if(-not $currentIdentity){$script:codexIdentityPending[$id]=$true;continue}
+   $wasActive=$previousUnindexed.ContainsKey($id) -and [bool](Prop $previousUnindexed[$id] 'Active' $false)
+   if($currentIdentity -ceq [string]$watch.Identity -and -not $wasActive -and [long]$watch.Length -eq [long]$item.Length -and [long]$watch.Stamp -eq $item.LastWriteTimeUtc.Ticks){continue}
+   $indexed[$id]=$true;$script:unindexedPaths[$id]=$path
+   $sessions+=@([PSCustomObject]@{id=$id;thread_name='Задача Codex';titleGenerated=$true;unindexed=$true;path=$path;updated_at=$item.LastWriteTimeUtc.ToString('o')})
+  }catch{$script:codexIdentityPending[$id]=$true}
  }
  $script:codexSourcePartial=[bool]$script:codexDiscoveryFailed
  $rolloutReader=Get-Variable -Scope Script -Name codexRolloutReader -ErrorAction SilentlyContinue
@@ -3724,7 +3773,32 @@ function Codex-Tasks {
     }
    }
   }
+  $retainedWatch=if($unindexed -and $script:unindexedWatch.ContainsKey($id)){$script:unindexedWatch[$id]}else{$null}
+  if($null -ne $retainedWatch -and $null -ne $identityReader){
+   $watchPath=[string]$retainedWatch.Path
+   $verified=$identityReader::CaptureHeaderIdentity($watchPath,$id)
+   if(-not $verified){$script:codexIdentityPending[$id]=$true;continue}
+   if($verified -cne [string]$retainedWatch.Identity){
+    # A different file at the same path must be checked independently before
+    # it can replace the old task, even if size and timestamp are unchanged.
+    $sameVerifiedPath=$agentPath -and [string]::Equals($watchPath,$agentPath,[StringComparison]::OrdinalIgnoreCase)
+    if(-not $sameVerifiedPath -or -not $agentIdentity -or $agentIdentity -cne $verified){$script:codexIdentityPending[$id]=$true;continue}
+    $script:codexTerminated[$id]=$true
+    foreach($name in @('codexObservedStarts','codexTerminalChecks','observedCodex','planConfirmations','codexVerifiedGroups')){$cache=Get-Variable -Scope Script -Name $name -ErrorAction SilentlyContinue;if($null -ne $cache -and $null -ne $cache.Value){[void]$cache.Value.Remove($id)}}
+    $retainedWatch.Identity=$verified;$retainedWatch.Length=[long]-1;$retainedWatch.Stamp=[long]0
+   }
+   # Same-size in-place rewrites must not reuse a cached start or plan.
+   foreach($cacheName in @('lifecycleState','planCache')){$cache=Get-Variable -Scope Script -Name $cacheName -ErrorAction SilentlyContinue;if($null -ne $cache -and $null -ne $cache.Value){[void]$cache.Value.Remove($watchPath)}}
+  }
   $threadState = Thread-State $id $unindexed
+  if($null -ne $retainedWatch -and $null -ne $identityReader){
+   $verified=$identityReader::CaptureHeaderIdentity($watchPath,$id)
+   if(-not $verified){$script:codexIdentityPending[$id]=$true;continue}
+   if($verified -cne [string]$retainedWatch.Identity){$script:codexIdentityPending[$id]=$true;continue}
+   try{$checkedFile=Get-Item -LiteralPath $watchPath -ErrorAction Stop}catch{$script:codexIdentityPending[$id]=$true;continue}
+   if([long]$checkedFile.Length -ne [long](Prop $threadState 'ObservedLength' -1) -or $checkedFile.LastWriteTimeUtc.Ticks -ne [long](Prop $threadState 'ObservedStamp' 0)){$script:codexIdentityPending[$id]=$true;continue}
+   $retainedWatch.Length=[long]$checkedFile.Length;$retainedWatch.Stamp=[long]$checkedFile.LastWriteTimeUtc.Ticks
+  }
   $knownAgent=$null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false) -and [string](Prop $agentLink 'EdgeStatus' '') -ceq 'open'
   if(-not $knownAgent -and $null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false) -and $agentPath -and $agentIdentity){
    foreach($previous in @($script:lastCodexTasks)){
@@ -3858,6 +3932,13 @@ function Codex-Tasks {
   $isAgent=$null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false)
   $agentLast=if($isAgent){$lastAvailable}else{''};$taskLast=if($isAgent){''}else{$lastAvailable}
   $agentKnownOpen=$isAgent -and ($knownAgent -or [bool](Prop $threadState 'HasStartMarker' $false))
+  if($null -ne $retainedWatch -and $null -ne $identityReader){
+   $verified=$identityReader::CaptureHeaderIdentity($watchPath,$id)
+   if(-not $verified){$script:codexIdentityPending[$id]=$true;continue}
+   if($verified -cne [string]$retainedWatch.Identity){$script:codexIdentityPending[$id]=$true;continue}
+   try{$checkedFile=Get-Item -LiteralPath $watchPath -ErrorAction Stop}catch{$script:codexIdentityPending[$id]=$true;continue}
+   if([long]$checkedFile.Length -ne [long]$retainedWatch.Length -or $checkedFile.LastWriteTimeUtc.Ticks -ne [long]$retainedWatch.Stamp){$script:codexIdentityPending[$id]=$true;continue}
+  }
   $items.Add([PSCustomObject]@{ Id=$id; Title=$title; TitleGenerated=$titleGenerated; Activity=$activity; TaskLastActivity=$taskLast; AgentLastActivity=$agentLast; AgentKnownOpen=$agentKnownOpen; ActivityGenerated=$activityGenerated; ActivityObserved=$activityObserved; ActivityPath=$activityPath; ActivityIdentity=$activityIdentity; Active=$running; Paused=$paused; Progress=$progress; ProgressKind=$progressKind; ProgressBasis=$progressBasis; Provider="codex"; ProviderName="Codex"; Status=$status; Updated=$updated; Started=$started; StartKey=$startKey; Steps=$steps; Source=$source; PlanConfirmed=$planConfirmed; AgentNickname=$agentNickname })
  }
  if($null -ne $codexTitles){foreach($parentId in @($codexTitles.Keys)){$parentTitle=[string]$codexTitles[$parentId];if(-not $parentTitles.ContainsKey($parentId) -and $parentTitle -cne 'Guardian review'){$parentTitles[$parentId]=$parentTitle}}}
@@ -6004,20 +6085,47 @@ if($PreviewStartupReadyFile){
  }
  [IO.File]::WriteAllText(($probePath+".result.json"),($previewResult|ConvertTo-Json -Compress -Depth 4),[Text.UTF8Encoding]::new($false))
 }
-if($CompactMode){Set-CompactMode $true}
+function Write-PreviewWorkerStage([string]$stage) {
+ if(-not $PreviewCompactPendingSourceUiTest -or -not $PreviewSourceWorker -or -not $PreviewSourceFixtureRoot){return}
+ try{
+  $path=Join-Path $PreviewSourceFixtureRoot 'worker-stage.log'
+  if([IO.File]::Exists($path) -and (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){return}
+  [IO.File]::AppendAllText($path,($stage+"`n"),[Text.UTF8Encoding]::new($false))
+ }catch{}
+}
+if($CompactMode){Write-PreviewWorkerStage 'compact-before';Set-CompactMode $true;Write-PreviewWorkerStage 'compact-after'}
 if($PreviewAbout){Show-AboutView}
 if($PreviewUpdate){$script:availableUpdate=[PSCustomObject]@{Version='0.3.0-alpha';Url='https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.3.0-alpha/AITaskMonitor.exe'};Show-PendingUpdate}
 if ($SnapshotFile) {
  if($PreviewOffscreen){$window.WindowStartupLocation="Manual";$window.Left=-10000;$window.Top=-10000;$window.ShowActivated=$false;$window.ShowInTaskbar=$false}
- $window.Show(); $window.UpdateLayout()
+ Write-PreviewWorkerStage 'show-before';$window.Show();Write-PreviewWorkerStage 'show-after'
+ Write-PreviewWorkerStage 'layout-before';$window.UpdateLayout();Write-PreviewWorkerStage 'layout-after'
  if($PreviewSourceWorker){
   function Wait-PreviewSource([long]$generation) {
+   Write-PreviewWorkerStage 'wait-enter'
+   # GetNewClosure uses a private script scope; retain references to the
+   # application's actual variables rather than reading $script: in its tick.
+   $activeVar=Get-Variable -Scope Script -Name sourceWorkerActive
+   $errorVar=Get-Variable -Scope Script -Name sourceWorkerError
+   $snapshotVar=Get-Variable -Scope Script -Name sourceSnapshotGeneration
+   $mailbox=$script:sourceMailbox;$handle=$script:sourceHandle
+   $firstTick=[PSCustomObject]@{Logged=$false}
    $frame=New-Object Windows.Threading.DispatcherFrame;$watch=[Diagnostics.Stopwatch]::StartNew()
    $poll=New-Object Windows.Threading.DispatcherTimer;$poll.Interval=[TimeSpan]::FromMilliseconds(25)
    $poll.Add_Tick(({param($sender,$eventArgs)
-    if($script:sourceWorkerError -or $script:sourceSnapshotGeneration -ge $generation -or $watch.ElapsedMilliseconds -ge 12000){$sender.Stop();$frame.Continue=$false}
+    if($PreviewCompactPendingSourceUiTest -and -not $firstTick.Logged){
+     $firstTick.Logged=$true
+     try{
+      $active=[bool]$activeVar.Value;$errorPresent=[bool]$errorVar.Value
+      $completed=($null -ne $handle -and [bool]$handle.IsCompleted)
+      $ready=($null -ne $mailbox -and [bool]$mailbox.HasReady)
+      $currentGeneration=if($null -ne $mailbox){[long]$mailbox.Generation}else{[long]-1}
+      Write-PreviewWorkerStage ("first-tick active=$active error=$errorPresent completed=$completed ready=$ready generation=$currentGeneration snapshot=$([long]$snapshotVar.Value)")
+     }catch{Write-PreviewWorkerStage 'first-tick-state-unavailable'}
+    }
+    if($errorVar.Value -or $snapshotVar.Value -ge $generation -or $watch.ElapsedMilliseconds -ge 12000){$sender.Stop();$frame.Continue=$false}
    }).GetNewClosure())
-   $poll.Start();[Windows.Threading.Dispatcher]::PushFrame($frame)
+   $poll.Start();Write-PreviewWorkerStage 'timer-started';[Windows.Threading.Dispatcher]::PushFrame($frame);Write-PreviewWorkerStage 'wait-exit'
    if($script:sourceWorkerError -or $script:sourceSnapshotGeneration -lt $generation){throw 'The synthetic source snapshot did not arrive.'}
   }
   Wait-PreviewSource 0;$window.UpdateLayout()
@@ -6111,8 +6219,8 @@ if ($SnapshotFile) {
   if($other.Count -ne 1){throw 'The synthetic compact selection is ambiguous.'}
   $otherId=[string]$other[0].Tag
   $script:sourceFixtureEntered.Reset();$script:sourceFixtureRelease.Reset()
-  [void]$script:sourceMailbox.Enqueue('fixture-block','','',$script:compactSelectionRevision)
-  if(-not $script:sourceFixtureEntered.Wait(5000)){throw 'The synthetic source collection did not block.'}
+  Write-PreviewWorkerStage 'block-enqueue-before';[void]$script:sourceMailbox.Enqueue('fixture-block','','',$script:compactSelectionRevision);Write-PreviewWorkerStage 'block-enqueue-after'
+  Write-PreviewWorkerStage 'block-wait-before';if(-not $script:sourceFixtureEntered.Wait(5000)){throw 'The synthetic source collection did not block.'};Write-PreviewWorkerStage 'block-wait-after'
   try{
    function Find-CompactTaskTitle($parent){
     if($parent -is [Windows.Controls.TextBlock] -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq 'task-title'){return $parent}
@@ -6126,11 +6234,11 @@ if ($SnapshotFile) {
    if($priorText -ceq $expectedText){throw 'The two synthetic compact titles must be distinct.'}
    $priorOrigin=$previousTitle.TranslatePoint([Windows.Point]::new(0,0),$window);$priorWidth=$previousTitle.ActualWidth;$priorHeight=$previousTitle.ActualHeight
    $captureWidth=[Math]::Max(1,[int][Math]::Ceiling($window.ActualWidth));$captureHeight=[Math]::Max(1,[int][Math]::Ceiling($window.ActualHeight))
-   $beforeBitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new($captureWidth,$captureHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32);$beforeBitmap.Render($window)
+   Write-PreviewWorkerStage 'capture-before-start';$beforeBitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new($captureWidth,$captureHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32);$beforeBitmap.Render($window);Write-PreviewWorkerStage 'capture-before-finish'
    $watch=[Diagnostics.Stopwatch]::StartNew()
    $other[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
    $currentTitle=Find-CompactTaskTitle $compactTasksPanel
-   $afterBitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new($captureWidth,$captureHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32);$afterBitmap.Render($window)
+   Write-PreviewWorkerStage 'capture-after-start';$afterBitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new($captureWidth,$captureHeight,96,96,[Windows.Media.PixelFormats]::Pbgra32);$afterBitmap.Render($window);Write-PreviewWorkerStage 'capture-after-finish'
    $watch.Stop()
    if($null -eq $currentTitle -or [string]$currentTitle.Text -cne $expectedText -or $script:compactTaskId -cne $otherId -or $script:sourceFixtureRelease.IsSet -or $watch.ElapsedMilliseconds -ge 250){throw 'The compact task did not visually switch while source collection was blocked.'}
    $currentOrigin=$currentTitle.TranslatePoint([Windows.Point]::new(0,0),$window)

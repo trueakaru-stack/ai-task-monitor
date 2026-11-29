@@ -10,6 +10,7 @@ $root = [IO.Path]::GetFullPath((Join-Path $tempRoot ('aitm-codex-passive-' + [gu
 if (-not $root.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe fixture path.' }
 [void][IO.Directory]::CreateDirectory($root)
 $source = Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
+Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -ErrorAction Stop
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source failed to parse.'}

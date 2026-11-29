@@ -34,5 +34,9 @@ if($LASTEXITCODE -ne 0){throw 'The synthetic application check failed.'}
 if(-not [IO.File]::Exists($snapshot) -or -not [IO.File]::Exists((Join-Path $fixture 'pending-before.png')) -or -not [IO.File]::Exists((Join-Path $fixture 'pending-after.png')) -or
    -not @($output|Where-Object {$_ -like 'Pending source UI: compact click and rendered title switch *'}).Count -or
    -not @($output|Where-Object {$_ -ceq 'Pending source UI: window close preserved worker-owned readers, cancelled delivery and stopped the collector.'}).Count){throw 'The pending-source click, reader ownership, close, or snapshot was not verified.'}
+$stages=@([IO.File]::ReadAllLines((Join-Path $fixture 'worker-stage.log')))
+if(@($stages|Where-Object {$_ -like 'first-tick active=True error=False*'}).Count -ne 2 -or
+   @($stages|Where-Object {$_ -ceq 'wait-exit'}).Count -ne 2 -or
+   @($stages|Where-Object {$_ -ceq 'capture-after-finish'}).Count -ne 1){throw 'The isolated worker diagnostic stages were not observed.'}
 if((PathDigest 'User') -cne $userPath -or (PathDigest 'Machine') -cne $machinePath){throw 'A persistent PATH changed during the synthetic check.'}
 $output

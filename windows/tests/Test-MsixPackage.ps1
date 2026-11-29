@@ -61,6 +61,24 @@ if(-not $previewState.diagnosticModulesAvailable -or -not $previewState.diagnost
 Write-Output 'MSIX host: in-process PowerShell initialized monitoring, rendered a synthetic view and exited normally.'
 if(-not $InstallInEphemeralCI){Write-Output ('Unsigned package for structural review: '+$package);return}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'MSIX installation test is restricted to a disposable GitHub-hosted runner.'}
+# The ordinary installed launcher starts this same script using PowerShell -File.
+# Compare it with the Store host on the same disposable runner and fixtures.
+$standardShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$standardStart=New-Object Diagnostics.ProcessStartInfo
+$standardStart.FileName=$standardShell
+$standardStart.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+(Join-Path $PSScriptRoot 'Test-SourceWorkerCompactUi.ps1')+'"'
+$standardStart.UseShellExecute=$false;$standardStart.CreateNoWindow=$true
+$standardStart.RedirectStandardOutput=$true;$standardStart.RedirectStandardError=$true
+$standardStart.EnvironmentVariables['DOTNET_ADD_GLOBAL_TOOLS_TO_PATH']='0'
+$standardProcess=[Diagnostics.Process]::Start($standardStart)
+try{
+ $standardOutput=$standardProcess.StandardOutput.ReadToEndAsync();$standardError=$standardProcess.StandardError.ReadToEndAsync()
+ if(-not $standardProcess.WaitForExit(45000)){throw 'The ordinary PowerShell-hosted synthetic worker preview did not exit.'}
+ $standardText=$standardOutput.GetAwaiter().GetResult();$standardErrorText=$standardError.GetAwaiter().GetResult()
+ if($standardProcess.ExitCode -ne 0){throw ('The ordinary PowerShell-hosted synthetic worker preview failed: '+$standardErrorText+' '+$standardText)}
+ Write-Output $standardText
+}finally{$standardProcess.Dispose()}
+Write-Output 'Standard PowerShell host: synthetic background collection and compact switching passed.'
 # Exercise the background collector through the exact unpacked Store host, not
 # the source-tree PowerShell script. All provider data and output are synthetic.
 $sourceFixture=[IO.Path]::GetFullPath((Join-Path $root 'source-worker-fixture'))
@@ -107,9 +125,19 @@ try{
   $failureEvidence=Join-Path $env:RUNNER_TEMP 'aitm-msix-evidence'
   if(Test-Path -LiteralPath $failureEvidence){throw 'Unexpected existing MSIX evidence directory.'}
   [void][IO.Directory]::CreateDirectory($failureEvidence)
-  foreach($name in @('worker.stdout.log','worker.stderr.log','worker-ready.flag','worker-ready.flag.result.json','pending-before.png','pending-after.png','compact.png')){
+  foreach($name in @('worker.stdout.log','worker.stderr.log','worker-stage.log','worker-ready.flag','worker-ready.flag.result.json','pending-before.png','pending-after.png','compact.png')){
    $path=Join-Path $sourceFixture $name
-   if([IO.File]::Exists($path)){try{Copy-Item -LiteralPath $path -Destination (Join-Path $failureEvidence $name) -ErrorAction Stop}catch{Write-Output ('Could not preserve synthetic evidence: '+$name)}}
+   if([IO.File]::Exists($path)){
+    try{
+     # The process may still be writing to a redirected log. The reader must
+     # explicitly share writes or Windows refuses to open the evidence file.
+     $inputFile=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+     try{
+      $evidenceFile=[IO.File]::Open((Join-Path $failureEvidence $name),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+      try{$inputFile.CopyTo($evidenceFile)}finally{$evidenceFile.Dispose()}
+     }finally{$inputFile.Dispose()}
+    }catch{Write-Output ('Could not preserve synthetic evidence: '+$name)}
+   }
   }
   Write-Output ('Packaged worker probe: exited='+$exited+' ready='+[IO.File]::Exists($workerReady)+' startup-result='+[IO.File]::Exists($workerReady+'.result.json')+' before='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-before.png'))+' after='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-after.png'))+' snapshot='+[IO.File]::Exists($fixtureSnapshot))
   if(-not $exited){

@@ -261,6 +261,8 @@ foreach($page in @($firstPage,$secondPage)){
  $child=@($page.Tasks|Where-Object Id -eq $firstId)
  Require ($child.Count -eq 1 -and $child[0].TitleGenerated -and [string]$child[0].Title -notmatch 'Verified parent|Other parent') 'A conflicting discovery page supplied an unverified parent title.'
 }
+$conflictedChild=@($secondPage.Tasks|Where-Object Id -eq $firstId)
+Require (-not $conflictedChild[0].Active -and [bool](Prop $conflictedChild[0] 'TitleIdentityPending' $false)) 'A conflicting discovery page retained an active task or old identity.'
 
 # A selected unindexed child can be grouped only after independent file-identity confirmation.
 $identityPath=Join-Path $dated ('rollout-2026-11-23T12-00-00-'+$firstId+'.jsonl')
@@ -279,7 +281,7 @@ $parentIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::Captu
 Require ([bool]$parentIdentity) 'The synthetic parent identity could not be captured.'
 $script:fixtureUnindexed=@([PSCustomObject]@{id=$firstId;thread_name='';titleGenerated=$true;unindexed=$true;path=$identityPath;parentThreadId=$parentId;agentNickname='reader';updated_at='revision'})
 $script:fixtureSnapshot=[PSCustomObject]@{Paths=@{$parentId=$parentPath;$firstId=$identityPath};CheckedTicks=@{};ParentReferences=@{$parentId=[PSCustomObject]@{IsRoot=$true;IdentityToken=$parentIdentity};$firstId=[PSCustomObject]@{ParentThreadId=$parentId;AgentNickname='reader';IdentityToken=$identity}}}
-$script:lastCodexTasks=@();$script:codexObservedStarts=@{};$script:observedCodex=@{};$script:lifecycleState=@{};$script:unindexedPaths=@{};$script:codexRolloutPaths=@{}
+$script:lastCodexTasks=@();$script:codexObservedStarts=@{};$script:observedCodex=@{};$script:lifecycleState=@{};$script:unindexedPaths=@{};$script:unindexedWatch=@{};$script:unindexedBlocked=@{};$script:codexRolloutPaths=@{}
 $script:codexRecentEventObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory)
 $script:codexRootEvidenceReader=[AITaskMonitor.CodexObservation.CodexRootEvidenceReader]::new($fixture)
 try{
