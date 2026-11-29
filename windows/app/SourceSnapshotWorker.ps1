@@ -141,9 +141,11 @@ try {
    Write-WorkerFixtureStage 'snapshot-start'
    $snapshot=Source-Snapshot
    Write-WorkerFixtureStage 'snapshot-end'
-   if($script:diagnosticModulesAvailable -and $null -ne $script:diagnosticRuntime){$script:sourceErrors=@($snapshot.Unavailable);Refresh-Diagnostics @($snapshot.Tasks)}
+   if($script:diagnosticModulesAvailable -and $null -ne $script:diagnosticRuntime){Write-WorkerFixtureStage 'diagnostics-start';$script:sourceErrors=@($snapshot.Unavailable);Refresh-Diagnostics @($snapshot.Tasks);Write-WorkerFixtureStage 'diagnostics-end'}
    $result=[PSCustomObject]@{Snapshot=$snapshot;Views=(Source-ControllerViews);Error=''}
+   Write-WorkerFixtureStage 'serialize-start'
    $payload=[Management.Automation.PSSerializer]::Serialize($result,20)
+   Write-WorkerFixtureStage 'serialize-end'
   }catch{
    $result=[PSCustomObject]@{Snapshot=$null;Views=$null;Error='refresh-failed'}
    $payload=[Management.Automation.PSSerializer]::Serialize($result,4)

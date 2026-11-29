@@ -65,6 +65,8 @@ $initial.hermesModulesAvailable=$true;$initial.hermesController=New-HermesMonito
 $initial.codexCloudModulesAvailable=$true;$initial.codexCloudController=New-CodexCloudController
 $initial.diagnosticModulesAvailable=$true;$initial.diagnosticDirectory=Join-Path $fixture 'diagnostics';$initial.diagnosticError=''
 $initial.sourceFixtureEnabled=$true
+$workerStages=[Collections.Concurrent.ConcurrentQueue[string]]::new()
+$initial.workerFixtureStages=$workerStages;$initial.workerFixtureStageFile=Join-Path $fixture 'worker-collector-stage.log'
 $initial.diagnosticRuntime=New-DiagnosticRuntime -Directory $initial.diagnosticDirectory -Since ([DateTimeOffset]$today.AddSeconds(-2)) -Now ([DateTimeOffset]$today)
 $mailbox=[AITaskMonitor.Snapshots.SnapshotMailbox]::new();$runspace=[RunspaceFactory]::CreateRunspace();$runspace.Open()
 $worker=[PowerShell]::Create();$worker.Runspace=$runspace
@@ -74,7 +76,10 @@ try{
  [void]$mailbox.RequestRefresh(0);$clock=[Diagnostics.Stopwatch]::StartNew();$result=$null
  do{$result=$mailbox.Consume();if($null -ne $result -or $async.IsCompleted){break};[Threading.Thread]::Yield()|Out-Null}while($clock.ElapsedMilliseconds -lt 15000)
  if($null -eq $result -and $async.IsCompleted){try{$worker.EndInvoke($async)|Out-Null}catch{Write-Output ('Synthetic worker failure: '+[string]$_)};foreach($errorItem in $worker.Streams.Error){Write-Output ('Synthetic worker error: '+[string]$errorItem)}}
- Require ($null -ne $result) 'The source worker did not publish the synthetic snapshot.'
+ if($null -eq $result){
+  $errorTypes=@($worker.Streams.Error|ForEach-Object {$_.Exception.GetType().Name}) -join ','
+  throw ('The source worker did not publish the synthetic snapshot; completed='+$async.IsCompleted+'; errors='+$errorTypes+'; stages='+(@($workerStages.ToArray()) -join ' | '))
+ }
  $decoded=[Management.Automation.PSSerializer]::Deserialize($result.Payload)
  Require (-not $decoded.Error -and $null -ne $decoded.Snapshot) 'The source worker failed to collect synthetic sources.'
  $tasks=@($decoded.Snapshot.Tasks)

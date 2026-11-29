@@ -23,14 +23,44 @@ $rollout=Join-Path $dated ('rollout-'+$now.ToString('yyyy-MM-ddTHH-mm-ss')+'-'+$
 [IO.File]::WriteAllText($rollout,($meta+"`n"+$start+"`n"),[Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $locks ($id+'.lock')),'')
 $claude=Join-Path $fixture 'claude-events.jsonl'
-$prompt=@{timestamp=$when;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
-$action=@{timestamp=$when;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
+$oldClaudeTime=$now.AddMinutes(-2).ToString('o')
+$prompt=@{timestamp=$oldClaudeTime;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
+$action=@{timestamp=$oldClaudeTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
 [IO.File]::WriteAllText($claude,($prompt+"`n"+$action+"`n"),[Text.UTF8Encoding]::new($false))
 $snapshot=Join-Path $fixture 'compact.png'
 $powershell=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
 $app=Join-Path $workspace 'windows\app\CodexProgress.ps1'
-$output=@(& $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Sta -File $app -PreviewActiveTasks 2 -PreviewOffscreen -CompactMode -PreviewSourceWorker -PreviewCompactPendingSourceUiTest -PreviewSourceFixtureRoot $fixture -SnapshotFile $snapshot -PreferencesFile (Join-Path $fixture 'preferences.json') -DiagnosticDirectory (Join-Path $fixture 'diagnostics') -ClaudeEventFile $claude)
-if($LASTEXITCODE -ne 0){throw 'The synthetic application check failed.'}
+$ready=Join-Path $fixture 'worker-ready.flag';$collectorLog=Join-Path $fixture 'worker-collector-stage.log'
+$seeder=@'
+$ErrorActionPreference='Stop'
+$watch=[Diagnostics.Stopwatch]::StartNew()
+while($watch.ElapsedMilliseconds -lt 30000){
+ if([IO.File]::Exists($env:AITM_SYNTHETIC_READY) -and [IO.File]::Exists($env:AITM_SYNTHETIC_COLLECTOR_LOG)){
+  try{$stages=[IO.File]::ReadAllText($env:AITM_SYNTHETIC_COLLECTOR_LOG)}catch{$stages=''}
+  if($stages.Contains('claude-end') -and $stages.Contains('snapshot-end')){break}
+ }
+ Start-Sleep -Milliseconds 25
+}
+if(-not $stages -or -not $stages.Contains('claude-end') -or -not $stages.Contains('snapshot-end')){exit 2}
+if((([IO.File]::GetAttributes($env:AITM_SYNTHETIC_CLAUDE)) -band [IO.FileAttributes]::ReparsePoint) -ne 0){exit 3}
+$when=[DateTime]::UtcNow.ToString('o')
+$prompt=@{timestamp=$when;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
+$action=@{timestamp=$when;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
+[IO.File]::AppendAllText($env:AITM_SYNTHETIC_CLAUDE,($prompt+"`n"+$action+"`n"),[Text.UTF8Encoding]::new($false))
+'@
+$seedStart=New-Object Diagnostics.ProcessStartInfo;$seedStart.FileName=$powershell
+$seedStart.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($seeder))
+$seedStart.UseShellExecute=$false;$seedStart.CreateNoWindow=$true;$seedStart.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+$seedStart.EnvironmentVariables['AITM_SYNTHETIC_READY']=$ready;$seedStart.EnvironmentVariables['AITM_SYNTHETIC_COLLECTOR_LOG']=$collectorLog;$seedStart.EnvironmentVariables['AITM_SYNTHETIC_CLAUDE']=$claude
+$seedProcess=[Diagnostics.Process]::Start($seedStart)
+try{
+ $output=@(& $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Sta -File $app -PreviewActiveTasks 2 -PreviewOffscreen -CompactMode -PreviewSourceWorker -PreviewCompactPendingSourceUiTest -PreviewSourceFixtureRoot $fixture -SnapshotFile $snapshot -PreferencesFile (Join-Path $fixture 'preferences.json') -DiagnosticDirectory (Join-Path $fixture 'diagnostics') -ClaudeEventFile $claude -PreviewStartupReadyFile $ready -PreviewStartupDelayMilliseconds 1)
+ $appExit=$LASTEXITCODE
+}finally{
+ if(-not $seedProcess.WaitForExit(3000)){$seedProcess.Kill();[void]$seedProcess.WaitForExit(3000)}
+}
+if($appExit -ne 0 -or $seedProcess.ExitCode -ne 0){throw 'The synthetic application or event seeder failed.'}
+$seedProcess.Dispose()
 if(-not [IO.File]::Exists($snapshot) -or -not [IO.File]::Exists((Join-Path $fixture 'pending-before.png')) -or -not [IO.File]::Exists((Join-Path $fixture 'pending-after.png')) -or
    -not @($output|Where-Object {$_ -like 'Pending source UI: compact click and rendered title switch *'}).Count -or
    -not @($output|Where-Object {$_ -ceq 'Pending source UI: window close preserved worker-owned readers, cancelled delivery and stopped the collector.'}).Count){throw 'The pending-source click, reader ownership, close, or snapshot was not verified.'}

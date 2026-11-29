@@ -4061,6 +4061,8 @@ function Source-Snapshot {
  $codex=@(); $claude=@(); $external=@(); $cloud=@(); $unavailable=New-Object Collections.Generic.List[string]
  $partialConnection=New-Object Collections.Generic.List[string];$partialData=New-Object Collections.Generic.List[string]
  $codexIncomplete=$false;$confirmedTerminations=@{};$claudeConnection='disconnected'
+ $fixtureProbe=Get-Variable -Scope Script -Name workerFixtureStages -ErrorAction SilentlyContinue
+ if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'codex-start'}
  try{
   $previousCodex=@($script:lastCodexTasks)
   $codex=@(Codex-Tasks)
@@ -4108,6 +4110,7 @@ function Source-Snapshot {
   $terminalState=Get-Variable -Scope Script -Name codexTerminated -ErrorAction SilentlyContinue
   if($null -ne $terminalState -and $null -ne $terminalState.Value){$confirmedTerminations=$terminalState.Value}
  }catch{$codexIncomplete=$false;[void]$unavailable.Add("Codex");$codex=@(Unconfirmed-Tasks $script:lastCodexTasks)}
+ if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'codex-end'}
  $links=Get-Variable -Scope Script -Name codexGroupLinks -ErrorAction SilentlyContinue
  $titles=Get-Variable -Scope Script -Name codexGroupTitles -ErrorAction SilentlyContinue
  $hasRelation=$false
@@ -4115,6 +4118,7 @@ function Source-Snapshot {
  if($hasRelation -and $null -ne $titles -and $null -ne $titles.Value){
   $codex=@(Group-CodexTasks $codex $links.Value $titles.Value $confirmedTerminations)
  }
+ if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'claude-start'}
  try{
   $connectionState=if($ClaudeEventFile){"connected"}else{Claude-ConnectionState}
   $claudeConnection=$connectionState
@@ -4127,18 +4131,23 @@ function Source-Snapshot {
   if($null -ne (Get-Variable -Scope Script -Name claudeReaderSession -ErrorAction SilentlyContinue) -and $null -ne $script:claudeReaderSession){$script:claudeReaderSession.MarkSourceLoss()}
   [void]$unavailable.Add("Claude Code");$claude=@(Unconfirmed-Tasks $script:lastClaudeTasks)
  }
+ if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'claude-end'}
  if($script:codexCloudModulesAvailable -and $script:codexCloudController.Enabled){
   try{Update-CodexCloudController $script:codexCloudController}catch{$script:codexCloudController.LastError='unavailable'}
   try{$cloud=@(ConvertTo-CodexCloudMonitorTasks $script:codexCloudController.Tasks (Tr 'Облако: ') (Tr 'Задача Codex') 'Статус не подтверждён')}
   catch{$script:codexCloudController.LastError='unavailable'}
   if($script:showingSettings){Update-CodexCloudSourceSettings}
  }
+ if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'external-start'}
  if($script:externalProviderModulesAvailable){
+  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'opencode-start'}
   $connection=try{Get-OpenCodeConnectionState -AppRoot $PSScriptRoot}catch{'error'}
+  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'opencode-end'}
   $connections=@{opencode=$connection}
   $profileScopes=@{};$uncertainProfileScopes=@{};$confirmedDisconnectedProfileScopes=@{}
   $kimiAvailable=Get-Variable -Scope Script -Name 'kimiModulesAvailable' -ErrorAction SilentlyContinue
   if($null -ne $kimiAvailable -and $kimiAvailable.Value -and -not ($SnapshotFile -and $PreviewActiveTasks -ge 0)){
+   if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'kimi-start'}
    $connections.kimi=try{
     Update-KimiMonitorController $script:kimiController
     if($script:showingSettings){Update-KimiSourceSettings}
@@ -4146,9 +4155,11 @@ function Source-Snapshot {
     $uncertainProfileScopes.kimi=@(Get-KimiUncertainScopes $script:kimiController)
     Get-KimiMonitorConnectionState $script:kimiController
    }catch{'error'}
+   if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'kimi-end'}
   }
   $deepSeekAvailable=Get-Variable -Scope Script -Name 'deepSeekModulesAvailable' -ErrorAction SilentlyContinue
   if($null -ne $deepSeekAvailable -and $deepSeekAvailable.Value){
+   if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'deepseek-start'}
    $connections.deepseek=try{
     Update-DeepSeekMonitorController $script:deepSeekController
     if($script:showingSettings){Update-DeepSeekSourceSettings}
@@ -4157,9 +4168,11 @@ function Source-Snapshot {
     $confirmedDisconnectedProfileScopes.deepseek=@(Get-DeepSeekConfirmedDisconnectedScopes $script:deepSeekController)
     Get-DeepSeekMonitorConnectionState $script:deepSeekController
    }catch{'error'}
+   if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'deepseek-end'}
   }
   $hermesAvailable=Get-Variable -Scope Script -Name 'hermesModulesAvailable' -ErrorAction SilentlyContinue
   if($null -ne $hermesAvailable -and $hermesAvailable.Value -and -not ($SnapshotFile -and $PreviewActiveTasks -ge 0)){
+   if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'hermes-start'}
    $connections.hermes=try{
     Update-HermesMonitorController $script:hermesController
     if($script:showingSettings){Update-HermesSourceSettings}
@@ -4167,7 +4180,9 @@ function Source-Snapshot {
     $uncertainProfileScopes.hermes=@(Get-HermesUncertainScopes $script:hermesController)
     Get-HermesMonitorConnectionState $script:hermesController
    }catch{'error'}
+   if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'hermes-end'}
   }
+  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'group-start'}
   try{
    $group=Read-ExternalProviderGroupSnapshot -Controller $script:externalProviderController -Connections $connections -Seen $script:seenExternalConnections -PreviousTasks $script:lastExternalTasks -ProfileScopes $profileScopes -UncertainProfileScopes $uncertainProfileScopes -ConfirmedDisconnectedProfileScopes $confirmedDisconnectedProfileScopes -Language $script:resolvedLanguage
    $external=@($group.Tasks);$script:lastExternalTasks=$external
@@ -4179,7 +4194,9 @@ function Source-Snapshot {
    $external=@(Unconfirmed-ExternalTasks $script:lastExternalTasks);$script:lastExternalTasks=$external
    try{Stop-ExternalProviderController $script:externalProviderController}catch{}
   }
+  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'group-end'}
  }
+ if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'external-end'}
  return [PSCustomObject]@{Tasks=@($codex+$claude+$external+$cloud);Unavailable=$unavailable.ToArray();PartialConnection=$partialConnection.ToArray();PartialData=$partialData.ToArray();CodexIncomplete=$codexIncomplete;ClaudeConnection=$claudeConnection}
 }
 
@@ -6131,6 +6148,24 @@ if ($SnapshotFile) {
    if($script:sourceWorkerError -or $script:sourceSnapshotGeneration -lt $generation){throw 'The synthetic source snapshot did not arrive.'}
   }
   Wait-PreviewSource 0;$window.UpdateLayout()
+  if($PreviewCompactPendingSourceUiTest){
+   # Fixture events are emitted after the monitor starts. The first snapshot
+   # may precede them; wait for both actual synthetic sources to be rendered.
+   $fixtureTasksVar=Get-Variable -Scope Script -Name lastAllTasks
+   $fixtureErrorVar=Get-Variable -Scope Script -Name sourceWorkerError
+   $fixtureDots=$compactDotsPanel;$fixtureResult=[PSCustomObject]@{Ready=$false}
+   $fixtureFrame=New-Object Windows.Threading.DispatcherFrame;$fixtureWatch=[Diagnostics.Stopwatch]::StartNew()
+   $fixturePoll=New-Object Windows.Threading.DispatcherTimer;$fixturePoll.Interval=[TimeSpan]::FromMilliseconds(25)
+   $fixturePoll.Add_Tick(({param($sender,$eventArgs)
+    $current=@($fixtureTasksVar.Value|Where-Object {$null -ne $_})
+    $hasCodex=@($current|Where-Object {[string]$_.Provider -ceq 'codex'}).Count -gt 0
+    $hasClaude=@($current|Where-Object {[string]$_.Provider -ceq 'claude'}).Count -gt 0
+    if($hasCodex -and $hasClaude -and $fixtureDots.Children.Count -eq 2){$fixtureResult.Ready=$true}
+    if($fixtureResult.Ready -or $fixtureErrorVar.Value -or $fixtureWatch.ElapsedMilliseconds -ge 15000){$sender.Stop();$fixtureFrame.Continue=$false}
+   }).GetNewClosure())
+   Write-PreviewWorkerStage 'fixture-sources-wait';$fixturePoll.Start();[Windows.Threading.Dispatcher]::PushFrame($fixtureFrame);Write-PreviewWorkerStage 'fixture-sources-wait-end'
+   if(-not $fixtureResult.Ready){Write-PreviewWorkerStage 'fixture-sources-timeout'}
+  }
  }
  if($PreviewPlanStepUiTest){
   function Find-PlanPreviewLabels($parent) {
@@ -6215,6 +6250,11 @@ if ($SnapshotFile) {
   Write-Output 'Plan steps: completed, active and pending titles, truncation, hints and agent count verified.'
  }
  if($PreviewCompactPendingSourceUiTest){
+  $fixtureTasks=@($script:lastAllTasks|Where-Object {$null -ne $_})
+  $fixtureCodex=@($fixtureTasks|Where-Object {[string](Prop $_ 'Provider' '') -ceq 'codex'}).Count
+  $fixtureClaude=@($fixtureTasks|Where-Object {[string](Prop $_ 'Provider' '') -ceq 'claude'}).Count
+  $fixtureVisible=@(Compact-VisibleTasks $fixtureTasks).Count
+  Write-PreviewWorkerStage ('fixture-count codex='+$fixtureCodex+' claude='+$fixtureClaude+' visible='+$fixtureVisible+' dots='+$compactDotsPanel.Children.Count)
   if($compactDotsPanel.Children.Count -ne 2){throw 'The synthetic source fixture did not create two compact task dots.'}
   $initialId=[string]$script:compactTaskId
   $other=@($compactDotsPanel.Children|Where-Object {[string]$_.Tag -cne $initialId})

@@ -139,8 +139,9 @@ $fixtureStart=@{timestamp=$fixtureTime;type='event_msg';payload=@{type='task_sta
 [IO.File]::WriteAllText((Join-Path $fixtureDated ('rollout-'+$fixtureNow.ToString('yyyy-MM-ddTHH-mm-ss')+'-'+$fixtureID+'.jsonl')),($fixtureMeta+"`n"+$fixtureStart+"`n"),$utf8)
 [IO.File]::WriteAllText((Join-Path $fixtureLocks ($fixtureID+'.lock')),'',$utf8)
 $fixtureClaude=Join-Path $sourceFixture 'claude-events.jsonl'
-$fixturePrompt=@{timestamp=$fixtureTime;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
-$fixtureAction=@{timestamp=$fixtureTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
+$oldClaudeTime=$fixtureNow.AddMinutes(-2).ToString('o')
+$fixturePrompt=@{timestamp=$oldClaudeTime;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
+$fixtureAction=@{timestamp=$oldClaudeTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
 [IO.File]::WriteAllText($fixtureClaude,($fixturePrompt+"`n"+$fixtureAction+"`n"),$utf8)
 $fixtureSnapshot=Join-Path $sourceFixture 'compact.png'
 $workerReady=Join-Path $sourceFixture 'worker-ready.flag'
@@ -159,10 +160,32 @@ try{
  # host; files permit collecting partial output if the process remains alive.
  $stdoutCopy=$workerProcess.StandardOutput.BaseStream.CopyToAsync($stdoutFile)
  $stderrCopy=$workerProcess.StandardError.BaseStream.CopyToAsync($stderrFile)
- $exited=$workerProcess.WaitForExit(45000)
+ # Claude only observes events written after its initial read. Wait for that
+ # synthetic baseline before writing the current prompt and action.
+ $workerClock=[Diagnostics.Stopwatch]::StartNew();$freshClaudeWritten=$false
+ $collectorStages=Join-Path $sourceFixture 'worker-collector-stage.log'
+ while($workerClock.ElapsedMilliseconds -lt 25000 -and -not $workerProcess.HasExited){
+  $stageText=''
+  if([IO.File]::Exists($workerReady) -and [IO.File]::Exists($collectorStages)){
+   try{
+    $stageStream=[IO.File]::Open($collectorStages,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+    try{$stageReader=New-Object IO.StreamReader($stageStream);try{$stageText=$stageReader.ReadToEnd()}finally{$stageReader.Dispose()}}finally{$stageStream.Dispose()}
+   }catch{}
+  }
+  if($stageText -match '(?m)^claude-end\b' -and $stageText -match '(?m)^snapshot-end\b'){
+   $freshTime=[DateTime]::UtcNow.AddSeconds(5).ToString('o')
+   $freshPrompt=@{timestamp=$freshTime;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
+   $freshAction=@{timestamp=$freshTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
+   [IO.File]::AppendAllText($fixtureClaude,($freshPrompt+"`n"+$freshAction+"`n"),$utf8)
+   $freshClaudeWritten=$true;break
+  }
+  Start-Sleep -Milliseconds 50
+ }
+ $remaining=[Math]::Max(0,45000-[int]$workerClock.ElapsedMilliseconds)
+ $exited=$workerProcess.HasExited -or ($remaining -gt 0 -and $workerProcess.WaitForExit($remaining))
  if($exited){[void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutCopy,$stderrCopy),5000)}
  $stdoutFile.Flush();$stderrFile.Flush()
- if(-not $exited -or $workerProcess.ExitCode -ne 0 -or -not [IO.File]::Exists($fixtureSnapshot)){
+ if(-not $freshClaudeWritten -or -not $exited -or $workerProcess.ExitCode -ne 0 -or -not [IO.File]::Exists($fixtureSnapshot)){
   $failureEvidence=Join-Path $env:RUNNER_TEMP 'aitm-msix-evidence'
   if(Test-Path -LiteralPath $failureEvidence){throw 'Unexpected existing MSIX evidence directory.'}
   [void][IO.Directory]::CreateDirectory($failureEvidence)
@@ -176,7 +199,8 @@ try{
    $stages=Join-Path $failureEvidence $name
    if([IO.File]::Exists($stages)){Write-Output ('Store synthetic stages: '+$name);Get-Content -LiteralPath $stages}
   }
-  Write-Output ('Packaged worker probe: exited='+$exited+' ready='+[IO.File]::Exists($workerReady)+' startup-result='+[IO.File]::Exists($workerReady+'.result.json')+' before='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-before.png'))+' after='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-after.png'))+' snapshot='+[IO.File]::Exists($fixtureSnapshot))
+  Write-Output ('Packaged worker probe: exited='+$exited+' fresh-claude='+$freshClaudeWritten+' ready='+[IO.File]::Exists($workerReady)+' startup-result='+[IO.File]::Exists($workerReady+'.result.json')+' before='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-before.png'))+' after='+[IO.File]::Exists((Join-Path $sourceFixture 'pending-after.png'))+' snapshot='+[IO.File]::Exists($fixtureSnapshot))
+  if(-not $freshClaudeWritten){throw 'The packaged worker did not reach its synthetic Claude baseline.'}
   if(-not $exited){
    try{$workerProcess.Refresh();foreach($thread in $workerProcess.Threads){$state=[string]$thread.ThreadState;$reason=if($state -eq 'Wait'){[string]$thread.WaitReason}else{''};Write-Output ('Synthetic worker thread: '+$state+' '+$reason)}}catch{Write-Output 'Synthetic worker thread state unavailable.'}
    throw 'The isolated packaged worker preview did not exit.'
