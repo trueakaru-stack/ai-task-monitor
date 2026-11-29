@@ -2,7 +2,7 @@ $ErrorActionPreference='Stop'
 $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source did not parse.'}
-$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-StableHeight','Task-VisualActive','Source-WarningText')
+$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-StableHeight','Task-VisualActive','Source-WarningText','Source-EmptyText')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
@@ -65,6 +65,9 @@ $started=[PSCustomObject]@{Active=$false;Paused=$false;Status=$unconfirmed;Start
 $notStarted=[PSCustomObject]@{Active=$false;Paused=$false;Status=$unconfirmed;StartKey=''}
 Require ((Task-VisualActive $started) -and -not (Task-VisualActive $notStarted)) 'A started and an unobserved task were not distinguished.'
 Require ((Source-WarningText @('Codex') @() @() $true) -ceq '' -and (Source-WarningText @('Codex') @() @('Codex') $false)) 'An ordinary coverage limitation or a real read error was misreported.'
+$neutral=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0J3QtdGCINC+0YLQvtCx0YDQsNC20LDQtdC80YvRhSDQt9Cw0LTQsNGH'))
+$confirmedEmpty=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0JDQutGC0LjQstC90YvRhSDQt9Cw0LTQsNGHINGB0LXQudGH0LDRgSDQvdC10YI='))
+Require ((Source-EmptyText $true) -ceq $neutral -and (Source-EmptyText $false) -ceq $confirmedEmpty) 'A limited-coverage empty list made an unverified empty-state claim.'
 $lastPrefix=-join @(1055,1086,1089,1083,1077,1076,1085,1077,1077,58,32|ForEach-Object {[char]$_})
 $unknownAction=[PSCustomObject]@{Provider='codex';Status=$unconfirmed;Active=$false;Paused=$false;ActivityObserved=$true;Activity='Observed action'}
 $activeAction=[PSCustomObject]@{Provider='codex';Status='running';Active=$true;Paused=$false;ActivityObserved=$false;Activity='Current action'}

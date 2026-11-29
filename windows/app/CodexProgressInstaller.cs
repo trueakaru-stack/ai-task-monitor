@@ -45,6 +45,8 @@ internal static class CodexProgressInstaller
                 Extract(installGuard, "ClaudeReaderCore.ps1", Path.Combine(stageDirectory, "ClaudeReaderCore.ps1"));
                 Extract(installGuard, "ClaudeRetention.cs", Path.Combine(stageDirectory, "ClaudeRetention.cs"));
                 Extract(installGuard, "CodexRecentEventObserver.cs", Path.Combine(stageDirectory, "CodexRecentEventObserver.cs"));
+                Extract(installGuard, "SnapshotMailbox.cs", Path.Combine(stageDirectory, "SnapshotMailbox.cs"));
+                Extract(installGuard, "SourceSnapshotWorker.ps1", Path.Combine(stageDirectory, "SourceSnapshotWorker.ps1"));
                 Extract(installGuard, "SafeUninstall.cs", Path.Combine(stageDirectory, "SafeUninstall.cs"));
                 Extract(installGuard, "AppRegistration.cs", Path.Combine(stageDirectory, "AppRegistration.cs"));
                 Extract(installGuard, "AppShellIdentity.cs", Path.Combine(stageDirectory, "AppShellIdentity.cs"));

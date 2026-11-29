@@ -11,6 +11,8 @@
   "ClaudeReaderCore.ps1",
   "ClaudeRetention.cs",
   "CodexRecentEventObserver.cs",
+  "SnapshotMailbox.cs",
+  "SourceSnapshotWorker.ps1",
   "AppShellIdentity.cs",
   "Configure-ClaudeIntegration.ps1",
   "Configure-OpenCodeIntegration.ps1",

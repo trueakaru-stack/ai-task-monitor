@@ -7,7 +7,7 @@ Add-Type -TypeDefinition $readerSource.Groups[1].Value -ErrorAction Stop
 Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -ErrorAction Stop
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The application source did not parse.'}
-$names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Update-CodexRolloutPaths','Confirm-CodexTerminal','Session-File','Codex-Uncertain','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
+$names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Update-CodexRolloutPaths','Confirm-CodexTerminal','Session-File','Codex-Uncertain','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Codex-Activity','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
 $definitions=foreach($name in $names){
  $function=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
  if($null -eq $function){throw "Missing function: $name"};$function.Extent.Text
@@ -20,6 +20,7 @@ $checks=@'
 $fixture=$args[0]
 function Require([bool]$condition,[string]$message){if(-not $condition){throw $message}}
 $unconfirmed=-join @(1057,1090,1072,1090,1091,1089,32,1085,1077,32,1087,1086,1076,1090,1074,1077,1088,1078,1076,1105,1085|ForEach-Object {[char]$_})
+$generatedTitle=-join @(1047,1072,1076,1072,1095,1072,32,67,111,100,101,120|ForEach-Object {[char]$_})
 function Codex-IndexCandidates{return @($script:fixtureSessions)}
 function Codex-UnindexedCandidates([bool]$HasIndexedHistory){if($null -eq $script:fixtureUnindexed){return @()};return @($script:fixtureUnindexed)}
 function Codex-ReadSubagentMetadata([string]$id){if($null -ne $script:fixtureFallbackRefs -and $script:fixtureFallbackRefs.ContainsKey($id)){return $script:fixtureFallbackRefs[$id]};return $null}
@@ -57,13 +58,13 @@ $script:sessionDates['fixture']=$dated
 $script:sessionDiscovery.Files['fixture']=$old
 $script:fixtureSnapshot=[PSCustomObject]@{Paths=@{};CheckedTicks=@{}}
 $legacy=Source-Snapshot
-Require (@($legacy.Tasks).Count -eq 1 -and -not $legacy.Tasks[0].Active -and (Session-File 'fixture') -ceq $old) 'A legacy unconfirmed task was lost while the database was unavailable.'
+Require (@($legacy.Tasks).Count -eq 1 -and $legacy.Tasks[0].Active -and (Session-File 'fixture') -ceq $old) 'A legacy started task was lost while the database was unavailable.'
 Write-Event $old 'turn_aborted' 'old'
 $pending=Source-Snapshot
 Require (@($pending.Tasks).Count -eq 1 -and -not $script:codexTerminated.ContainsKey('fixture')) 'A fallback terminal was accepted without a verified current path.'
 $script:fixtureSnapshot=[PSCustomObject]@{Paths=@{fixture=$new};CheckedTicks=@{fixture=[Diagnostics.Stopwatch]::GetTimestamp()}}
 $current=Source-Snapshot
-Require (@($current.Tasks).Count -eq 1 -and -not $current.Tasks[0].Active -and (Session-File 'fixture') -ceq $new -and -not $script:sessionDiscovery.Files.ContainsKey('fixture')) 'The verified replacement rollout was not selected.'
+Require (@($current.Tasks).Count -eq 1 -and $current.Tasks[0].Active -and (Session-File 'fixture') -ceq $new -and -not $script:sessionDiscovery.Files.ContainsKey('fixture')) 'The verified replacement rollout was not selected.'
 Require ($script:codexObservedStarts['fixture'].Path -ceq $new) 'The selected rollout start was not observed.'
 Write-Event $new 'task_complete' 'new'
 $script:fixtureSnapshot=[PSCustomObject]@{Paths=@{};CheckedTicks=@{}}
@@ -114,7 +115,7 @@ Write-Event $neighbor 'turn_aborted' 'neighbor-first'
 $foreignTurn=Source-Snapshot
 $foreignCard=@($foreignTurn.Tasks|Where-Object Id -eq 'neighbor')
 Require ($foreignCard.Count -eq 1 -and $foreignCard[0].StartKey -ceq 'turn:neighbor-next' -and
- $foreignCard[0].ActivityObserved -and -not $script:codexUnconfirmedEndings.ContainsKey('neighbor')) 'A terminal from a different turn was treated as the current ending.'
+ $foreignCard[0].Active -and -not $foreignCard[0].ActivityObserved -and -not $script:codexUnconfirmedEndings.ContainsKey('neighbor')) 'A terminal from a different turn was treated as the current ending.'
 Write-Event $neighbor 'task_complete' ''
 $uncertainEnd=Source-Snapshot
 $uncertainCard=@($uncertainEnd.Tasks|Where-Object Id -eq 'neighbor')
@@ -125,7 +126,7 @@ Write-Event $neighbor 'task_started' 'neighbor-later'
 $later=Source-Snapshot
 $laterCard=@($later.Tasks|Where-Object Id -eq 'neighbor')
 Require ($laterCard.Count -eq 1 -and $laterCard[0].StartKey -ceq 'turn:neighbor-later' -and
- [string]$laterCard[0].Status -ceq $unconfirmed) 'A newer observed turn did not become visible as unconfirmed.'
+ $laterCard[0].Active) 'A newer observed turn did not become visible as working.'
 $paths=@{fixture=$next;neighbor=$neighbor};$ticks=@{fixture=[Diagnostics.Stopwatch]::GetTimestamp();neighbor=[Diagnostics.Stopwatch]::GetTimestamp()}
 for($i=0;$i -lt 24;$i++){
  $retiredId='retired'+$i
@@ -207,7 +208,7 @@ $script:fixtureSnapshot=[PSCustomObject]@{Paths=$paths;CheckedTicks=$ticks;Paren
 $script:fixtureOldManual=$false;$script:lastCodexTasks=@();$script:codexObservedStarts=@{};$script:observedCodex=@{};$script:lifecycleState=@{};$script:codexRolloutPaths=@{}
 $grouped=Source-Snapshot
 Require (@($grouped.Tasks).Count -eq 1 -and $grouped.Tasks[0].Id -ceq $parentId -and
- $grouped.Tasks[0].RelatedAgentCount -eq 3 -and $grouped.Tasks[0].RelatedAgentsUnconfirmed -and
+ $grouped.Tasks[0].RelatedAgentCount -eq 3 -and -not $grouped.Tasks[0].RelatedAgentsUnconfirmed -and
  @($grouped.Tasks[0].RelatedAgents).Count -eq 3 -and [string]$grouped.Tasks[0].Title -ceq 'Verified parent') 'The source pipeline did not group verified nested agents.'
 Require (@($script:lastCodexTasks).Count -eq 4) 'Grouping discarded the raw records needed for source recovery.'
 $script:fixtureSnapshot=[PSCustomObject]@{Paths=$paths;CheckedTicks=$ticks;ParentReferences=@{}}
@@ -215,18 +216,18 @@ $script:fixtureNoActivity=$true
 $unverified=Source-Snapshot
 Require (@($unverified.Tasks).Count -eq 4) 'Tasks were grouped without verified links or were lost when verification disappeared.'
 $separateChild=@($unverified.Tasks|Where-Object Id -eq $firstId)
-Require ($separateChild.Count -eq 1 -and -not $separateChild[0].Active -and -not $separateChild[0].ActivityIsLast -and
- [string]$separateChild[0].Activity -ceq $unconfirmed) 'An unverified historical action was presented as current.'
+Require ($separateChild.Count -eq 1 -and $separateChild[0].Active -and -not [bool](Prop $separateChild[0] 'ActivityIsLast' $false) -and
+ -not $separateChild[0].Activity) 'An unverified historical action was presented as current.'
 $rotated=Join-Path $dated ('rollout-2026-11-23T10-30-00-'+$firstId+'_20000000-0000-0000-0000-000000000003.jsonl')
 [IO.File]::WriteAllText($rotated,"{}`n",[Text.UTF8Encoding]::new($false));Write-Event $rotated 'task_started' ('turn-'+$firstId)
 $paths[$firstId]=$rotated;$ticks[$firstId]=[Diagnostics.Stopwatch]::GetTimestamp()
 $otherPath=Source-Snapshot;$otherPathChild=@($otherPath.Tasks|Where-Object Id -eq $firstId)
 Require ($otherPathChild.Count -eq 1 -and -not [bool](Prop $otherPathChild[0] 'ActivityIsLast' $false) -and
- [string]$otherPathChild[0].Activity -ceq $unconfirmed) 'An action from another rollout was reused.'
+ -not $otherPathChild[0].Activity) 'An action from another rollout was reused.'
 Write-Event $paths[$firstId] 'task_started' 'different-turn'
 $newTurn=Source-Snapshot;$newChild=@($newTurn.Tasks|Where-Object Id -eq $firstId)
 Require ($newChild.Count -eq 1 -and -not [bool](Prop $newChild[0] 'ActivityIsLast' $false) -and
- [string]$newChild[0].Activity -ceq $unconfirmed) 'An action from another turn was shown for a new turn.'
+ -not $newChild[0].Activity) 'An action from another turn was shown for a new turn.'
 $script:fixtureNoActivity=$false
 $knownAction=[PSCustomObject]@{Id='retained';Provider='codex';Active=$true;Status='running';Activity='Known action';ActivityGenerated=$false;Progress=20;ProgressKind='exact';Steps=@()}
 $lastAction=@(Unconfirmed-Tasks @($knownAction))
@@ -341,8 +342,15 @@ try{
  $replacementView=Source-Snapshot
  Require (@($replacementView.Tasks).Count -eq 2 -and @($replacementView.Tasks|Where-Object Id -eq $firstId).Count -eq 1) 'A replaced file remained grouped under its previous parent.'
  $replacementChild=@($replacementView.Tasks|Where-Object Id -eq $firstId)
- Require ($replacementChild.Count -eq 1 -and -not [bool](Prop $replacementChild[0] 'ActivityIsLast' $false) -and
-  [string]$replacementChild[0].Activity -ceq $unconfirmed) 'The last action was carried across a same-path file replacement.'
+ Require ($replacementChild.Count -eq 1 -and -not $replacementChild[0].Active -and $replacementChild[0].TitleGenerated -and
+  [string]$replacementChild[0].Title -ceq $generatedTitle -and -not [string]$replacementChild[0].AgentNickname -and
+  -not [bool](Prop $replacementChild[0] 'ActivityIsLast' $false) -and [string]$replacementChild[0].Activity -ceq $unconfirmed -and
+  @($replacementChild[0].Steps).Count -eq 0) 'A cached title, start, plan or action crossed a same-path file replacement.'
+ $watch.Restart()
+ do{$identityState=$script:codexRecentEventObserver.Snapshot($firstId,$identityPath);if($identityState.BaselineReady -and $identityState.IdentityToken -and $identityState.IdentityToken -cne $identity){break};Start-Sleep -Milliseconds 40}while($watch.ElapsedMilliseconds -lt 10000)
+ Require ($identityState.BaselineReady -and $identityState.IdentityToken -cne $identity) 'The replacement identity did not become available.'
+ $replacedBaseline=Source-Snapshot
+ Require (@($replacedBaseline.Tasks|Where-Object Id -eq $firstId).Count -eq 0) 'A prior task survived a verified source replacement without a new start.'
  $script:fixtureNoActivity=$false
 }finally{$script:codexRecentEventObserver.Dispose();$script:codexRecentEventObserver=$null;$script:codexRootEvidenceReader.Dispose();$script:codexRootEvidenceReader=$null}
 Write-Output 'Codex rollout resolution: unconfirmed endings, long-task observation and verified source grouping passed.'

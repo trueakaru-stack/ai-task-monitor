@@ -1,0 +1,38 @@
+$ErrorActionPreference='Stop'
+$workspace=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')).TrimEnd('\')
+$build=[IO.Path]::GetFullPath((Join-Path $workspace 'build'))
+$fixture=[IO.Path]::GetFullPath((Join-Path $build ('synthetic-source-ui-'+[guid]::NewGuid().ToString('N'))))
+if(-not $fixture.StartsWith($build+'\',[StringComparison]::OrdinalIgnoreCase) -or [IO.Directory]::Exists($fixture)){throw 'Unsafe synthetic fixture.'}
+for($item=[IO.DirectoryInfo]::new($build);$null -ne $item;$item=$item.Parent){if($item.Exists -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)){throw 'Synthetic fixture parent is redirected.'}}
+function PathDigest([string]$scope){
+ $algorithm=[Security.Cryptography.SHA256]::Create()
+ try{return [Convert]::ToBase64String($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes([string][Environment]::GetEnvironmentVariable('Path',$scope))))}finally{$algorithm.Dispose()}
+}
+$userPath=PathDigest 'User';$machinePath=PathDigest 'Machine'
+[void][IO.Directory]::CreateDirectory($fixture)
+$env:USERPROFILE=Join-Path $fixture 'profile';$env:LOCALAPPDATA=Join-Path $fixture 'local';$env:APPDATA=Join-Path $fixture 'roaming';$env:CODEX_HOME=Join-Path $fixture 'codex';$env:TEMP=$fixture;$env:TMP=$fixture;$env:PSModuleAnalysisCachePath=Join-Path $fixture 'module-analysis.cache'
+foreach($folder in @($env:USERPROFILE,$env:LOCALAPPDATA,$env:APPDATA,$env:CODEX_HOME)){[void][IO.Directory]::CreateDirectory($folder)}
+$now=[DateTime]::UtcNow;$when=$now.AddSeconds(5).ToString('o');$id='10000000-0000-0000-0000-000000000001'
+$sessions=Join-Path $env:CODEX_HOME 'sessions';$dated=Join-Path (Join-Path (Join-Path $sessions $now.ToString('yyyy')) $now.ToString('MM')) $now.ToString('dd');$locks=Join-Path $env:CODEX_HOME 'thread-writer-locks'
+[void][IO.Directory]::CreateDirectory($dated);[void][IO.Directory]::CreateDirectory($locks)
+$entry=@{id=$id;thread_name='Synthetic root';updated_at=$when}|ConvertTo-Json -Compress
+[IO.File]::WriteAllText((Join-Path $env:CODEX_HOME 'session_index.jsonl'),($entry+"`n"),[Text.UTF8Encoding]::new($false))
+$meta=@{type='session_meta';payload=@{id=$id;source='vscode'}}|ConvertTo-Json -Compress
+$start=@{timestamp=$when;type='event_msg';payload=@{type='task_started';turn_id='synthetic-turn'}}|ConvertTo-Json -Compress
+$rollout=Join-Path $dated ('rollout-'+$now.ToString('yyyy-MM-ddTHH-mm-ss')+'-'+$id+'.jsonl')
+[IO.File]::WriteAllText($rollout,($meta+"`n"+$start+"`n"),[Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $locks ($id+'.lock')),'')
+$claude=Join-Path $fixture 'claude-events.jsonl'
+$prompt=@{timestamp=$when;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
+$action=@{timestamp=$when;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
+[IO.File]::WriteAllText($claude,($prompt+"`n"+$action+"`n"),[Text.UTF8Encoding]::new($false))
+$snapshot=Join-Path $fixture 'compact.png'
+$powershell=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
+$app=Join-Path $workspace 'windows\app\CodexProgress.ps1'
+$output=@(& $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Sta -File $app -PreviewActiveTasks 2 -PreviewOffscreen -CompactMode -PreviewSourceWorker -PreviewCompactPendingSourceUiTest -PreviewSourceFixtureRoot $fixture -SnapshotFile $snapshot -PreferencesFile (Join-Path $fixture 'preferences.json') -DiagnosticDirectory (Join-Path $fixture 'diagnostics') -ClaudeEventFile $claude)
+if($LASTEXITCODE -ne 0){throw 'The synthetic application check failed.'}
+if(-not [IO.File]::Exists($snapshot) -or -not [IO.File]::Exists((Join-Path $fixture 'pending-before.png')) -or -not [IO.File]::Exists((Join-Path $fixture 'pending-after.png')) -or
+   -not @($output|Where-Object {$_ -like 'Pending source UI: compact click and rendered title switch *'}).Count -or
+   -not @($output|Where-Object {$_ -ceq 'Pending source UI: window close preserved worker-owned readers, cancelled delivery and stopped the collector.'}).Count){throw 'The pending-source click, reader ownership, close, or snapshot was not verified.'}
+if((PathDigest 'User') -cne $userPath -or (PathDigest 'Machine') -cne $machinePath){throw 'A persistent PATH changed during the synthetic check.'}
+$output

@@ -41,17 +41,17 @@ for ($i=0; $i -lt 60; $i++) { $records.Add((@{id=('quiet-'+$i);thread_name='Synt
 [IO.File]::WriteAllLines($sessionIndex, $records, [Text.UTF8Encoding]::new($false))
 $lock = [IO.File]::Open((Join-Path $lockDirectory 'older-active.lock'), [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 try {
-    $active = @(Codex-Tasks | Where-Object { $_.Id -eq 'older-active' -and -not $_.Active -and $_.Status -eq 'Статус не подтверждён' })
-    if ($active.Count -ne 1) { throw 'A session with a present lock outside the last 50 index rows must remain unconfirmed.' }
-    $again = @(Codex-Tasks | Where-Object { $_.Id -eq 'older-active' -and -not $_.Active -and $_.Status -eq 'Статус не подтверждён' })
-    if ($again.Count -ne 1) { throw 'The older unconfirmed session must remain visible on the next refresh.' }
+    $active = @(Codex-Tasks | Where-Object { $_.Id -eq 'older-active' -and $_.Active -and $_.Status -eq 'В работе' })
+    if ($active.Count -ne 1) { throw 'A started session outside the last 50 index rows must remain visible as working.' }
+    $again = @(Codex-Tasks | Where-Object { $_.Id -eq 'older-active' -and $_.Active -and $_.Status -eq 'В работе' })
+    if ($again.Count -ne 1) { throw 'The older started session must remain visible on the next refresh.' }
     $records[0] = (@{id='older-active';thread_name='Synthetic renamed older task';updated_at=$now}|ConvertTo-Json -Compress)
     [IO.File]::WriteAllLines($sessionIndex, $records, [Text.UTF8Encoding]::new($false))
     $renamed = @(Codex-Tasks | Where-Object { $_.Id -eq 'older-active' -and $_.Title -eq 'Synthetic renamed older task' })
     if ($renamed.Count -ne 1) { throw 'A rewritten index must invalidate the older-session cache.' }
 } finally { $lock.Dispose() }
-$uncertain = @(Codex-Tasks | Where-Object { $_.Id -eq 'older-active' -and -not $_.Active })
-if ($uncertain.Count -ne 1) { throw 'A formerly observed task must remain visible as unconfirmed after its lock is released.' }
+$started = @(Codex-Tasks | Where-Object { $_.Id -eq 'older-active' -and $_.Active })
+if ($started.Count -ne 1) { throw 'A previously observed start must remain visible until a matching ending.' }
 Write-Output 'Codex index: older active and previously observed sessions remain visible.'
 '@
 try { & ([scriptblock]::Create(($definitions -join "`n") + "`n" + $checks)) $root }

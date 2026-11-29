@@ -12,7 +12,7 @@ $definitions=foreach($name in $names){
 $checks=@'
 function Require([bool]$condition,[string]$message){if(-not $condition){throw $message}}
 function Tr([string]$text){return 'Last: '}
-$script:palette=@{Activity='#888888'};$script:resolvedLanguage='en';$script:relatedAgentsExpanded=@{parent=$true}
+$script:palette=@{Activity='#888888';Primary='#111111'};$script:resolvedTheme='light';$script:resolvedLanguage='en';$script:relatedAgentsExpanded=@{parent=$true}
 $HintSnapshotFile='';$PreviewActiveTasks=1
 $agent=[PSCustomObject]@{AgentNickname='A-very-long-agent-name-for-testing-ellipsis';Provider='codex';Status='unknown';Active=$false;Paused=$false;Activity='';AgentLastActivity='A very long historical action that must be shortened and still be accessible in a complete hover hint'}
 $task=[PSCustomObject]@{Id='parent';RelatedAgents=@($agent)}
@@ -25,6 +25,8 @@ try{
  Update-ConditionalHint $name;Update-ConditionalHint $action
  $namePoint=$name.TranslatePoint([Windows.Point]::new(0,0),$surface);$actionPoint=$action.TranslatePoint([Windows.Point]::new(0,0),$surface)
  Require ([Math]::Abs($namePoint.Y-$actionPoint.Y) -lt 1 -and $actionPoint.X -ge ($namePoint.X+$name.ActualWidth) -and $action.ActualWidth -gt 100) 'The action is not visible on the same line after the name.'
+ Require ($name.FontWeight -eq [Windows.FontWeights]::SemiBold -and $name.FontSize -eq 12 -and -not $name.Text.EndsWith(':') -and $action.FontSize -eq 12 -and $action.Margin.Left -eq 3) 'The agent name or its spacing differs from the approved presentation.'
+ Require ($name.Foreground.Color -eq (Brush $script:palette.Primary).Color -and $action.Foreground.Color -eq (Brush $script:palette.Activity).Color) 'The light-theme agent name and action colors are incorrect.'
  Require ($name.TextTrimming -eq [Windows.TextTrimming]::CharacterEllipsis -and $action.TextTrimming -eq [Windows.TextTrimming]::CharacterEllipsis) 'Long labels are not trimmed.'
  Require ($name.ToolTip -is [Windows.Controls.ToolTip] -and [string]$name.ToolTip.Content -ceq $name.Text -and $action.ToolTip -is [Windows.Controls.ToolTip] -and [string]$action.ToolTip.Content -ceq $action.Text) 'A truncated name or action lost its full hint.'
  Require ($action.Text.StartsWith('Last: ',[StringComparison]::Ordinal)) 'Historical work was shown as current.'

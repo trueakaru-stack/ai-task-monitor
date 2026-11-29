@@ -54,14 +54,14 @@ try {
     $plan = @{plan=@(@{step='First';status='completed'},@{step='Second';status='in_progress'})} | ConvertTo-Json -Compress -Depth 8
     Write-Record $script:sessionPaths['old-id'] @{type='response_item';payload=@{type='function_call';name='update_plan';arguments=$plan}}
     $old = @(Codex-Tasks)
-    Require ($old.Count -eq 1 -and -not $old[0].Active -and $old[0].Status -eq 'Статус не подтверждён' -and -not $old[0].ActivityObserved -and $old[0].Activity -eq 'Статус не подтверждён' -and @($old[0].Steps).Count -eq 2 -and $null -eq $old[0].Progress -and -not $old[0].PlanConfirmed) 'A past message was treated as current or the plan was lost'
+    Require ($old.Count -eq 1 -and $old[0].Active -and $old[0].Status -eq 'В работе' -and -not $old[0].ActivityObserved -and -not $old[0].Activity -and @($old[0].Steps).Count -eq 2 -and $old[0].Progress -eq 50 -and $old[0].PlanConfirmed) 'A started task did not expose its current plan or showed past activity as current.'
     $first = Prioritize-Tasks $old @() ''
     Require ($first.SelectedId -eq 'old-id') 'The initial task was not selected'
 
     $owners.Add((New-Fixture 'new-id' 'new-turn' 4 'Checking screenshot stability'))
     $current = @(Codex-Tasks)
     $new = @($current | Where-Object Id -eq 'new-id')
-    Require ($new.Count -eq 1 -and -not $new[0].Active -and $new[0].Status -eq 'Статус не подтверждён' -and -not $new[0].ActivityObserved -and $new[0].Activity -eq 'Статус не подтверждён' -and @($new[0].Steps).Count -eq 0 -and $null -eq $new[0].Progress) 'The unplanned task displayed past activity or fabricated progress'
+    Require ($new.Count -eq 1 -and $new[0].Active -and $new[0].Status -eq 'В работе' -and -not $new[0].ActivityObserved -and -not $new[0].Activity -and @($new[0].Steps).Count -eq 0 -and $null -eq $new[0].Progress) 'The started unplanned task displayed past activity or fabricated progress.'
     $second = Prioritize-Tasks $current $old 'old-id'
     Require ($second.SelectedId -eq 'new-id' -and $second.Tasks[0].Id -eq 'new-id') 'The new live task was not selected and first'
 
@@ -70,10 +70,10 @@ try {
     Write-Record $script:sessionPaths['old-id'] @{timestamp=$when;type='event_msg';payload=@{type='item_completed';thread_id='old-id';turn_id='resumed-turn';item=@{type='Reasoning';id='reasoning-2';summary_text=@('**Resume work**');raw_content=@()}}}
     $resumed = @(Codex-Tasks)
     $third = Prioritize-Tasks $resumed $current 'new-id'
-    Require ($third.SelectedId -eq 'old-id' -and $third.Tasks[0].Id -eq 'old-id' -and -not $third.Tasks[0].ActivityObserved -and $third.Tasks[0].Activity -eq 'Статус не подтверждён' -and $third.Tasks[0].Status -eq 'Статус не подтверждён') 'The continued task displayed a past action or lost its selection'
+    Require ($third.SelectedId -eq 'old-id' -and $third.Tasks[0].Id -eq 'old-id' -and $third.Tasks[0].Active -and -not $third.Tasks[0].ActivityObserved -and -not $third.Tasks[0].Activity -and $third.Tasks[0].Status -eq 'В работе') 'The continued task displayed a past action or lost its selection.'
     Require (-not $third.Tasks[0].PlanConfirmed -and @($third.Tasks[0].Steps).Count -eq 2) 'A prior plan must remain visible but unconfirmed after the new turn starts'
     Require (-not (($resumed | ConvertTo-Json -Compress -Depth 8) -match 'PRIVATE_REASONING')) 'Raw reasoning leaked into task display data'
-    Write-Output 'Codex activity pipeline: unconfirmed sessions, retained plans, new and resumed selection, and privacy verified.'
+    Write-Output 'Codex activity pipeline: started sessions, retained plans, new and resumed selection, and privacy verified.'
 } finally { foreach ($owner in $owners) { $owner.Dispose() } }
 '@
 try { & ([scriptblock]::Create(($definitions -join "`n") + "`n" + $checks)) $root }

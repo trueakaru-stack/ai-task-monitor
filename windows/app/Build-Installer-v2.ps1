@@ -64,6 +64,8 @@ $arguments = @(
     "/resource:$(Join-Path $source 'ClaudeReaderCore.ps1'),ClaudeReaderCore.ps1",
     "/resource:$(Join-Path $source 'ClaudeRetention.cs'),ClaudeRetention.cs",
     "/resource:$(Join-Path $source 'CodexRecentEventObserver.cs'),CodexRecentEventObserver.cs",
+    "/resource:$(Join-Path $source 'SnapshotMailbox.cs'),SnapshotMailbox.cs",
+    "/resource:$(Join-Path $source 'SourceSnapshotWorker.ps1'),SourceSnapshotWorker.ps1",
     "/resource:$(Join-Path $source 'SafeUninstall.cs'),SafeUninstall.cs",
     "/resource:$(Join-Path $source 'AppRegistration.cs'),AppRegistration.cs",
     "/resource:$(Join-Path $source 'AppShellIdentity.cs'),AppShellIdentity.cs",

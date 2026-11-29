@@ -127,7 +127,7 @@ try{
  Write-Event $freshPath 'task_started' 'fresh-turn'
  [IO.File]::WriteAllText((Join-Path $lockDirectory ($freshId+'.lock')),'',[Text.UTF8Encoding]::new($false))
  $freshActive=Source-Snapshot
- Require (@($freshActive.Tasks|Where-Object {$_.Id -eq $freshId -and -not $_.Active}).Count -eq 1) 'The new profile did not show its first synthetic task.'
+ Require (@($freshActive.Tasks|Where-Object {$_.Id -eq $freshId -and $_.Active}).Count -eq 1) 'The new profile did not show its first started synthetic task.'
  $moved=$sessionsDirectory+'.moved'
  [IO.Directory]::Move($sessionsDirectory,$moved)
  $lost=Source-Snapshot
@@ -152,7 +152,8 @@ try{
 Write-Index @((Record 'no-event'))
 [IO.File]::WriteAllText((Join-Path $lockDirectory 'no-event.lock'),'')
 $empty=Source-Snapshot
-Require (@($empty.Tasks).Count -eq 0 -and @($empty.Unavailable) -contains 'Codex' -and $empty.CodexIncomplete) 'Lock presence alone created activity or an empty-state claim.'
+Require (@($empty.Tasks).Count -eq 0 -and @($empty.Unavailable) -notcontains 'Codex' -and $empty.CodexIncomplete -and
+ -not (Source-WarningText $empty.Unavailable $empty.PartialConnection $empty.PartialData $empty.CodexIncomplete)) 'Lock presence created activity, lost limited-coverage state, or reported an ordinary coverage limit as a source failure.'
 
 # Reproduce the conflicting Windows share mode with a synthetic writer file.
 $lock=Join-Path $lockDirectory 'writer.lock'
@@ -204,16 +205,16 @@ $record=@{type='response_item';payload=@{type='function_call';name='update_plan'
 [IO.File]::AppendAllText($path,($record+"`n"),[Text.UTF8Encoding]::new($false))
 Write-Index @((Record 'task-a'))
 $snapshot=Source-Snapshot;$card=@($snapshot.Tasks|Where-Object Id -eq 'task-a')
-Require ($card.Count -eq 1 -and -not $card[0].Active -and $card[0].Status -eq 'Статус не подтверждён' -and
- -not $card[0].ActivityObserved -and $card[0].Activity -eq 'Статус не подтверждён' -and
- $null -eq $card[0].Progress -and -not $card[0].PlanConfirmed -and @($card[0].Steps).Count -eq 1) 'A start, message and plan were not retained as unconfirmed.'
+Require ($card.Count -eq 1 -and $card[0].Active -and $card[0].Status -eq 'В работе' -and
+ -not $card[0].ActivityObserved -and -not $card[0].Activity -and
+ $card[0].Progress -eq 0 -and $card[0].PlanConfirmed -and @($card[0].Steps).Count -eq 1) 'A started task did not expose its current plan or showed a past action as current.'
 $script:resolvedLanguage='ru'
 Require ((Localized-TaskActivity $card[0]) -ceq '') 'A past action was displayed in Russian.'
 $script:resolvedLanguage='en'
 Require ((Localized-TaskActivity $card[0]) -ceq '') 'A past action was displayed in English.'
 [IO.File]::Delete((Join-Path $lockDirectory 'task-a.lock'))
 $withoutLock=Source-Snapshot
-Require (@($withoutLock.Tasks|Where-Object {$_.Id -eq 'task-a' -and -not $_.Active}).Count -eq 1) 'A missing lock was treated as completion.'
+Require (@($withoutLock.Tasks|Where-Object {$_.Id -eq 'task-a' -and $_.Active}).Count -eq 1) 'A missing lock was treated as completion.'
 Write-Event $path 'task_complete' ''
 $unmatched=Source-Snapshot
 Require (@($unmatched.Tasks|Where-Object Id -eq 'task-a').Count -eq 1) 'A terminal without a matching turn hid a previously seen task.'
@@ -222,7 +223,7 @@ $pathB=New-Session 'task-b' 'turn-b'
 Write-Index @((Record 'task-b'))
 $changedIndex=Source-Snapshot
 $second=@($changedIndex.Tasks|Where-Object Id -eq 'task-b')
-Require ($second.Count -eq 1 -and -not $second[0].ActivityObserved -and $second[0].Activity -eq 'Статус не подтверждён') 'A task without an associated message must show only the unconfirmed status.'
+Require ($second.Count -eq 1 -and $second[0].Active -and -not $second[0].ActivityObserved -and -not $second[0].Activity) 'A started task without a current operation showed invented activity.'
 Require (@($changedIndex.Tasks|Where-Object {$_.Id -eq 'task-a' -and -not $_.Active}).Count -eq 1) 'An observed task vanished when its index entry disappeared.'
 Write-Event $pathB 'task_complete' 'turn-b'
 $completed=Source-Snapshot
@@ -241,15 +242,15 @@ $legacyItem=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payloa
 Write-Index @((Record $paginatedId),(Record $legacyId))
 $both=Source-Snapshot
 $paged=@($both.Tasks|Where-Object Id -eq $paginatedId);$legacyCard=@($both.Tasks|Where-Object Id -eq $legacyId)
-Require ($paged.Count -eq 1 -and -not $paged[0].ActivityObserved -and $paged[0].Activity -eq 'Статус не подтверждён' -and -not $paged[0].Active) 'A paginated past action was shown as current.'
-Require ($legacyCard.Count -eq 1 -and -not $legacyCard[0].ActivityObserved -and $legacyCard[0].Activity -eq 'Статус не подтверждён' -and -not $legacyCard[0].Active) 'A legacy past action was shown as current.'
+Require ($paged.Count -eq 1 -and -not $paged[0].ActivityObserved -and -not $paged[0].Activity -and $paged[0].Active) 'A paginated past action was shown as current.'
+Require ($legacyCard.Count -eq 1 -and -not $legacyCard[0].ActivityObserved -and -not $legacyCard[0].Activity -and $legacyCard[0].Active) 'A legacy past action was shown as current.'
 $pendingLegacy=@{timestamp=[DateTime]::UtcNow.AddHours(-1).ToString('o');type='event_msg';payload=@{type='agent_message';phase='commentary';message='Delayed legacy message'}}|ConvertTo-Json -Compress
 [IO.File]::AppendAllText($legacy,$pendingLegacy,[Text.UTF8Encoding]::new($false))
 $pendingSnapshot=Source-Snapshot;$pendingCard=@($pendingSnapshot.Tasks|Where-Object Id -eq $legacyId)
-Require ($pendingCard.Count -eq 1 -and $pendingCard[0].Activity -eq 'Статус не подтверждён') 'An incomplete record was shown as current activity.'
+Require ($pendingCard.Count -eq 1 -and $pendingCard[0].Active -and -not $pendingCard[0].Activity) 'An incomplete record was shown as current activity.'
 [IO.File]::AppendAllText($legacy,"`n",[Text.UTF8Encoding]::new($false))
 $delayedSnapshot=Source-Snapshot;$delayedCard=@($delayedSnapshot.Tasks|Where-Object Id -eq $legacyId)
-Require ($delayedCard.Count -eq 1 -and $delayedCard[0].Activity -eq 'Статус не подтверждён' -and -not $delayedCard[0].Active -and $delayedCard[0].Status -eq 'Статус не подтверждён') 'A delayed completed record was shown as current.'
+Require ($delayedCard.Count -eq 1 -and -not $delayedCard[0].Activity -and $delayedCard[0].Active -and $delayedCard[0].Status -eq 'В работе') 'A delayed completed record was shown as current.'
 $wrongId='00000000-0000-0000-0000-000000000301';$wrongTurn='00000000-0000-0000-0000-000000000302'
 $wrongPath=New-Session $wrongId $wrongTurn
 $wrongMeta=@{type='session_meta';payload=@{id='different-session'}}|ConvertTo-Json -Compress
@@ -317,9 +318,9 @@ try{
  [IO.File]::AppendAllText($noIndexPath,($legacyItem+"`n"),[Text.UTF8Encoding]::new($false))
  $noIndex=Source-Snapshot
  $card=@($noIndex.Tasks|Where-Object Id -eq $noIndexId)
- Require ($card.Count -eq 1 -and -not $card[0].Active -and $card[0].Status -eq 'Статус не подтверждён' -and
+ Require ($card.Count -eq 1 -and $card[0].Active -and $card[0].Status -eq 'В работе' -and
   $card[0].TitleGenerated -and $card[0].Title -ceq 'Задача Codex' -and -not $card[0].ActivityObserved -and
-  $noIndex.CodexIncomplete) 'An unindexed CLI session was lost, confirmed, or not marked partial.'
+  $noIndex.CodexIncomplete) 'A freshly updated unindexed CLI session was lost or not marked partial.'
  $script:resolvedLanguage='en'
  Require ((Localized-TaskTitle $card[0]) -ceq 'Codex task') 'The generated Codex title was not translated.'
  $userTitle=[PSCustomObject]@{Provider='codex';Title='Задача Codex';TitleGenerated=$false}
@@ -368,7 +369,7 @@ try{
  for($i=0;$i -lt 4;$i++){[IO.File]::AppendAllText($longUnindexed,$filler,[Text.UTF8Encoding]::new($false))}
  $script:unindexedScan=$null
  $longSnapshot=Source-Snapshot
- Require (@($longSnapshot.Tasks|Where-Object {$_.Id -eq $longId -and -not $_.Active -and $_.Status -eq 'Статус не подтверждён'}).Count -eq 1) 'A large freshly updated rollout without a lock lost its bounded start marker.'
+ Require (@($longSnapshot.Tasks|Where-Object {$_.Id -eq $longId -and $_.Active -and $_.Status -eq 'В работе'}).Count -eq 1) 'A large freshly updated rollout without a lock lost its bounded start marker.'
 }finally{[IO.File]::Move($savedIndex,$sessionIndex)}
 Write-Index @((Record $paginatedId))
 $combined=Source-Snapshot
@@ -412,10 +413,10 @@ try{
  $later=@(Codex-UnindexedCandidates)
  Require (@($later|Where-Object id -eq $laterId).Count -eq 1 -and $script:unindexedScan.CheckedFiles -le 256) 'The next page did not reach a later session.'
  $laterSnapshot=Source-Snapshot
- Require (@($laterSnapshot.Tasks|Where-Object {$_.Id -eq $laterId -and -not $_.Active -and $_.Status -eq 'Статус не подтверждён'}).Count -eq 1) 'A later-page session did not reach the task list unconfirmed.'
+ Require (@($laterSnapshot.Tasks|Where-Object {$_.Id -eq $laterId -and $_.Active -and $_.Status -eq 'В работе'}).Count -eq 1) 'A later-page started session did not reach the task list.'
  $script:unindexedScan.Tick=0
  $nextSnapshot=Source-Snapshot
- Require (@($nextSnapshot.Tasks|Where-Object {$_.Id -eq $laterId -and -not $_.Active -and $_.Status -eq 'Статус не подтверждён'}).Count -eq 1) 'A prior page lost its visible unconfirmed card.'
+ Require (@($nextSnapshot.Tasks|Where-Object {$_.Id -eq $laterId -and $_.Active -and $_.Status -eq 'В работе'}).Count -eq 1) 'A prior page lost its visible started task.'
  $budgetRoot=Join-Path $fixture 'bounded-byte-count'
  $budgetDay=Join-Path (Join-Path (Join-Path $budgetRoot ([DateTime]::UtcNow.ToString('yyyy'))) ([DateTime]::UtcNow.ToString('MM'))) ([DateTime]::UtcNow.ToString('dd'))
  [void][IO.Directory]::CreateDirectory($budgetDay)

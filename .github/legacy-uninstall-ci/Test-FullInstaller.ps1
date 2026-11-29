@@ -307,6 +307,18 @@ try{
     $payloadHasher=[Security.Cryptography.SHA256]::Create()
     try{$payloadHash=([BitConverter]::ToString($payloadHasher.ComputeHash($payloadStream))).Replace('-','')}
     finally{$payloadStream.Dispose();$payloadHasher.Dispose()}
+    foreach($name in @('CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1')){
+        $stream=$payloadAssembly.GetManifestResourceStream($name)
+        Check ($null -ne $stream) ('The installer is missing a background collection resource: '+$name)
+        $hasher=[Security.Cryptography.SHA256]::Create()
+        try{$resourceHash=([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-','')}
+        finally{$stream.Dispose();$hasher.Dispose()}
+        $sourceFile=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot ('../../windows/app/'+$name)))
+        $installedFile=Join-Path $install $name
+        Check ([IO.File]::Exists($installedFile) -and [IO.File]::Exists($sourceFile) -and
+            (Get-FileHash -LiteralPath $installedFile -Algorithm SHA256).Hash -ceq $resourceHash -and
+            (Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash -ceq $resourceHash) ('Installed background collection differs from the source or resource: '+$name)
+    }
     Check (@($upgradeNames|Where-Object {$_.Contains($legacyBackup)}).Count -gt 0 -and
         (Get-FileHash -LiteralPath (Join-Path $legacyBackup 'AI task monitor.exe') -Algorithm SHA256).Hash -ceq $legacyLauncherHash -and
         (Get-FileHash -LiteralPath (Join-Path $legacyBackup 'CodexProgress.ps1') -Algorithm SHA256).Hash -ceq $legacyScriptHash -and
@@ -851,6 +863,9 @@ try{
     $setup.Dispose();$setup=$null
     Write-Output 'Cancellation and incomplete removal preserved registration; the registered command retried and removed it.'
     Check (-not [IO.File]::Exists($launcher) -and -not [IO.File]::Exists($appScript) -and
+        -not [IO.File]::Exists((Join-Path $install 'CodexRecentEventObserver.cs')) -and
+        -not [IO.File]::Exists((Join-Path $install 'SnapshotMailbox.cs')) -and
+        -not [IO.File]::Exists((Join-Path $install 'SourceSnapshotWorker.ps1')) -and
         [IO.File]::ReadAllText($savedModified) -ceq 'synthetic user modification' -and
         [IO.File]::ReadAllText($foreign) -ceq 'synthetic unrelated file' -and
         [IO.File]::ReadAllText($oldSentinel) -ceq 'synthetic user data' -and

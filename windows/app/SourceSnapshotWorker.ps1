@@ -1,0 +1,136 @@
+param(
+ [Parameter(Mandatory=$true)]$Mailbox,
+ [Parameter(Mandatory=$true)][hashtable]$Initial,
+ [Parameter(Mandatory=$true)][string]$Definitions,
+ [Parameter(Mandatory=$true)][string]$ApplicationRoot
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference='Stop'
+$script:workerAppRoot=$ApplicationRoot
+foreach($entry in $Initial.GetEnumerator()){Set-Variable -Scope Script -Name ([string]$entry.Key) -Value $entry.Value}
+$script:showingSettings=$false
+if($null -eq (Get-Variable -Scope Script -Name diagnosticRuntime -ErrorAction SilentlyContinue)){$script:diagnosticRuntime=$null}
+if($null -eq (Get-Variable -Scope Script -Name diagnosticModulesAvailable -ErrorAction SilentlyContinue)){$script:diagnosticModulesAvailable=$false}
+if($null -eq (Get-Variable -Scope Script -Name diagnosticError -ErrorAction SilentlyContinue)){$script:diagnosticError=''}
+
+function Copy-RequestView($controller) {
+ if($null -eq $controller -or $null -eq $controller.Request){return $null}
+ $action=if($null -ne $controller.Request.PSObject.Properties['Action']){[string]$controller.Request.Action}else{'busy'}
+ return [PSCustomObject]@{Action=$action}
+}
+function Source-ControllerViews {
+ $cloud=$null;$kimi=$null;$deep=$null;$hermes=$null;$diagnostics=$null
+ if($null -ne $script:codexCloudController){$c=$script:codexCloudController;$cloud=[PSCustomObject]@{Enabled=[bool]$c.Enabled;LastError=[string]$c.LastError;Scanned=[bool]$c.Scanned;Partial=[bool]$c.Partial;Request=(Copy-RequestView $c)}}
+ if($null -ne $script:kimiController){$c=$script:kimiController;$kimi=[PSCustomObject]@{State=[string]$c.State;LastError=[string]$c.LastError;Scanned=[bool]$c.Scanned;Request=(Copy-RequestView $c)}}
+ if($null -ne $script:deepSeekController){$c=$script:deepSeekController;$deep=[PSCustomObject]@{Profiles=@($c.Profiles);LastError=[string]$c.LastError;ActionError=[string]$c.ActionError;Scanned=[bool]$c.Scanned;Request=(Copy-RequestView $c)}}
+ if($null -ne $script:hermesController){
+  $c=$script:hermesController;$context=$null
+  if($null -ne $c.Context){$context=[PSCustomObject]@{Python=[string]$c.Context.Python;Assets=[string]$c.Context.Assets;Home=[string]$c.Context.Home;Project=[string]$c.Context.Project}}
+  $hermes=[PSCustomObject]@{Profiles=@($c.Profiles);Context=$context;LastError=[string]$c.LastError;ActionError=[string]$c.ActionError;Scanned=[bool]$c.Scanned;Request=(Copy-RequestView $c)}
+ }
+ if($null -ne $script:diagnosticRuntime){
+  $runtime=$script:diagnosticRuntime;$loops=@{}
+  foreach($key in @($runtime.LoopStates.Keys)){$loop=$runtime.LoopStates[$key];$loops[[string]$key]=[PSCustomObject]@{Warning=[bool]$loop.Warning;Dismissed=[bool]$loop.Dismissed;Threshold=[int]$loop.Threshold;WindowMinutes=[int]$loop.WindowMinutes}}
+  $diagnostics=[PSCustomObject]@{Settings=$runtime.Settings;Key=[byte[]]$runtime.Key;LoopStates=$loops}
+ }
+ return [PSCustomObject]@{Cloud=$cloud;Kimi=$kimi;DeepSeek=$deep;Hermes=$hermes;Diagnostics=$diagnostics;DiagnosticError=[string]$script:diagnosticError}
+}
+
+try {
+ . ([scriptblock]::Create($Definitions))
+ . (Join-Path $ApplicationRoot 'ClaudeReaderCore.ps1')
+ if($script:diagnosticModulesAvailable){foreach($module in @('DiagnosticPolicy.ps1','DiagnosticStore.ps1','LoopDetection.ps1','DiagnosticCollector.ps1','DiagnosticRuntime.ps1')){. (Join-Path $ApplicationRoot $module)}}
+ if($script:externalProviderModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\ProviderEventView.ps1');. (Join-Path $ApplicationRoot 'integrations\ProviderRuntime.ps1')}
+ if($script:kimiModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\KimiRuntime.ps1')}
+ if($script:deepSeekModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\DeepSeekRuntime.ps1')}
+ if($script:hermesModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\HermesRuntime.ps1')}
+ if($script:codexCloudModulesAvailable){. (Join-Path $ApplicationRoot 'integrations\CodexCloudRuntime.ps1')}
+ # Store locks and provider callbacks use GetNewClosure(), which resolves
+ # helpers through the runspace's global scope. Export only function bodies
+ # into this private runspace; source state remains owned by this worker.
+ $exportFiles=@('CodexProgress.ps1','ClaudeReaderCore.ps1')
+ if($script:diagnosticModulesAvailable){$exportFiles+=@('DiagnosticPolicy.ps1','DiagnosticStore.ps1','LoopDetection.ps1','DiagnosticCollector.ps1','DiagnosticRuntime.ps1')}
+ if($script:externalProviderModulesAvailable){$exportFiles+=@('integrations\ProviderEventView.ps1','integrations\ProviderRuntime.ps1')}
+ if($script:kimiModulesAvailable){$exportFiles+='integrations\KimiRuntime.ps1'}
+ if($script:deepSeekModulesAvailable){$exportFiles+='integrations\DeepSeekRuntime.ps1'}
+ if($script:hermesModulesAvailable){$exportFiles+='integrations\HermesRuntime.ps1'}
+ if($script:codexCloudModulesAvailable){$exportFiles+='integrations\CodexCloudRuntime.ps1'}
+ foreach($relative in $exportFiles){
+  $exportTokens=$null;$exportErrors=$null
+  $exportAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $ApplicationRoot $relative),[ref]$exportTokens,[ref]$exportErrors)
+  if($exportErrors.Count){throw 'Source worker function definitions are invalid.'}
+  foreach($node in $exportAst.EndBlock.Statements){
+   if($node -isnot [Management.Automation.Language.FunctionDefinitionAst]){continue}
+   $command=Get-Command -Name $node.Name -CommandType Function -ErrorAction SilentlyContinue
+   if($null -ne $command){Set-Item -Path ('Function:global:'+$node.Name) -Value $command.ScriptBlock}
+  }
+ }
+ while($true){
+  $request=$Mailbox.Take(1000)
+  if($null -eq $request){continue}
+  if($request.Kind -ceq 'stop'){break}
+  if($request.Kind -ceq 'command'){
+   try{
+    switch -CaseSensitive ($request.Name){
+     'invalidate' { }
+     'language' {if($request.Value -in @('ru','en')){$script:resolvedLanguage=$request.Value}}
+     'cloud' {if($null -ne $script:codexCloudController){Set-CodexCloudControllerEnabled $script:codexCloudController ($request.Value -ceq 'enabled')}}
+     'deepseek-clear' {if($null -ne $script:deepSeekController){$script:deepSeekController.ActionError=''}}
+     'deepseek' {if($null -ne $script:deepSeekController){Request-DeepSeekProfileConnection $script:deepSeekController $request.Argument ($request.Value -ceq 'connect')}}
+     'hermes-clear' {if($null -ne $script:hermesController){$script:hermesController.ActionError=''}}
+     'hermes' {if($null -ne $script:hermesController){Request-HermesProfilePrepare $script:hermesController $request.Argument}}
+     'diagnostic-settings' {
+      if($null -ne $script:diagnosticRuntime){
+       $runtime=$script:diagnosticRuntime;$runtime.Settings=Get-DiagnosticSettings -Directory $script:diagnosticDirectory
+       if($request.Value -ceq 'cleanup'){
+        $now=[DateTimeOffset]::UtcNow;$limit=[long]$runtime.Settings.MaximumMB*1000000
+        Remove-ExpiredDiagnosticEvents -Directory $script:diagnosticDirectory -Now $now -RetentionDays $runtime.Settings.RetentionDays -MaximumBytes $limit
+        $events=@(Read-DiagnosticEvents -Directory $script:diagnosticDirectory -Now $now -RetentionDays $runtime.Settings.RetentionDays -MaximumBytes $limit)
+        Set-DiagnosticNextCleanup $runtime $events
+       }
+      }
+     }
+     'diagnostic-dismiss' {if($null -ne $script:diagnosticRuntime -and $script:diagnosticRuntime.LoopStates.ContainsKey($request.Argument)){$script:diagnosticRuntime.LoopStates[$request.Argument].Dismissed=$true}}
+     'diagnostic-clear' {
+      Clear-DiagnosticEvents -Directory $script:diagnosticDirectory
+      if($null -ne $script:diagnosticRuntime){$script:diagnosticRuntime.NextCleanup=[DateTimeOffset]::MaxValue}
+      else{$script:diagnosticRuntime=New-DiagnosticRuntime -Directory $script:diagnosticDirectory -Since ([DateTimeOffset]$script:monitorStartedUtc) -Now ([DateTimeOffset]::UtcNow)}
+      $script:diagnosticError=''
+     }
+     'fixture-block' {if($null -eq (Get-Variable -Scope Script -Name sourceFixtureEnabled -ErrorAction SilentlyContinue) -or -not $script:sourceFixtureEnabled){throw 'Synthetic source gate is unavailable.'};$script:sourceFixtureBlock=$true}
+     default {throw 'Unknown source command.'}
+    }
+   }catch{
+    if($request.Name -ceq 'deepseek' -and $null -ne $script:deepSeekController){$script:deepSeekController.ActionError='operation-failed'}
+    if($request.Name -ceq 'hermes' -and $null -ne $script:hermesController){$script:hermesController.ActionError='operation-failed'}
+    if($request.Name -like 'diagnostic-*'){$script:diagnosticError=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0J3QtSDRg9C00LDQu9C+0YHRjCDQvtCx0L3QvtCy0LjRgtGMINC20YPRgNC90LDQuw=='))}
+   }
+   continue
+  }
+  $payload=$null
+  try{
+   if($null -ne (Get-Variable -Scope Script -Name sourceFixtureBlock -ErrorAction SilentlyContinue) -and $script:sourceFixtureBlock){
+    $script:sourceFixtureBlock=$false;$script:sourceFixtureEntered.Set()
+    if(-not $script:sourceFixtureRelease.Wait(10000)){throw 'The synthetic source gate timed out.'}
+   }
+   $snapshot=Source-Snapshot
+   if($script:diagnosticModulesAvailable -and $null -ne $script:diagnosticRuntime){$script:sourceErrors=@($snapshot.Unavailable);Refresh-Diagnostics @($snapshot.Tasks)}
+   $result=[PSCustomObject]@{Snapshot=$snapshot;Views=(Source-ControllerViews);Error=''}
+   $payload=[Management.Automation.PSSerializer]::Serialize($result,20)
+  }catch{
+   $result=[PSCustomObject]@{Snapshot=$null;Views=$null;Error='refresh-failed'}
+   $payload=[Management.Automation.PSSerializer]::Serialize($result,4)
+  }finally{$Mailbox.Complete($request.Generation,$payload)}
+ }
+}finally{
+ try{$cursor=Get-Variable -Scope Script -Name unindexedCursor -ErrorAction SilentlyContinue;if($null -ne $cursor -and $null -ne $cursor.Value -and $null -ne $cursor.Value.Enumerator){$cursor.Value.Enumerator.Dispose()}}catch{}
+ try{if($null -ne $script:externalProviderController){Stop-ExternalProviderController $script:externalProviderController}}catch{}
+ try{if($script:kimiModulesAvailable -and $null -ne $script:kimiController){Stop-KimiMonitorController $script:kimiController}}catch{}
+ try{if($script:hermesModulesAvailable -and $null -ne $script:hermesController){Stop-HermesMonitorController $script:hermesController}}catch{}
+ try{if($script:codexCloudModulesAvailable -and $null -ne $script:codexCloudController){Set-CodexCloudControllerEnabled $script:codexCloudController $false}}catch{}
+ foreach($name in @('codexTitleReader','codexRolloutReader','codexRecentEventObserver','codexRootEvidenceReader')){
+  try{$reader=Get-Variable -Scope Script -Name $name -ErrorAction SilentlyContinue;if($null -ne $reader -and $null -ne $reader.Value){$reader.Value.Dispose()}}catch{}
+ }
+ $Mailbox.MarkStopped()
+}

@@ -24,11 +24,11 @@ if($LASTEXITCODE -ne 0){throw 'The MSIX package could not be unpacked.'}
 if($manifest.Package.Identity.Name -cne $identity -or $manifest.Package.Identity.Publisher -cne $publisher -or
    $manifest.Package.Identity.Version -cne '1.0.0.0' -or $manifest.Package.Identity.ProcessorArchitecture -cne 'x64' -or
    $manifest.Package.Properties.PublisherDisplayName -cne $publisherDisplay){throw 'The MSIX package identity is incorrect.'}
-foreach($name in @('CodexProgress.ps1','CodexRecentEventObserver.cs','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','ClaudeLoopChannel.cs','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1','StoreClaudeHook.ps1','ReleaseUpdates.ps1','AI task monitor.exe','AITaskMonitor.Runtime.dll','store-channel.marker','LICENSE','assets\app-icon.ico','assets\StoreLogo.png','assets\Square44x44Logo.png','assets\Square150x150Logo.png')){
+foreach($name in @('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','ClaudeLoopChannel.cs','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1','StoreClaudeHook.ps1','ReleaseUpdates.ps1','AI task monitor.exe','AITaskMonitor.Runtime.dll','store-channel.marker','LICENSE','assets\app-icon.ico','assets\StoreLogo.png','assets\Square44x44Logo.png','assets\Square150x150Logo.png')){
  if(-not (Test-Path -LiteralPath (Join-Path $unpack $name) -PathType Leaf)){throw ('Missing MSIX content: '+$name)}
 }
 $appRoot=Join-Path $PSScriptRoot '..\app'
-foreach($name in @('CodexProgress.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1','ReleaseUpdates.ps1')){
+foreach($name in @('CodexProgress.ps1','CodexRecentEventObserver.cs','SnapshotMailbox.cs','SourceSnapshotWorker.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','Configure-ClaudeIntegration.ps1','Configure-OpenCodeIntegration.ps1','ReleaseUpdates.ps1')){
  if((Get-FileHash -LiteralPath (Join-Path $unpack $name) -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath (Join-Path $appRoot $name) -Algorithm SHA256).Hash){throw ('Packaged source differs: '+$name)}
 }
 foreach($name in @('ProviderEventView.ps1','ProviderRuntime.ps1','ProviderEventState.cs','ProviderEventChannel.cs','provider-events.mjs','provider-observers.mjs','provider-transport.mjs','opencode-entry.js')){
@@ -61,6 +61,40 @@ if(-not $previewState.diagnosticModulesAvailable -or -not $previewState.diagnost
 Write-Output 'MSIX host: in-process PowerShell initialized monitoring, rendered a synthetic view and exited normally.'
 if(-not $InstallInEphemeralCI){Write-Output ('Unsigned package for structural review: '+$package);return}
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted'){throw 'MSIX installation test is restricted to a disposable GitHub-hosted runner.'}
+# Exercise the background collector through the exact unpacked Store host, not
+# the source-tree PowerShell script. All provider data and output are synthetic.
+$sourceFixture=[IO.Path]::GetFullPath((Join-Path $root 'source-worker-fixture'))
+if(-not $sourceFixture.StartsWith($root.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or [IO.Directory]::Exists($sourceFixture)){throw 'Unsafe packaged worker fixture.'}
+foreach($relative in @('profile','local','roaming','codex')){[void][IO.Directory]::CreateDirectory((Join-Path $sourceFixture $relative))}
+$fixtureProfile=Join-Path $sourceFixture 'profile';$fixtureLocal=Join-Path $sourceFixture 'local'
+$fixtureRoaming=Join-Path $sourceFixture 'roaming';$fixtureCodex=Join-Path $sourceFixture 'codex'
+$fixtureNow=[DateTime]::UtcNow;$fixtureTime=$fixtureNow.AddSeconds(5).ToString('o');$fixtureID='10000000-0000-0000-0000-000000000001'
+$fixtureDated=Join-Path (Join-Path (Join-Path (Join-Path $fixtureCodex 'sessions') $fixtureNow.ToString('yyyy')) $fixtureNow.ToString('MM')) $fixtureNow.ToString('dd')
+$fixtureLocks=Join-Path $fixtureCodex 'thread-writer-locks'
+[void][IO.Directory]::CreateDirectory($fixtureDated);[void][IO.Directory]::CreateDirectory($fixtureLocks)
+$utf8=[Text.UTF8Encoding]::new($false)
+$fixtureEntry=@{id=$fixtureID;thread_name='Synthetic root';updated_at=$fixtureTime}|ConvertTo-Json -Compress
+$fixtureMeta=@{type='session_meta';payload=@{id=$fixtureID;source='vscode'}}|ConvertTo-Json -Compress
+$fixtureStart=@{timestamp=$fixtureTime;type='event_msg';payload=@{type='task_started';turn_id='synthetic-turn'}}|ConvertTo-Json -Compress
+[IO.File]::WriteAllText((Join-Path $fixtureCodex 'session_index.jsonl'),($fixtureEntry+"`n"),$utf8)
+[IO.File]::WriteAllText((Join-Path $fixtureDated ('rollout-'+$fixtureNow.ToString('yyyy-MM-ddTHH-mm-ss')+'-'+$fixtureID+'.jsonl')),($fixtureMeta+"`n"+$fixtureStart+"`n"),$utf8)
+[IO.File]::WriteAllText((Join-Path $fixtureLocks ($fixtureID+'.lock')),'',$utf8)
+$fixtureClaude=Join-Path $sourceFixture 'claude-events.jsonl'
+$fixturePrompt=@{timestamp=$fixtureTime;session_id='synthetic-claude';event='UserPromptSubmit';active=$true}|ConvertTo-Json -Compress
+$fixtureAction=@{timestamp=$fixtureTime;session_id='synthetic-claude';event='PreToolUse';active=$true;tool_name='Read'}|ConvertTo-Json -Compress
+[IO.File]::WriteAllText($fixtureClaude,($fixturePrompt+"`n"+$fixtureAction+"`n"),$utf8)
+$fixtureSnapshot=Join-Path $sourceFixture 'compact.png'
+$workerStart=New-Object Diagnostics.ProcessStartInfo
+$workerStart.FileName=Join-Path $unpack 'AI task monitor.exe'
+$workerStart.Arguments='-PreviewActiveTasks 2 -PreviewOffscreen -CompactMode -PreviewSourceWorker -PreviewCompactPendingSourceUiTest -PreviewSourceFixtureRoot "'+$sourceFixture+'" -SnapshotFile "'+$fixtureSnapshot+'" -PreferencesFile "'+(Join-Path $sourceFixture 'preferences.json')+'" -DiagnosticDirectory "'+(Join-Path $sourceFixture 'diagnostics')+'" -ClaudeEventFile "'+$fixtureClaude+'"'
+$workerStart.WorkingDirectory=$unpack;$workerStart.UseShellExecute=$false;$workerStart.CreateNoWindow=$true;$workerStart.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+foreach($item in @(@('USERPROFILE',$fixtureProfile),@('LOCALAPPDATA',$fixtureLocal),@('APPDATA',$fixtureRoaming),@('CODEX_HOME',$fixtureCodex),@('TEMP',$sourceFixture),@('TMP',$sourceFixture),@('PSModuleAnalysisCachePath',(Join-Path $sourceFixture 'module-analysis.cache')),@('DSH_HOME',(Join-Path $sourceFixture 'dsh')),@('HERMES_HOME',(Join-Path $sourceFixture 'hermes')),@('KIMI_CODE_HOME',(Join-Path $sourceFixture 'kimi')),@('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH','0'))){$workerStart.EnvironmentVariables[[string]$item[0]]=[string]$item[1]}
+$workerProcess=[Diagnostics.Process]::Start($workerStart)
+try{
+ if(-not $workerProcess.WaitForExit(45000)){throw 'The isolated packaged worker preview did not exit.'}
+ if($workerProcess.ExitCode -ne 0 -or -not [IO.File]::Exists($fixtureSnapshot)){throw ('The packaged worker did not complete its pending-source click check: '+$workerProcess.ExitCode)}
+}finally{$workerProcess.Dispose()}
+Write-Output 'MSIX host: packaged background collection, synthetic tasks and compact click during a blocked refresh passed.'
 if(-not $SignToolPath -or -not (Test-Path -LiteralPath $SignToolPath -PathType Leaf)){throw 'SignTool is required for the isolated install test.'}
 $signtoolSignature=Get-AuthenticodeSignature -LiteralPath $SignToolPath
 if($signtoolSignature.Status -ne 'Valid' -or $signtoolSignature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Microsoft Corporation(?:,|$)'){throw 'SignTool does not have a valid Microsoft signature.'}
