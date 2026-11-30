@@ -3,10 +3,37 @@ if($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIR
  throw 'The Store hook test requires a disposable hosted Windows runner.'
 }
 function Assert-StoreClaudeEvent($record,[string]$session){
- if($null -eq $record -or [string]$record.provider -cne 'claude' -or [string]$record.event -cne 'UserPromptSubmit' -or
-    [string]$record.session_id -cne $session -or $record.active -isnot [bool] -or -not $record.active){throw 'Store hook event or session was not preserved.'}
+ if($null -eq $record){throw 'Store hook produced an empty event.'}
+ $providerMatches=[string]$record.provider -ceq 'claude';$sessionMatches=[string]$record.session_id -ceq $session
+ $eventKind=if([string]$record.event -ceq 'UserPromptSubmit'){'expected'}elseif([string]$record.event -ceq 'Unknown'){'unknown'}else{'other'}
+ $activeKind=if($record.active -isnot [bool]){'not-bool'}elseif($record.active){'true'}else{'false'}
+ if(-not $providerMatches -or -not $sessionMatches -or $eventKind -cne 'expected' -or $activeKind -cne 'true'){
+  throw ('Store hook event or session was not preserved: provider-match='+$providerMatches+'; event='+$eventKind+'; session-match='+$sessionMatches+'; active='+$activeKind+'.')
+ }
  foreach($name in @('prompt','cwd','tool_input','tool_response')){
   if($null -ne $record.PSObject.Properties[$name]){throw 'Store hook persisted a private input field.'}
+ }
+}
+function Invoke-SyntheticStoreHook([string]$encoded,[string]$inputText){
+ $start=[Diagnostics.ProcessStartInfo]::new()
+ $start.FileName=[IO.Path]::Combine([Environment]::GetFolderPath('System'),'WindowsPowerShell\v1.0\powershell.exe')
+ $start.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+$encoded
+ $start.UseShellExecute=$false;$start.CreateNoWindow=$true
+ $start.RedirectStandardInput=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+ $previousEncoding=[Console]::InputEncoding
+ try{[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);$process=[Diagnostics.Process]::Start($start)}
+ finally{[Console]::InputEncoding=$previousEncoding}
+ try{
+  if($process.StandardInput.Encoding.GetPreamble().Length -ne 0){throw 'The synthetic hook input writer would prepend a BOM.'}
+  $output=$process.StandardOutput.ReadToEndAsync();$errors=$process.StandardError.ReadToEndAsync()
+  $bytes=[Text.UTF8Encoding]::new($false).GetBytes($inputText)
+  $process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length);$process.StandardInput.Close()
+  if(-not $process.WaitForExit(30000)){throw 'The synthetic Store hook did not exit.'}
+  if(-not $output.Wait(2000) -or -not $errors.Wait(2000) -or $process.ExitCode -ne 0){throw 'The synthetic Store hook process failed.'}
+  if($output.Result){throw 'The synthetic Store hook produced unexpected output.'}
+ }finally{
+  try{if(-not $process.HasExited){$process.Kill();[void]$process.WaitForExit(10000)}}catch{}
+  $process.Dispose()
  }
 }
 $root=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('aitm-store-claude-'+[Guid]::NewGuid().ToString('N'))))
@@ -56,8 +83,8 @@ function Get-AppxPackage {
  $eventFile=Join-Path $env:USERPROFILE '.ai-task-monitor\claude-events-v2.jsonl'
  for($i=0;$i -lt $layouts.Count;$i++){
   $env:AITM_TEST_INSTALL_PATH=$layouts[$i]
-  ('{"hook_event_name":"UserPromptSubmit","session_id":"synthetic-'+$i+'","prompt":"do not store me","cwd":"C:\\private"}') | & powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded
-  if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $eventFile -PathType Leaf)){throw 'Store hook did not write its synthetic event.'}
+  Invoke-SyntheticStoreHook $encoded ('{"hook_event_name":"UserPromptSubmit","session_id":"synthetic-'+$i+'","prompt":"do not store me","cwd":"C:\\private"}')
+  if(-not (Test-Path -LiteralPath $eventFile -PathType Leaf)){throw 'Store hook did not write its synthetic event.'}
  }
  $events=@(Get-Content -LiteralPath $eventFile -Encoding UTF8)
  if($events.Count -ne 2 -or ($events -join '') -match 'do not store me|C:\\\\private'){throw 'Store hook lost events or persisted private input.'}
@@ -74,9 +101,9 @@ function Get-AppxPackage {
   [IO.Directory]::CreateDirectory($missingProfile)|Out-Null
   $env:USERPROFILE=$missingProfile;$env:AITM_TEST_INSTALL_PATH=$layouts[1]
   [IO.File]::Move($missingHelper,$parkedHelper)
-  '{"hook_event_name":"UserPromptSubmit","session_id":"synthetic-missing","prompt":"do not store me","cwd":"C:\\private"}' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded
+  Invoke-SyntheticStoreHook $encoded '{"hook_event_name":"UserPromptSubmit","session_id":"synthetic-missing","prompt":"do not store me","cwd":"C:\\private"}'
   $badFile=Join-Path $missingProfile '.ai-task-monitor\claude-events-v2.jsonl'
-  if($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($badFile)){throw 'The missing-helper control did not produce its synthetic record.'}
+  if(-not [IO.File]::Exists($badFile)){throw 'The missing-helper control did not produce its synthetic record.'}
   $badEvents=@(Get-Content -LiteralPath $badFile -Encoding UTF8)
   if($badEvents.Count -ne 1){throw 'The missing-helper control produced an unexpected number of records.'}
   $badRecord=$badEvents[0] | ConvertFrom-Json -ErrorAction Stop
@@ -89,11 +116,11 @@ function Get-AppxPackage {
  }
  if(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'CodexTaskProgress\claude-events-v2.jsonl')){throw 'Store hook wrote to the standalone edition directory.'}
  $env:AITM_TEST_PUBLISHER='CN=Other Publisher'
- '{"hook_event_name":"UserPromptSubmit","session_id":"untrusted"}' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded
- if($LASTEXITCODE -ne 0 -or @(Get-Content -LiteralPath $eventFile).Count -ne 2){throw 'Store hook used an unexpected publisher.'}
+ Invoke-SyntheticStoreHook $encoded '{"hook_event_name":"UserPromptSubmit","session_id":"untrusted"}'
+ if(@(Get-Content -LiteralPath $eventFile).Count -ne 2){throw 'Store hook used an unexpected publisher.'}
  $env:AITM_TEST_PUBLISHER='CN=115CA8A1-932E-47B0-A1AB-4491DF2684C5';$env:AITM_TEST_MISSING='1'
- '{"hook_event_name":"UserPromptSubmit","session_id":"absent"}' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded
- if($LASTEXITCODE -ne 0 -or @(Get-Content -LiteralPath $eventFile).Count -ne 2){throw 'A removed Store package must fail silently.'}
+ Invoke-SyntheticStoreHook $encoded '{"hook_event_name":"UserPromptSubmit","session_id":"absent"}'
+ if(@(Get-Content -LiteralPath $eventFile).Count -ne 2){throw 'A removed Store package must fail silently.'}
  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $layouts[1] 'Configure-ClaudeIntegration.ps1') -Mode Install
  if($LASTEXITCODE -ne 0){throw 'Store hook reconnection failed.'}
  $parsed=Get-Content -Raw -Encoding UTF8 -LiteralPath $settings|ConvertFrom-Json

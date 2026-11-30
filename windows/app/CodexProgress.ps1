@@ -3023,14 +3023,23 @@ function Codex-Plan([string]$id) {
  return @($latest)
 }
 
-function Codex-TurnStartIndex([string[]]$lines,[string]$turnId) {
+function Codex-TurnStartIndex([string[]]$lines,[string]$turnId,[string]$id='') {
  if(-not $turnId){return -1}
+ $reader=if($id){'AITaskMonitor.CodexObservation.CodexRecentEventObserver' -as [type]}else{$null}
+ if($id -and $null -eq $reader){return -2}
  for($index=$lines.Count-1;$index -ge 0;$index--){
   $line=$lines[$index]
-  if($line -notmatch '"(task_started|turn_started)"' -or [Text.Encoding]::UTF8.GetByteCount($line) -gt 1048576){continue}
-  try{$boundary=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{continue}
+  if($line -notmatch '"(task_started|turn_started)"'){continue}
+  if([Text.Encoding]::UTF8.GetByteCount($line) -gt 1048576){if($id){return -2};continue}
+  if($id -and -not $reader::IsUnambiguousJsonObject($line)){return -2}
+  try{$boundary=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{if($id){return -2};continue}
   $boundaryPayload=Prop $boundary 'payload'
   if([string](Prop $boundary 'type' '') -ceq 'event_msg' -and [string](Prop $boundaryPayload 'type' '') -in @('task_started','turn_started')){
+   if($id -and $null -ne $boundaryPayload.PSObject.Properties['thread_id']){
+    $boundaryThread=Prop $boundaryPayload 'thread_id'
+    if($boundaryThread -isnot [string]){return -2}
+    if($boundaryThread -and $boundaryThread -cne $id){continue}
+   }
    if([string](Prop $boundaryPayload 'turn_id' '') -ceq $turnId){return $index}
    return -1
   }
@@ -3217,19 +3226,32 @@ function Codex-SafeLastText($text,[bool]$requireHeading=$false) {
 function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn,[bool]$verifiedLongTurn=$false) {
  if(-not $id -or -not $turn){return ''}
  try{
-  $start=Codex-TurnStartIndex $lines $turn;if($start -lt 0 -and -not $verifiedLongTurn){return ''}
+  $reader='AITaskMonitor.CodexObservation.CodexRecentEventObserver' -as [type]
+  if($null -eq $reader){return ''}
+  $start=Codex-TurnStartIndex $lines $turn $id
+  if($start -eq -2 -or ($start -lt 0 -and -not $verifiedLongTurn)){return ''}
   $end=$lines.Count
   for($index=$start+1;$index -lt $lines.Count;$index++){
-   $line=$lines[$index];if($line.Length -gt 1048576 -or $line -notmatch '"(task_complete|turn_complete|turn_aborted)"'){continue}
-   try{$boundary=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{continue}
-   $boundaryPayload=Prop $boundary 'payload';$boundaryTurn=[string](Prop $boundaryPayload 'turn_id' '')
-   if([string](Prop $boundary 'type' '') -ceq 'event_msg' -and [string](Prop $boundaryPayload 'type' '') -in @('task_complete','turn_complete','turn_aborted') -and
-      (-not $boundaryTurn -or $boundaryTurn -ceq $turn)){$end=$index;break}
+   $line=$lines[$index];if($line -notmatch '"(task_complete|turn_complete|turn_aborted)"'){continue}
+   if($line.Length -gt 1048576 -or -not $reader::IsUnambiguousJsonObject($line)){return ''}
+   try{$boundary=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{return ''}
+   $boundaryPayload=Prop $boundary 'payload'
+   if([string](Prop $boundary 'type' '') -cne 'event_msg' -or
+      [string](Prop $boundaryPayload 'type' '') -notin @('task_complete','turn_complete','turn_aborted')){continue}
+   if($null -ne $boundaryPayload.PSObject.Properties['thread_id']){
+    $boundaryThread=Prop $boundaryPayload 'thread_id'
+    if($boundaryThread -isnot [string]){return ''}
+    if($boundaryThread -and $boundaryThread -cne $id){continue}
+   }
+   $boundaryTurn=Prop $boundaryPayload 'turn_id' ''
+   if($boundaryTurn -isnot [string]){return ''}
+   if(-not $boundaryTurn -or $boundaryTurn -ceq $turn){$end=$index;break}
   }
   for($index=$end-1;$index -gt $start;$index--){
    $line=$lines[$index]
    if($line.Length -gt 1048576 -or $line -notmatch '"(item_completed|agent_message|message|reasoning)"'){continue}
-   try{$record=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{continue}
+   if(-not $reader::IsUnambiguousJsonObject($line)){return ''}
+   try{$record=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{return ''}
    $payload=Prop $record 'payload'
    $recordType=[string](Prop $record 'type' '');$kind=[string](Prop $payload 'type' '');$text='';$headingOnly=$false
    if($recordType -ceq 'response_item'){
@@ -3238,13 +3260,21 @@ function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn
     if($kind -ceq 'reasoning'){
      # Legacy rollouts persist only the user-facing summary here. Never read
      # raw reasoning, content, encrypted data, or an ambiguous JSON record.
-     $reader='AITaskMonitor.CodexObservation.CodexRecentEventObserver' -as [type]
-     if($null -eq $reader -or -not $reader::IsUnambiguousJsonObject($line)){return ''}
      $headingOnly=$true
-     foreach($part in @(Prop $payload 'summary' @())){if([string](Prop $part 'type' '') -ceq 'summary_text'){$text=Prop $part 'text' ''}}
+     foreach($part in @(Prop $payload 'summary' @())){
+      if([string](Prop $part 'type' '') -ceq 'summary_text'){
+       $candidate=Prop $part 'text';if($candidate -isnot [string]){return ''}
+       if(-not [string]::IsNullOrWhiteSpace($candidate)){$text=$candidate}
+      }
+     }
      if($text -is [string] -and [string]::IsNullOrWhiteSpace($text)){continue}
     }elseif($kind -ceq 'message' -and [string](Prop $payload 'role' '') -ceq 'assistant' -and [string](Prop $payload 'phase' '') -ceq 'commentary'){
-     foreach($part in @(Prop $payload 'content' @())){if([string](Prop $part 'type' '') -ceq 'output_text'){$text=[string](Prop $part 'text' '')}}
+     foreach($part in @(Prop $payload 'content' @())){
+      if([string](Prop $part 'type' '') -ceq 'output_text'){
+       $candidate=Prop $part 'text';if($candidate -isnot [string]){return ''}
+       if(-not [string]::IsNullOrWhiteSpace($candidate)){$text=$candidate}
+      }
+     }
     }else{continue}
    }elseif($recordType -cne 'event_msg' -or
       [string](Prop $payload 'thread_id' '') -cne $id -or [string](Prop $payload 'turn_id' '') -cne $turn){continue}
@@ -3254,14 +3284,21 @@ function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn
      $headingOnly=$true;foreach($part in @(Prop $item 'summary_text' @())){if($part -is [string] -and $part.Trim()){$text=$part}}
      if(-not $text){continue}
     }elseif($itemType -ceq 'AgentMessage' -and [string](Prop $item 'phase' '') -ceq 'commentary'){
-     foreach($part in @(Prop $item 'content' @())){if([string](Prop $part 'type' '') -cin @('Text','text','output_text')){$text=[string](Prop $part 'text' '')}}
+     foreach($part in @(Prop $item 'content' @())){
+      if([string](Prop $part 'type' '') -cin @('Text','text','output_text')){
+       $candidate=Prop $part 'text';if($candidate -isnot [string]){return ''}
+       if(-not [string]::IsNullOrWhiteSpace($candidate)){$text=$candidate}
+      }
+     }
     }elseif($itemType -ceq 'McpToolCall'){
      $figma=Codex-FigmaCompleted $payload $id $turn;if($null -ne $figma){$text=[string]$figma.Description}
     }
-   }elseif($kind -ceq 'agent_message' -and [string](Prop $payload 'phase' '') -ceq 'commentary'){$text=[string](Prop $payload 'message' '')}
+   }elseif($kind -ceq 'agent_message' -and [string](Prop $payload 'phase' '') -ceq 'commentary'){
+    $text=Prop $payload 'message';if($text -isnot [string]){return ''}
+   }
    $safe=Codex-SafeLastText $text $headingOnly;if($safe){return $safe}
-   # A newer unreadable summary must not make an older message look fresh.
-   if($headingOnly){return ''}
+   # A newer unsafe observation must not make an older message look fresh.
+   if($headingOnly -or ($text -is [string] -and -not [string]::IsNullOrWhiteSpace($text))){return ''}
   }
  }catch{}
  return ''
@@ -3299,7 +3336,7 @@ function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expected
    $tail=Read-ObservedCodexTail $path $id 2097152 $true
    if(-not $tail){return ''}
    $lines=$tail -split "`r?`n"
-   if((Codex-TurnStartIndex $lines $turn) -lt 0){
+   if((Codex-TurnStartIndex $lines $turn $id) -lt 0){
     # Retry within the same eight MiB bound as lifecycle recovery; never use
     # a summary unless its own turn boundary is present in the verified read.
     $tail=Read-ObservedCodexTail $path $id 8388608 $true

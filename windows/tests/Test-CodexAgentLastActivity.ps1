@@ -22,10 +22,27 @@ $legacy=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summ
 $legacyEmpty=@{type='response_item';payload=@{type='reasoning';summary=@();content=@(@{text='PRIVATE_REASONING'})}}|ConvertTo-Json -Compress -Depth 8
 $legacyForeign=@{type='response_item';payload=@{type='reasoning';turn_id='other-turn';summary=@(@{type='summary_text';text='**OTHER_TURN**'})}}|ConvertTo-Json -Compress -Depth 8
 $legacySecret=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='**api_key=PRIVATE_SECRET**'});content=@(@{text='PRIVATE_REASONING'})}}|ConvertTo-Json -Compress -Depth 8
+$legacySecretMultipart=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='**api_key=PRIVATE_SECRET**'},@{type='summary_text';text=''})}}|ConvertTo-Json -Compress -Depth 8
 $legacyNoHeading=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='PRIVATE_REASONING'});content=@(@{text='PRIVATE_REASONING'})}}|ConvertTo-Json -Compress -Depth 8
 $legacyDuplicate='{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"**Duplicate first**","text":"**Duplicate second**"}]}}'
 $foreignComment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';turn_id='other-turn';content=@(@{type='output_text';text='OTHER_TURN'})}}|ConvertTo-Json -Compress -Depth 8
 $terminal=@{type='event_msg';payload=@{type='task_complete';turn_id='turn-one'}}|ConvertTo-Json -Compress -Depth 8
+$foreignTerminal=@{type='event_msg';payload=@{type='task_complete';thread_id='other-agent';turn_id='turn-one'}}|ConvertTo-Json -Compress -Depth 8
+$foreignStart=@{type='event_msg';payload=@{type='task_started';thread_id='other-agent';turn_id='other-turn'}}|ConvertTo-Json -Compress -Depth 8
+$ambiguousStart='{"type":"event_msg","payload":{"type":"task_started","thread_id":"other-agent","thread_id":"agent-one","turn_id":"turn-one"}}'
+$ownTerminal=@{type='event_msg';payload=@{type='task_complete';thread_id='agent-one';turn_id='turn-one'}}|ConvertTo-Json -Compress -Depth 8
+$ambiguousTerminal='{"type":"event_msg","payload":{"type":"task_complete","thread_id":"other-agent","thread_id":"agent-one","turn_id":"turn-one"}}'
+$invalidTerminal=@{type='event_msg';payload=@{type='task_complete';thread_id=42;turn_id='turn-one'}}|ConvertTo-Json -Compress -Depth 8
+$unsafeComment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';content=@(@{type='output_text';text='api_key=PRIVATE_SECRET'})}}|ConvertTo-Json -Compress -Depth 8
+$unsafeMultipart=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';content=@(@{type='output_text';text='api_key=PRIVATE_SECRET'},@{type='output_text';text='  '})}}|ConvertTo-Json -Compress -Depth 8
+$unsafeAgentMessage=@{type='event_msg';payload=@{type='agent_message';thread_id='agent-one';turn_id='turn-one';phase='commentary';message='password=PRIVATE_SECRET'}}|ConvertTo-Json -Compress -Depth 8
+$unsafeItemMessage=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='AgentMessage';phase='commentary';content=@(@{type='Text';text='secret=PRIVATE_SECRET'})}}}|ConvertTo-Json -Compress -Depth 8
+$unsafeItemMultipart=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='AgentMessage';phase='commentary';content=@(@{type='Text';text='secret=PRIVATE_SECRET'},@{type='Text';text=''})}}}|ConvertTo-Json -Compress -Depth 8
+$invalidComment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';content=@(@{type='output_text';text=@{data='SYNTHETIC_PRIVATE_VALUE'}})}}|ConvertTo-Json -Compress -Depth 8
+$invalidAgentMessage=@{type='event_msg';payload=@{type='agent_message';thread_id='agent-one';turn_id='turn-one';phase='commentary';message=@{data='SYNTHETIC_PRIVATE_VALUE'}}}|ConvertTo-Json -Compress -Depth 8
+$invalidItemMessage=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='AgentMessage';phase='commentary';content=@(@{type='Text';text=@{data='SYNTHETIC_PRIVATE_VALUE'}})}}}|ConvertTo-Json -Compress -Depth 8
+$blankComment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';content=@(@{type='output_text';text='  '})}}|ConvertTo-Json -Compress -Depth 8
+$ambiguousComment='{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","thread_id":"other-agent","thread_id":"agent-one","content":[{"type":"output_text","text":"NOT_SAFE"}]}}'
 $figma=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='McpToolCall';id='figma-one';server='codex_apps';tool='figma.use_figma';status='completed';arguments=@{description='Checking Figma components';code='PRIVATE_SOURCE_CODE'};result=@{isError=$false;content='PRIVATE_TOOL_OUTPUT'}}}}|ConvertTo-Json -Compress -Depth 12
 $sensitive=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='Reasoning';summary_text=@('**api_key=PRIVATE_SECRET**');raw_content=@('PRIVATE_THOUGHT')}}}|ConvertTo-Json -Compress -Depth 8
 $unlabelledReasoning=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='Reasoning';summary_text=@('PRIVATE_THOUGHT');raw_content=@('PRIVATE_THOUGHT')}}}|ConvertTo-Json -Compress -Depth 8
@@ -35,10 +52,22 @@ Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacy) 'agent-one' 't
 Require ((Codex-ParseLastAgentActivity @($start,$legacy,$legacyEmpty) 'agent-one' 'turn-one') -ceq 'Examining the latest evidence') 'An empty reasoning record hid the last available safe heading.'
 Require ((Codex-ParseLastAgentActivity @($start,$legacy,$legacyForeign) 'agent-one' 'turn-one') -ceq 'Examining the latest evidence') 'A legacy summary for another turn was attributed to this task.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacySecret) 'agent-one' 'turn-one') -ceq '') 'A sensitive summary or an older commentary was exposed.'
+Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacySecretMultipart) 'agent-one' 'turn-one') -ceq '') 'An empty summary part hid a newer sensitive summary.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacyNoHeading) 'agent-one' 'turn-one') -ceq '') 'A private unlabelled summary or an older commentary was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacyDuplicate) 'agent-one' 'turn-one') -ceq '') 'An ambiguous legacy summary or an older commentary was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$foreignComment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'Commentary from another turn was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$terminal,$comment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'A record after the turn completed was attributed to it.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$foreignTerminal,$comment) 'agent-one' 'turn-one') -ceq 'Checking the visible result') 'A foreign terminal hid newer commentary from this turn.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$foreignStart,$comment) 'agent-one' 'turn-one') -ceq 'Checking the visible result') 'A foreign start hid newer commentary from this turn.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$ambiguousStart,$comment) 'agent-one' 'turn-one') -ceq '') 'An ambiguous start was trusted.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$ambiguousStart,$comment) 'agent-one' 'turn-one' $true) -ceq '') 'An ambiguous start was trusted with long-turn evidence.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$ownTerminal,$comment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'An own terminal failed to end the current turn.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$ambiguousTerminal,$comment) 'agent-one' 'turn-one') -ceq '') 'An ambiguous terminal was trusted.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$invalidTerminal,$comment) 'agent-one' 'turn-one') -ceq '') 'A terminal with an invalid thread identity was trusted.'
+foreach($unsafe in @($unsafeComment,$unsafeMultipart,$unsafeAgentMessage,$unsafeItemMessage,$unsafeItemMultipart,$invalidComment,$invalidAgentMessage,$invalidItemMessage,$ambiguousComment)){
+ Require ((Codex-ParseLastAgentActivity @($start,$record,$unsafe) 'agent-one' 'turn-one') -ceq '') 'Unsafe newer commentary exposed an older observation.'
+}
+Require ((Codex-ParseLastAgentActivity @($start,$record,$blankComment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'An empty commentary hid the last safe observation.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$figma) 'agent-one' 'turn-one') -ceq 'Checking Figma components') 'A completed Figma action lost its safe description.'
 Require ((Codex-ParseLastAgentActivity @($start,$sensitive,$unlabelledReasoning) 'agent-one' 'turn-one') -ceq '') 'A secret or non-heading reasoning was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$figma) 'other-agent' 'turn-one') -ceq '') 'A Figma action from another thread was exposed.'
