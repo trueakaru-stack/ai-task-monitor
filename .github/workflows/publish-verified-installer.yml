@@ -82,6 +82,10 @@ jobs:
             check_step 'isolated (macos-15, /Applications/Xcode_16.1.app/Contents/Developer)' 'Save isolated verified app'
             check_step 'isolated (macos-15, /Applications/Xcode_16.1.app/Contents/Developer)' 'Save isolated macOS candidate'
             check_step 'isolated (macos-26, /Applications/Xcode.app/Contents/Developer)' 'Save synthetic grouping preview'
+            check_step 'isolated (macos-26, /Applications/Xcode.app/Contents/Developer)' 'Capture the isolated native window when available'
+            check_step 'isolated (macos-26, /Applications/Xcode.app/Contents/Developer)' 'Save isolated native window captures'
+            check_step 'isolated (macos-26, /Applications/Xcode.app/Contents/Developer)' 'Measure current settings alignment'
+            check_step 'isolated (macos-26, /Applications/Xcode.app/Contents/Developer)' 'Save settings alignment evidence'
             package_run_id="$run_id"
             revision_name=source-commit.txt
             screenshot_artifact=codex-grouping-synthetic-preview-macos-15
@@ -134,6 +138,46 @@ jobs:
             test "${#originals[@]}" = 1
             cmp "$screenshot" "${originals[0]}"
           done < "$RUNNER_TEMP/screenshot-list.tsv"
+          if [[ "$branch" == macos ]]; then
+            jq -e '.native_screenshots | type == "object" and length >= 10 and all(to_entries[];
+              (.value | type) == "object" and (.value.artifact | type) == "string" and
+              (.value.artifact_file | type) == "string" and (.value.sha256 | type) == "string")' "$config" >/dev/null
+            for theme in dark light; do
+              for variant in expanded compact-plan compact-no-plan settings-top settings-journal; do
+                case "$variant" in
+                  expanded) native_artifact=macos-native-window-macos-26; original="full-tabs-$theme.png" ;;
+                  compact-plan) native_artifact=macos-native-window-macos-26; original="compact-plan-$theme.png" ;;
+                  compact-no-plan) native_artifact=macos-native-window-macos-26; original="compact-no-plan-$theme.png" ;;
+                  settings-top) native_artifact=macos-settings-alignment-macos-26; original="settings-long-$theme-top-native.png" ;;
+                  settings-journal) native_artifact=macos-settings-alignment-macos-26; original="settings-long-$theme-journal-native.png" ;;
+                esac
+                screenshot="screenshots/macos-native-$variant-$theme.png"
+                jq -e --arg file "$screenshot" --arg artifact "$native_artifact" --arg original "$original" \
+                  '.native_screenshots[$file].artifact == $artifact and .native_screenshots[$file].artifact_file == $original' "$config" >/dev/null
+              done
+            done
+            native_window_output="$RUNNER_TEMP/native-window-26"
+            native_settings_output="$RUNNER_TEMP/native-settings-26"
+            mkdir "$native_window_output" "$native_settings_output"
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name macos-native-window-macos-26 --dir "$native_window_output"
+            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name macos-settings-alignment-macos-26 --dir "$native_settings_output"
+            jq -er '.native_screenshots | to_entries[] | [.key,.value.artifact,.value.artifact_file,.value.sha256] | @tsv' "$config" > "$RUNNER_TEMP/native-screenshot-list.tsv"
+            test -s "$RUNNER_TEMP/native-screenshot-list.tsv"
+            while IFS=$'\t' read -r screenshot native_artifact original digest; do
+              [[ "$screenshot" =~ ^screenshots/macos-native-[A-Za-z0-9._-]+\.png$ && "$original" =~ ^[A-Za-z0-9._-]+\.png$ && "$digest" =~ ^[0-9a-f]{64}$ ]]
+              case "$native_artifact" in
+                macos-native-window-macos-26) native_source="$native_window_output" ;;
+                macos-settings-alignment-macos-26) native_source="$native_settings_output" ;;
+                *) echo 'Unexpected native screenshot artifact.' >&2; exit 1 ;;
+              esac
+              test -f "$screenshot" && test ! -L "$screenshot"
+              printf '%s  %s\n' "$digest" "$screenshot" | sha256sum -c -
+              grep -Fq "($screenshot)" README.md
+              mapfile -d '' native_originals < <(find "$native_source" -type f -name "$original" -print0)
+              test "${#native_originals[@]}" = 1
+              cmp "$screenshot" "${native_originals[0]}"
+            done < "$RUNNER_TEMP/native-screenshot-list.tsv"
+          fi
           output="$RUNNER_TEMP/verified-installer"
           mkdir "$output"
           gh run download "$package_run_id" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$output"

@@ -6,8 +6,8 @@
 
 AI Task Monitor — бесплатное приложение для Windows 11 и macOS, которое помогает следить за локальными задачами Codex и Claude Code в одном окне.
 
-- Показывает доступные задачи и сведения о действиях; неподтверждённый статус отмечает отдельно.
-- Объединяет помощников Codex в карточке родительской задачи, когда связь подтверждена. Список помощников и их доступных действий можно раскрыть; неподтверждённое состояние помечается. Такой помощник может оставаться в счётчике после завершения, если источник не передал подтверждение.
+- Показывает доступные задачи и сведения о действиях; в Windows неподтверждённый статус отмечается отдельно.
+- Объединяет помощников Codex в карточке родительской задачи, когда связь подтверждена. Список помощников и их доступных действий можно раскрыть; в Windows неподтверждённое состояние помечается. Помощник может оставаться в счётчике после завершения, если источник не передал подтверждение.
 - Если агент опубликовал план, отображает его этапы и долю выполненных этапов. Одновременно в карточке видно до пяти этапов; остальные можно прокрутить.
 - Без плана показывает доступную активность; процент не выводится, если данных для оценки недостаточно. Приблизительная оценка помечается знаком `≈`.
 - Компактное окно можно держать поверх других окон и переключать задачи; настройки доступны в развёрнутом режиме. В macOS окно становится активным при наведении.
@@ -33,8 +33,8 @@ AI Task Monitor — бесплатное приложение для Windows 11 
 
 AI Task Monitor is a free Windows 11 and macOS app for following local Codex and Claude Code tasks in one window.
 
-- Shows available tasks and activity, marking unconfirmed status separately.
-- Groups Codex assistants under their parent task when the relationship is confirmed. Their list and available activity can be expanded, with unconfirmed status marked. An unconfirmed assistant may remain in the count after finishing if the source does not provide confirmation.
+- Shows available tasks and activity; Windows marks unconfirmed status separately.
+- Groups Codex assistants under their parent task when the relationship is confirmed. Their list and available activity can be expanded; Windows marks unconfirmed status. An assistant may remain in the count after finishing if the source does not provide confirmation.
 - When an agent publishes a plan, shows its steps and the share of completed steps. Up to five steps are visible per card; the rest can be scrolled.
 - Without a plan, shows available activity and omits the percentage when there is not enough information to estimate it. Estimated values use `≈`.
 - A compact window can stay above other windows and switch between tasks; settings are available in the expanded view. On macOS, hovering over the window activates it.
@@ -70,26 +70,48 @@ The [project license](LICENSE) allows free use, including internal business use,
 | ![Windows assistants, dark](screenshots/windows-agents-dark.png) | ![Windows compact assistants, dark](screenshots/windows-compact-agents-dark.png) | ![Windows compact Claude Code, dark](screenshots/windows-compact-claude-dark.png) |
 | ![Windows assistants, light](screenshots/windows-agents-light.png) | ![Windows compact assistants, light](screenshots/windows-compact-agents-light.png) | ![Windows compact Claude Code, light](screenshots/windows-compact-claude-light.png) |
 
-### macOS 0.3.13
+### macOS 0.3.14
 
-| Развёрнуто / Expanded | Компактно / Compact | Настройки / Settings |
-| --- | --- | --- |
-| ![macOS expanded, dark](screenshots/macos-expanded-dark.png) | ![macOS compact, dark](screenshots/macos-compact-dark.png) | ![macOS settings, dark](screenshots/macos-settings-dark.png) |
-| ![macOS expanded, light](screenshots/macos-expanded-light.png) | ![macOS compact, light](screenshots/macos-compact-light.png) | ![macOS settings, light](screenshots/macos-settings-light.png) |
+#### Нативные окна / Native windows
 
-| Помощники / Assistants | Помощники компактно / Compact assistants | Claude Code компактно / Compact Claude Code |
+| Развёрнуто / Expanded | Компактно с планом / Compact with plan | Компактно без плана / Compact without plan |
 | --- | --- | --- |
-| ![macOS assistants, dark](screenshots/macos-agents-dark.png) | ![macOS compact assistants, dark](screenshots/macos-compact-agents-dark.png) | ![macOS compact Claude Code, dark](screenshots/macos-compact-claude-dark.png) |
-| ![macOS assistants, light](screenshots/macos-agents-light.png) | ![macOS compact assistants, light](screenshots/macos-compact-agents-light.png) | ![macOS compact Claude Code, light](screenshots/macos-compact-claude-light.png) |
+| ![macOS native expanded, dark](screenshots/macos-native-expanded-dark.png) | ![macOS native compact with plan, dark](screenshots/macos-native-compact-plan-dark.png) | ![macOS native compact without plan, dark](screenshots/macos-native-compact-no-plan-dark.png) |
+| ![macOS native expanded, light](screenshots/macos-native-expanded-light.png) | ![macOS native compact with plan, light](screenshots/macos-native-compact-plan-light.png) | ![macOS native compact without plan, light](screenshots/macos-native-compact-no-plan-light.png) |
+
+| Настройки: начало / Settings: top | Настройки: журнал / Settings: journal |
+| --- | --- |
+| ![macOS native settings top, dark](screenshots/macos-native-settings-top-dark.png) | ![macOS native settings journal, dark](screenshots/macos-native-settings-journal-dark.png) |
+| ![macOS native settings top, light](screenshots/macos-native-settings-top-light.png) | ![macOS native settings journal, light](screenshots/macos-native-settings-journal-light.png) |
+
+macOS 26: снимки нативного тестового окна. Задачи и профили показаны для примера.
+
+macOS 26: captures of the native test window. Tasks and profiles are examples.
+
+#### Превью интерфейса / Interface previews
+
+| Развёрнуто / Expanded | Компактно / Compact | Claude Code компактно / Compact Claude Code |
+| --- | --- | --- |
+| ![macOS preview expanded, dark](screenshots/macos-expanded-dark.png) | ![macOS preview compact, dark](screenshots/macos-compact-dark.png) | ![macOS preview compact Claude Code, dark](screenshots/macos-compact-claude-dark.png) |
+| ![macOS preview expanded, light](screenshots/macos-expanded-light.png) | ![macOS preview compact, light](screenshots/macos-compact-light.png) | ![macOS preview compact Claude Code, light](screenshots/macos-compact-claude-light.png) |
+
+| Помощники / Assistants | Помощники компактно / Compact assistants |
+| --- | --- |
+| ![macOS preview assistants, dark](screenshots/macos-agents-dark.png) | ![macOS preview compact assistants, dark](screenshots/macos-compact-agents-dark.png) |
+| ![macOS preview assistants, light](screenshots/macos-agents-light.png) | ![macOS preview compact assistants, light](screenshots/macos-compact-agents-light.png) |
 
 | macOS expanded (English) | macOS compact (English) |
 | --- | --- |
-| ![macOS expanded, English, dark](screenshots/macos-en-expanded-dark.png) | ![macOS compact, English, dark](screenshots/macos-en-compact-dark.png) |
-| ![macOS expanded, English, light](screenshots/macos-en-expanded-light.png) | ![macOS compact, English, light](screenshots/macos-en-compact-light.png) |
+| ![macOS preview expanded, English, dark](screenshots/macos-en-expanded-dark.png) | ![macOS preview compact, English, dark](screenshots/macos-en-compact-dark.png) |
+| ![macOS preview expanded, English, light](screenshots/macos-en-expanded-light.png) | ![macOS preview compact, English, light](screenshots/macos-en-compact-light.png) |
 
-Задачи показаны для примера. Снимки macOS — превью интерфейса; системное оформление окна может отличаться.
+Превью SwiftUI на macOS 15 с примерными задачами; системное оформление окна может отличаться.
 
-The tasks shown are examples. The macOS images are interface previews; the system window appearance may differ.
+SwiftUI previews on macOS 15 use example tasks; the system window appearance may differ.
+
+Задачи Windows на снимках также показаны для примера.
+
+Windows screenshots also show example tasks.
 
 AI Task Monitor is an independent project and is not affiliated with or endorsed by OpenAI or Anthropic.
 AI Task Monitor — независимый проект, не связанный с OpenAI или Anthropic и не поддерживаемый ими.

@@ -1,70 +1,122 @@
 {
-  "tag": "v0.3.13",
+  "tag": "v0.3.14",
   "platform_branch": "macos",
-  "production_commit": "ed57d8d336bfb2842dfd22e591359f0c559d7728",
-  "candidate_commit": "ab118d282b23cceeedc09dfda62817c50bd920e2",
-  "workflow_run_id": 45471419620,
-  "artifact": "macos-0.3.13-candidate-ab118d282b23cceeedc09dfda62817c50bd920e2",
-  "asset": "AITaskMonitor-macOS-0.3.13.dmg",
+  "production_commit": "087d9873ecd22ed7083aca9d96ff0c5f6d80fd56",
+  "candidate_commit": "087d9873ecd22ed7083aca9d96ff0c5f6d80fd56",
+  "workflow_run_id": 46335982527,
+  "artifact": "macos-0.3.14-candidate-087d9873ecd22ed7083aca9d96ff0c5f6d80fd56",
+  "asset": "AITaskMonitor-macOS-0.3.14.dmg",
   "checksum": "SHA256SUMS-macOS.txt",
-  "title": "AI Task Monitor 0.3.13 for macOS",
-  "notes": "## Что изменилось\n\n- В полном окне список помощников Codex раскрывается под активным этапом плана. Пока активного этапа нет, число помощников показывается рядом с названием задачи.\n- В компактном окне отображается число помощников без их имён и действий. Неподтверждённое состояние отмечается; счётчик может сохраняться, если источник не подтвердил закрытие помощника.\n- Обновление данных локальных Codex и Claude Code выполняется отдельно от окна. Некоторые другие проверки источников и обслуживание журнала по-прежнему могут задерживать интерфейс.\n\n## Установка\n\nСкачайте DMG и проверьте SHA-256. Приложение подписано ad hoc и не нотарифицировано Apple; Gatekeeper может предупредить или заблокировать запуск.\n\n## English\n\nThe expanded view shows Codex assistants under the active plan step; when no step is active, their count appears next to the task title. The compact view shows only the count. Unconfirmed status is marked, and a count may persist if the source does not confirm closure.\n\nLocal Codex and Claude Code reads run separately from the window. Some other source checks and journal maintenance can still delay the interface.\n\nVerify the SHA-256 checksum before installing. The app is ad-hoc signed and not notarized by Apple; Gatekeeper may warn or block it.",
+  "title": "AI Task Monitor 0.3.14 for macOS",
+  "notes": "## Что изменилось\n\n- Помощники Codex сгруппированы внутри задачи. В развёрнутом окне их список доступен у активного этапа; когда активного этапа нет, число находится рядом с названием задачи.\n- Для помощников и задачи показываются доступные сведения о работе. Последняя известная запись обозначена словом «Последнее», если её нельзя подтвердить как текущую.\n- В компактном окне показано число помощников. Положение точек и высота окна сохраняются при переключении между показанными задачами.\n- Исправлены выравнивание настроек и отображение плана; предупреждение о возможном цикле учитывает границы задач.\n- Улучшено восстановление длинных задач Codex и их последних доступных действий.\n\nЧисло помощников может сохраняться, если источник не сообщил об их закрытии. Доступность сведений зависит от источника. Первое восстановление очень длинного журнала может занять десятки секунд или больше; отдельные записи больше 8 МиБ пока не подтверждаются.\n\n## Установка\n\nСкачайте DMG и проверьте SHA-256. Приложение подписано ad hoc и не нотарифицировано Apple; Gatekeeper может предупредить или заблокировать запуск.\n\n## English\n\n- Codex assistants are grouped within their parent task. Their list is available under the active plan step, or the count appears by the task title when no step is active.\n- Available task and assistant activity is shown. A previous observation is marked “Last” when it cannot be confirmed as current.\n- The compact view shows the assistant count and keeps the dots and window height stable when switching between displayed tasks.\n- Settings alignment and plan display were refined; possible-loop detection separates task turns.\n- Recovery of long Codex tasks and their latest available activity was improved.\n\nAn assistant can remain in the count when its source does not report closure. Available details depend on the source. Initial recovery of a very long log can take tens of seconds or more; individual records larger than 8 MiB are not confirmed.\n\nVerify the SHA-256 checksum before installing. The app is ad-hoc signed and not notarized by Apple; Gatekeeper may warn or block it.",
   "screenshots": {
     "screenshots/macos-expanded-dark.png": {
       "artifact_file": "grouped-ru-dark-expanded-closed-demo-codex.png",
-      "sha256": "97a16c45317e2f44513a76975b0a9df83445eb68b50d7c6081eaa8c47cb7951c"
+      "sha256": "65fc0af01d6cbc87ae7caa07655b018449be74f79e0002baaa0d8b3a1f78227c"
     },
     "screenshots/macos-expanded-light.png": {
       "artifact_file": "grouped-ru-light-expanded-closed-demo-codex.png",
-      "sha256": "06a70a4c02ea5aee6bc14515115c2e94e0779493dfcd248b3627804d8d2c7429"
+      "sha256": "90dd7fa79063fe95af336cf76d64ba4c25fa9132954ece87c76fbb78c2377d5b"
     },
     "screenshots/macos-compact-dark.png": {
       "artifact_file": "grouped-ru-dark-compact-closed-demo-codex.png",
-      "sha256": "e81a49ac75ded6f352063f92e52bbfbe5b7a5a7b68835954af0b294925441c0c"
+      "sha256": "49766208ead2c8c279f84ec4ddc3109106ba473147d8604ade1c24bbf4157367"
     },
     "screenshots/macos-compact-light.png": {
       "artifact_file": "grouped-ru-light-compact-closed-demo-codex.png",
-      "sha256": "0cbf571a5e47e6e85651e464ec01f33e0c2a950f91bfd4e1805dae7fab2a0b28"
+      "sha256": "ec8a348ada16ec41e67d1927a9e2735976c798862a54dd66a4264286ca26e7e9"
     },
     "screenshots/macos-agents-dark.png": {
       "artifact_file": "grouped-ru-dark-expanded-open-demo-codex.png",
-      "sha256": "d8133fc68609efe16e4f2314112aab5923d39468f622949d8bbfd9c8112d1885"
+      "sha256": "f9c04cf8ab16551c27f203282d419b7b6af4fdbf0cca891eb5fd6d696c4c69f6"
     },
     "screenshots/macos-agents-light.png": {
       "artifact_file": "grouped-ru-light-expanded-open-demo-codex.png",
-      "sha256": "c31e1d1e22f8610daef34a273e65d9bb5d680db1c46f0195653cc0ea71a4b78b"
+      "sha256": "ae37c382853537db830c0f45f714f05c24604908ab093ce4ab20de16e9778fb1"
     },
     "screenshots/macos-compact-agents-dark.png": {
       "artifact_file": "grouped-ru-dark-compact-closed-no-active-codex.png",
-      "sha256": "037e5383f31b9e87a290fce88ecc89fe94f426b1f79b3fc12b8e949fc5d0eb14"
+      "sha256": "8d5878bc71f286f7594dc7d243405d2180faae51d4f07a39dcf120b843863a2e"
     },
     "screenshots/macos-compact-agents-light.png": {
       "artifact_file": "grouped-ru-light-compact-closed-no-active-codex.png",
-      "sha256": "a052cfb94848edb935849bcda1408c27e75b49f1d0233bba940274d42b34f4f9"
+      "sha256": "7e8f5dc5835d120cb101db8bc3f53eca2544608bc35404affb3025463e69f69c"
     },
     "screenshots/macos-compact-claude-dark.png": {
       "artifact_file": "grouped-ru-dark-compact-closed-demo-claude.png",
-      "sha256": "a6b49dd6aed33309f07c3d3c6680d97166b991f12a01c0f3b244ce3e90828826"
+      "sha256": "2a2ea520f1b0b0ee3f55b843475c9e42a67ac518b38c0527039f8a05f8983ada"
     },
     "screenshots/macos-compact-claude-light.png": {
       "artifact_file": "grouped-ru-light-compact-closed-demo-claude.png",
-      "sha256": "4f92d03af818b68f79924bf48d709ebe2f750935aa35932558a62def8daf8345"
+      "sha256": "2480b8fcf0c24014d6e1349e2f1be504752adfa88d71dc41e56a933180be419d"
     },
     "screenshots/macos-en-expanded-dark.png": {
       "artifact_file": "grouped-en-dark-expanded-closed-demo-codex.png",
-      "sha256": "5582eef68e151fe90e2bcc55ac67185dbafb7413613dc932d43abd95a1ec2caf"
+      "sha256": "56d6194bf1cf043de2e23c9710f335b30744b5a36f09d661055dbaa02687b88c"
     },
     "screenshots/macos-en-expanded-light.png": {
       "artifact_file": "grouped-en-light-expanded-closed-demo-codex.png",
-      "sha256": "9aa09cac5606dd7ca24ac3969baad4875aa16011bb2ce94395788674c8a8cee2"
+      "sha256": "c49e8930fa27e32a41a1ae54c637e6aa1632dd66a07a208448855965f82b16a9"
     },
     "screenshots/macos-en-compact-dark.png": {
       "artifact_file": "grouped-en-dark-compact-closed-demo-codex.png",
-      "sha256": "28796683417ed88034c85747741cd749a0c59a9442a405af969957b06c09b3b6"
+      "sha256": "e5140e4b9dc216308f34a841e49abb81c6a27fd5d6b5fc80599614b06a673fbf"
     },
     "screenshots/macos-en-compact-light.png": {
       "artifact_file": "grouped-en-light-compact-closed-demo-codex.png",
-      "sha256": "f9a0abd47013d0d63b0c74a41e121d85f5e278236b4437167f86f1d57852a603"
+      "sha256": "3b7f4285bd1a10cb6dd689dfc81aadd362afadec2886b6d50cb68f2fdb97ada0"
+    }
+  },
+  "native_screenshots": {
+    "screenshots/macos-native-expanded-dark.png": {
+      "artifact": "macos-native-window-macos-26",
+      "artifact_file": "full-tabs-dark.png",
+      "sha256": "66c2b495af7170eaf22708df719903010542ae21ce1255984ebe840a51c57c49"
+    },
+    "screenshots/macos-native-compact-plan-dark.png": {
+      "artifact": "macos-native-window-macos-26",
+      "artifact_file": "compact-plan-dark.png",
+      "sha256": "aa3075d4e03e3f4f0333000db5758661ec63b87b929fa41add2de978aebf006c"
+    },
+    "screenshots/macos-native-compact-no-plan-dark.png": {
+      "artifact": "macos-native-window-macos-26",
+      "artifact_file": "compact-no-plan-dark.png",
+      "sha256": "f21b5a402dcdc3b8aec5511c08be57f473da39c83006da5d14243e6d1fd7251f"
+    },
+    "screenshots/macos-native-settings-top-dark.png": {
+      "artifact": "macos-settings-alignment-macos-26",
+      "artifact_file": "settings-long-dark-top-native.png",
+      "sha256": "1f5ce9e92b07f3e246545ac96dbdd95cf472c011890f021266f1b44bef5c574a"
+    },
+    "screenshots/macos-native-settings-journal-dark.png": {
+      "artifact": "macos-settings-alignment-macos-26",
+      "artifact_file": "settings-long-dark-journal-native.png",
+      "sha256": "01193f695110a0b1955bdf31f021f8b4b29c96b3f643484bb701bcfb0b59129f"
+    },
+    "screenshots/macos-native-expanded-light.png": {
+      "artifact": "macos-native-window-macos-26",
+      "artifact_file": "full-tabs-light.png",
+      "sha256": "e8e2cb5c3f86f1358e3d11cbd042646479df6d0b1a1119fcdf68ae3aedbb9a62"
+    },
+    "screenshots/macos-native-compact-plan-light.png": {
+      "artifact": "macos-native-window-macos-26",
+      "artifact_file": "compact-plan-light.png",
+      "sha256": "b47cce51f7d8529473757c744d3fa94706d8b5b682893146221223f7bc65f1b5"
+    },
+    "screenshots/macos-native-compact-no-plan-light.png": {
+      "artifact": "macos-native-window-macos-26",
+      "artifact_file": "compact-no-plan-light.png",
+      "sha256": "5fb43e7b2eddbb6d8154fd4e462a94ed76548218e95e5da1bea30850c7362df5"
+    },
+    "screenshots/macos-native-settings-top-light.png": {
+      "artifact": "macos-settings-alignment-macos-26",
+      "artifact_file": "settings-long-light-top-native.png",
+      "sha256": "9ba2e614bffff1f6cd3b10b1127f5d088741862a5e4f79fd94436572d1401e53"
+    },
+    "screenshots/macos-native-settings-journal-light.png": {
+      "artifact": "macos-settings-alignment-macos-26",
+      "artifact_file": "settings-long-light-journal-native.png",
+      "sha256": "f82bb2369e5f5a4d73813e35c5883a2a9526a926da21c711d1e227a2db518d0f"
     }
   }
 }
