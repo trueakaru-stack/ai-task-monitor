@@ -122,6 +122,7 @@ struct CodexTaskReader {
     private let ambiguousRootMetadata = CodexAmbiguousRootMetadataWorker()
     private let agentProofSelection = CodexAgentProofSelection()
     private let coldTerminalCache = ColdTerminalCache()
+    private let longTurnCache = LongTurnCache()
     private let afterDiscoveryForTests: (() -> Void)?
     private let beforeTerminalRecheckForTests: (() -> Void)?
     private let afterIndexedAttributesForTests: ((String) -> Void)?
@@ -133,6 +134,7 @@ struct CodexTaskReader {
     private let beforeColdTerminalRecheckForTests: (() -> Void)?
     private let afterColdTailReadForTests: ((Int) -> Void)?
     private let afterColdProgressForTests: ((String, UInt64) -> Void)?
+    private let afterLongChunkReadForTests: ((String, Int) -> Void)?
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
@@ -144,7 +146,8 @@ struct CodexTaskReader {
          beforeSubagentMetadataLoadForTests: ((String) -> Void)? = nil,
          beforeColdTerminalRecheckForTests: (() -> Void)? = nil,
          afterColdTailReadForTests: ((Int) -> Void)? = nil,
-         afterColdProgressForTests: ((String, UInt64) -> Void)? = nil) {
+         afterColdProgressForTests: ((String, UInt64) -> Void)? = nil,
+         afterLongChunkReadForTests: ((String, Int) -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
@@ -156,6 +159,7 @@ struct CodexTaskReader {
         self.beforeColdTerminalRecheckForTests = beforeColdTerminalRecheckForTests
         self.afterColdTailReadForTests = afterColdTailReadForTests
         self.afterColdProgressForTests = afterColdProgressForTests
+        self.afterLongChunkReadForTests = afterLongChunkReadForTests
         if let codexHome {
             self.codexHome = codexHome
         } else if let configured = ProcessInfo.processInfo.environment["CODEX_HOME"], !configured.isEmpty {
@@ -228,7 +232,12 @@ struct CodexTaskReader {
             observedSince: observedSince
         )
         var recognizedUnindexedSource = false
-        for session in sessions.values {
+        // The two source classes have separate budgets so one cannot starve
+        // the other. Both loops rotate before applying their per-file quota.
+        var indexedLongTurnBudget = 8_388_608
+        var unindexedLongTurnBudget = 8_388_608
+        for sessionID in longTurnCache.ordered(Array(sessions.keys), group: 0) {
+            guard let session = sessions[sessionID] else { continue }
             let id = session.string("id")
             let title = session.string("thread_name")
             let hasTitle = !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -288,13 +297,24 @@ struct CodexTaskReader {
             var historyKnown = cached?.scannedPrior == true || cached?.state.sawStart == true || cached?.state.running == true
             var state = CodexLifecycleState.parse(tail, seed: cached?.state)
             let currentSince = previouslyObserved.contains(id) ? nil : observedSince
-            let freshEvent = currentSince.map { since in state.latestEvent.map { $0 >= since } ?? false } ?? true
             let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-            if !historyKnown && !state.sawStart && size > UInt64(tailLimit) && freshEvent {
-                if let prior = try CodexLifecycleState.previous(in: file) {
-                    state = CodexLifecycleState.parse(tail, seed: prior)
+            var longEvidence: LongTurnEvidence?
+            if !state.sawStart && size > UInt64(tailLimit) {
+                if let proof = expectedAgentStamp, proof.device == expectedStamp.device,
+                   proof.inode == expectedStamp.inode, proof.size == size,
+                   let digest = verifiedTitleHeaderDigest(file, id: id, expected: expectedStamp) {
+                    longEvidence = try? readLongTurn(file, id: id, stamp: proof, headerDigest: digest,
+                                                     budget: &indexedLongTurnBudget)
                 }
-                historyKnown = true
+                if let longEvidence {
+                    state = longEvidence.state
+                    historyKnown = true
+                } else {
+                    // Do not promote an older cached state while the range is
+                    // being checked or has just failed a rewrite check.
+                    result.isPartial = true
+                    continue
+                }
             }
             if state.sawStart { historyKnown = true }
             try? lifecycleCache.store(for: file, attributes: attributes, state: state, scannedPrior: historyKnown)
@@ -305,8 +325,9 @@ struct CodexTaskReader {
             if state.terminal {
                 // A terminal belongs to this card only when the complete
                 // tail contains a matching start and a non-error ending.
+                let longEnding = longEvidence.flatMap { $0.state.turnID == state.turnID ? $0.interrupted : nil }
                 guard !state.terminalUncertain, tail.utf8.last == 0x0a,
-                      let interrupted = Self.recoveredTerminal(in: tail, id: id, turn: state.turnID) else {
+                      let interrupted = longEnding ?? Self.recoveredTerminal(in: tail, id: id, turn: state.turnID) else {
                     result.isPartial = true
                     continue
                 }
@@ -363,7 +384,9 @@ struct CodexTaskReader {
                 continue
             }
             let steps = plan.steps
-            let activity = parseActivity(from: tail, sessionID: id, preferLatestObservation: true)
+            let tailActivity = parseActivity(from: tail, sessionID: id, preferLatestObservation: true,
+                                             verifiedTurn: longEvidence?.state.turnID)
+            let activity = tailActivity.isEmpty ? (longEvidence?.lastAvailableActivity ?? "") : tailActivity
             // Capture the title's session identity during the same source
             // read, before the asynchronous agent-link worker can lag behind.
             let titleDigest = verifiedTitleHeaderDigest(file, id: id, expected: expectedStamp)
@@ -459,7 +482,7 @@ struct CodexTaskReader {
                 updatedAt: hint.modified, isUnconfirmed: true, planConfirmed: false, titleIsFallback: !hasTitle
             ))
         }
-        for id in extra.ids {
+        for id in longTurnCache.ordered(Array(extra.ids), group: 1) {
             let available = extraFiles.didHitLimit ? extra.fastFiles : extraFiles.files
             guard let file = available[id] else { continue }
             do {
@@ -480,12 +503,18 @@ struct CodexTaskReader {
                     case .unknown: result.isPartial = true; continue
                     }
                 }
-                let state = CodexLifecycleState.parse(record.tail)
+                var state = CodexLifecycleState.parse(record.tail)
+                var longEvidence: LongTurnEvidence?
                 // A bounded tail without its start cannot establish which turn a
                 // later event belongs to. Keep the existing card uncertain.
                 if record.truncated && !state.sawStart {
-                    result.isPartial = true
-                    continue
+                    let proof = AgentProofStamp(device: record.device, inode: record.inode, size: record.size,
+                        modifiedSeconds: record.modifiedSeconds, modifiedNanoseconds: record.modifiedNanoseconds,
+                        changedSeconds: record.changedSeconds, changedNanoseconds: record.changedNanoseconds)
+                    longEvidence = try? readLongTurn(file, id: id, stamp: proof, headerDigest: record.headerDigest,
+                                                     budget: &unindexedLongTurnBudget)
+                    guard let longEvidence else { result.isPartial = true; continue }
+                    state = longEvidence.state
                 }
                 if state.terminal {
                     // A partial filename scan may have missed a competing
@@ -503,8 +532,9 @@ struct CodexTaskReader {
                             continue
                         }
                     }
+                    let longEnding = longEvidence.flatMap { $0.state.turnID == state.turnID ? $0.interrupted : nil }
                     guard state.sawStart, !state.terminalUncertain, record.tail.utf8.last == 0x0a,
-                          let interrupted = Self.recoveredTerminal(in: record.tail, id: id, turn: state.turnID) else {
+                          let interrupted = longEnding ?? Self.recoveredTerminal(in: record.tail, id: id, turn: state.turnID) else {
                         result.isPartial = true
                         continue
                     }
@@ -547,7 +577,9 @@ struct CodexTaskReader {
                 }
                 let plan = CodexPlanParser.parse(record.tail)
                 let steps = plan.steps
-                let detail = parseActivity(from: record.tail, sessionID: id, preferLatestObservation: true)
+                let tailActivity = parseActivity(from: record.tail, sessionID: id, preferLatestObservation: true,
+                                                 verifiedTurn: longEvidence?.state.turnID)
+                let detail = tailActivity.isEmpty ? (longEvidence?.lastAvailableActivity ?? "") : tailActivity
                 let candidateDigest = verifiedTitleHeaderDigest(file, id: id, expected: stamp)
                 let titleDigest = candidateDigest == record.headerDigest && unindexedFileUnchanged(record, at: file)
                     ? candidateDigest : nil
@@ -926,7 +958,8 @@ struct CodexTaskReader {
         CodexPlanParser.parse(tail).steps
     }
 
-    func parseActivity(from tail: String, sessionID: String? = nil, preferLatestObservation: Bool = false) -> String {
+    func parseActivity(from tail: String, sessionID: String? = nil, preferLatestObservation: Bool = false,
+                       verifiedTurn: String? = nil) -> String {
         func decodedJSONContains(_ line: Substring, _ value: String) -> Bool {
             guard line.contains("\\u"), let record = FileHelpers.jsonObject(line) else { return false }
             var pending: [Any] = [record]
@@ -956,8 +989,11 @@ struct CodexTaskReader {
         var seenFigmaIDs: Set<String> = []
         var completedFigmaDescriptions: [String: String] = [:]
         var figmaTrackingReliable = true
-        var turnID = ""
-        var hasVisibleTurnStart = false
+        // A seed is supplied only after the complete earlier range has been
+        // checked for this session and turn. Open calls cannot be promoted on
+        // the basis of an incomplete earlier call-ID history.
+        var turnID = verifiedTurn ?? ""
+        var hasVisibleTurnStart = !turnID.isEmpty && sessionID?.isEmpty == false
         var turnStartIndex: Int?
         var activeCalls: [String: (title: String, order: Int, index: Int)] = [:]
         var latestCompletedCall: (title: String, index: Int)?
@@ -1536,8 +1572,8 @@ struct CodexTaskReader {
         case unconfirmable
     }
 
-    /// A bounded, forward-only scan of one unchanged file. Only the partial
-    /// line and lifecycle fields survive a pass; other record content does not.
+    /// A bounded, forward-only scan. Cold terminal proofs retain no activity;
+    /// long live-turn scans may retain one bounded, explicitly observed label.
     private struct ColdTerminalProgress {
         var offset: UInt64 = 0
         private var line = Data()
@@ -1549,15 +1585,109 @@ struct CodexTaskReader {
         private var outcome: Bool?
         private var sawTerminal = false
         private var inconsistent = false
-        private let maximumLineBytes = 1_048_576
+        private let maximumLineBytes: Int
+        private let captureActivity: Bool
+        private(set) var lastAvailableActivity: String?
+        private var lastActivityIsFigma = false
+        private var seenFigmaIDs: [Data: Data] = [:]
+        private var figmaTrackingReliable = true
 
-        init() {}
-        var retainedBytes: Int { line.count }
+        init(maximumLineBytes: Int = 1_048_576, captureActivity: Bool = false) {
+            self.maximumLineBytes = maximumLineBytes
+            self.captureActivity = captureActivity
+        }
+        var retainedBytes: Int { line.count + (lastAvailableActivity?.utf8.count ?? 0) + seenFigmaIDs.count * 96 }
+        var hasConsistentTurn: Bool { !inconsistent && !currentTurn.isEmpty && currentTurn == targetTurn }
+        var localizedActivity: String? {
+            guard let value = lastAvailableActivity else { return nil }
+            return lastActivityIsFigma ? tr("Действие в Figma: ", "Figma action: ") + value : value
+        }
 
         private mutating func invalidate() {
             // Preserve whether this turn ID already ended: a damaged record
             // must not make a reused ID look like a fresh, provable turn.
             state = CodexLifecycleState(); currentTurn = ""; outcome = nil; uncertain = true
+            lastAvailableActivity = nil; lastActivityIsFigma = false
+            seenFigmaIDs.removeAll(); figmaTrackingReliable = false
+        }
+
+        private mutating func observe(_ record: [String: Any], payload: [String: Any], id: String) {
+            guard captureActivity, state.running, hasConsistentTurn else { return }
+            let threadMatches = payload["thread_id"] == nil || (payload["thread_id"] as? String) == id
+            let turnMatches = payload["turn_id"] == nil || (payload["turn_id"] as? String) == currentTurn
+            guard threadMatches, turnMatches else { return }
+            let recordType = record.string("type")
+            let kind = payload.string("type")
+            var summary = ""
+            var commentary = ""
+            if recordType == "event_msg", kind == "agent_reasoning" {
+                summary = payload.string("text")
+            } else if recordType == "response_item", kind == "reasoning" {
+                for part in payload.array("summary") where part.string("type") == "summary_text" {
+                    let value = part.string("text")
+                    if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { summary = value }
+                }
+            } else if recordType == "event_msg", kind == "agent_message", payload.string("phase") == "commentary" {
+                commentary = payload.string("message")
+            } else if recordType == "response_item", kind == "message", payload.string("phase") == "commentary",
+                      payload.string("role") == "assistant" {
+                for part in payload.array("content") where part.string("type") == "output_text" {
+                    let value = part.string("text")
+                    if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { commentary = value }
+                }
+            } else if recordType == "event_msg", kind == "item_completed",
+                      payload.string("thread_id") == id, payload.string("turn_id") == currentTurn,
+                      let item = payload.object("item") {
+                if item.string("type") == "Reasoning" {
+                    for value in (item["summary_text"] as? [String] ?? []) where !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { summary = value }
+                } else if item.string("type") == "AgentMessage", item.string("phase") == "commentary" {
+                    for part in item.array("content") where part.string("type") == "Text" {
+                        let value = part.string("text")
+                        if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { commentary = value }
+                    }
+                } else if item.string("type") == "McpToolCall", item.string("server") == "codex_apps",
+                          item.string("tool") == "figma.use_figma", figmaTrackingReliable {
+                    let itemID = item.string("id")
+                    let validID = !itemID.isEmpty && itemID.utf8.count <= 256 && itemID.utf8.allSatisfy {
+                        (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+                    }
+                    if validID {
+                        let key = Data(SHA256.hash(data: Data(itemID.utf8)))
+                        let result = item.object("result")
+                        let errorFlag = result?["isError"]
+                        let successful = (item["result"] == nil || result != nil) &&
+                            (errorFlag == nil || (errorFlag as? Bool) == false)
+                        let raw = item.object("arguments")?["description"] as? String
+                        let clean = raw.map { $0.utf16.count <= 4_096 ? FileHelpers.normalized($0, limit: 600) : "" } ?? ""
+                        let completed = item.string("status") == "completed" &&
+                            (item["error"] == nil || item["error"] is NSNull) && successful && !clean.isEmpty
+                        let descriptionHash = completed ? Data(SHA256.hash(data: Data(clean.utf8))) : Data()
+                        if let earlier = seenFigmaIDs[key] {
+                            if (!completed || earlier != descriptionHash) && lastActivityIsFigma {
+                                lastAvailableActivity = nil; lastActivityIsFigma = false
+                            }
+                        } else if seenFigmaIDs.count >= 4_096 {
+                            figmaTrackingReliable = false; seenFigmaIDs.removeAll()
+                            if lastActivityIsFigma { lastAvailableActivity = nil; lastActivityIsFigma = false }
+                        } else {
+                            seenFigmaIDs[key] = descriptionHash
+                            if completed { lastAvailableActivity = clean; lastActivityIsFigma = true }
+                        }
+                    }
+                }
+            }
+            if !summary.isEmpty {
+                let first = summary.split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+                var value = first
+                if first.hasPrefix("**"), let end = first.dropFirst(2).range(of: "**") {
+                    value = String(first.dropFirst(2)[..<end.lowerBound])
+                }
+                let clean = FileHelpers.normalized(value, limit: 600)
+                if !clean.isEmpty { lastAvailableActivity = clean; lastActivityIsFigma = false }
+            }
+            let cleanCommentary = FileHelpers.normalized(commentary, limit: 600)
+            if !cleanCommentary.isEmpty { lastAvailableActivity = cleanCommentary; lastActivityIsFigma = false }
         }
 
         private mutating func accept(_ bytes: Data, id: String) {
@@ -1566,7 +1696,17 @@ struct CodexTaskReader {
                   let payload = record.object("payload") else { invalidate(); return }
             // Ambiguous lifecycle fields must never prove a closure. The
             // existing strict parser also enforces a bounded JSON record.
-            guard CodexUniqueJSONKeys.accepts(bytes, maximumBytes: 1_048_576) else { invalidate(); return }
+            guard CodexUniqueJSONKeys.accepts(bytes, maximumBytes: maximumLineBytes) else { invalidate(); return }
+            if record.string("type") == "response_item", state.running {
+                let threadMatches = payload["thread_id"] == nil || (payload["thread_id"] as? String) == id
+                let turnMatches = payload["turn_id"] == nil || (payload["turn_id"] as? String) == state.turnID
+                if threadMatches && turnMatches,
+                   let date = FileHelpers.isoDate(record["timestamp"]) {
+                    if state.latestEvent.map({ date > $0 }) ?? true { state.latestEvent = date }
+                    if state.lastActiveEvent.map({ date > $0 }) ?? true { state.lastActiveEvent = date }
+                }
+                observe(record, payload: payload, id: id)
+            }
             guard record.string("type") == "event_msg" else { return }
             if let thread = payload["thread_id"], (thread as? String) != id { invalidate(); return }
             let type = payload.string("type")
@@ -1577,6 +1717,8 @@ struct CodexTaskReader {
                 if turn == targetTurn && sawTerminal { inconsistent = true }
                 else if turn != targetTurn { sawTerminal = false; inconsistent = false }
                 targetTurn = turn; currentTurn = validDate ? turn : ""; outcome = nil; uncertain = false
+                lastAvailableActivity = nil; lastActivityIsFigma = false
+                seenFigmaIDs.removeAll(); figmaTrackingReliable = true
             } else if ["task_complete", "turn_complete", "turn_aborted"].contains(type),
                       !turn.isEmpty, currentTurn == targetTurn, turn == targetTurn, validDate {
                 let hasError = payload["error"] != nil && !(payload["error"] is NSNull)
@@ -1586,6 +1728,7 @@ struct CodexTaskReader {
                 sawTerminal = true; outcome = next
             }
             state.consume(record)
+            observe(record, payload: payload, id: id)
         }
 
         mutating func append(_ data: Data, id: String) {
@@ -1675,6 +1818,254 @@ struct CodexTaskReader {
         }
     }
 
+    private struct LongTurnEvidence {
+        let state: CodexLifecycleState
+        let interrupted: Bool?
+        let lastAvailableActivity: String?
+    }
+
+    /// Searches backward from the end and then verifies the selected chunks
+    /// while parsing them forward. Later appends are read in order; periodic
+    /// hash passes detect a rewrite of an already observed range.
+    /// This relies on the normal append-only rollout convention between checks.
+    private final class LongTurnCache {
+        private struct Segment {
+            let offset: UInt64
+            let count: Int
+            let digest: Data
+        }
+
+        private final class Entry {
+            let path: String
+            let device: UInt64
+            let inode: UInt64
+            let headerDigest: Data
+            let initialSize: UInt64
+            var lastStamp: AgentProofStamp
+            var progress = ColdTerminalProgress(maximumLineBytes: 8_388_608, captureActivity: true)
+            var searchOffset: UInt64
+            var searchSuffix = Data()
+            var discarding = false
+            var exhausted = false
+            var segments: [Segment] = []
+            var replayIndex = -1
+            var verifiedStart: UInt64 = 0
+            var offset: UInt64 = 0
+            var hash = SHA256()
+            var checkHash = SHA256()
+            var checkOffset: UInt64 = 0
+            var checkLimit: UInt64 = 0
+            var checkDigest: Data?
+            var verified = false
+            var initialCheckComplete = false
+            var changedDuringProof = false
+            var access: UInt64 = 0
+
+            init(file: URL, stamp: AgentProofStamp, headerDigest: Data) {
+                path = file.standardizedFileURL.path
+                device = stamp.device
+                inode = stamp.inode
+                self.headerDigest = headerDigest
+                initialSize = stamp.size
+                searchOffset = stamp.size
+                lastStamp = stamp
+            }
+
+            var retainedBytes: Int {
+                progress.retainedBytes + searchSuffix.count + segments.count * 96
+            }
+        }
+
+        private let lock = NSLock()
+        private var entries: [String: Entry] = [:]
+        private var clock: UInt64 = 0
+        private var rotations = [0, 0]
+
+        func ordered(_ ids: [String], group: Int) -> [String] {
+            lock.lock(); defer { lock.unlock() }
+            let sorted = ids.sorted()
+            guard !sorted.isEmpty, rotations.indices.contains(group) else { return sorted }
+            let start = rotations[group] % sorted.count
+            rotations[group] = (start + 1) % sorted.count
+            return Array(sorted[start...]) + Array(sorted[..<start])
+        }
+
+        private func digest(_ hash: SHA256) -> Data {
+            var copy = hash
+            return Data(copy.finalize())
+        }
+
+        private func isStart(_ bytes: Data, id: String) -> Bool {
+            guard !bytes.isEmpty, bytes.count <= 8_388_608,
+                  let text = String(data: bytes, encoding: .utf8), text.contains("\"event_msg\""),
+                  text.contains("task_started") || text.contains("turn_started"),
+                  CodexUniqueJSONKeys.accepts(bytes, maximumBytes: 8_388_608),
+                  let record = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
+                  record.string("type") == "event_msg", let payload = record.object("payload"),
+                  ["task_started", "turn_started"].contains(payload.string("type")),
+                  !payload.string("turn_id").isEmpty, FileHelpers.isoDate(record["timestamp"]) != nil else { return false }
+            return payload["thread_id"] == nil || (payload["thread_id"] as? String) == id
+        }
+
+        private func findStart(in part: Data, at start: UInt64, entry: Entry, id: String) -> Bool {
+            var combined = part
+            if !entry.discarding { combined.append(entry.searchSuffix) }
+            let bytes = [UInt8](combined)
+            var end = bytes.count
+            var foundNewline = false
+            for index in bytes.indices.reversed() where bytes[index] == 0x0a {
+                foundNewline = true
+                if entry.discarding { entry.discarding = false }
+                else if isStart(Data(bytes[(index + 1)..<end]), id: id) { return true }
+                end = index
+            }
+            if start == 0 {
+                if !entry.discarding, isStart(Data(bytes[0..<end]), id: id) { return true }
+                entry.exhausted = true
+                entry.searchSuffix.removeAll(keepingCapacity: false)
+                entry.segments.removeAll(keepingCapacity: false)
+                return false
+            }
+            if entry.discarding && !foundNewline {
+                entry.searchSuffix.removeAll(keepingCapacity: false)
+            } else if end > 8_388_608 {
+                entry.searchSuffix.removeAll(keepingCapacity: false)
+                entry.discarding = true
+            } else {
+                entry.searchSuffix = Data(bytes[0..<end])
+            }
+            return false
+        }
+
+        func advance(id: String, file: URL, stamp: AgentProofStamp, headerDigest: Data,
+                     budget: inout Int, read: (UInt64, Int) throws -> Data) throws -> LongTurnEvidence? {
+            lock.lock(); defer { lock.unlock() }
+            guard headerDigest.count == 32 else { entries.removeValue(forKey: id); return nil }
+            var entry = entries[id]
+            if let old = entry,
+               (old.path != file.standardizedFileURL.path || old.device != stamp.device ||
+                old.inode != stamp.inode || old.headerDigest != headerDigest ||
+                stamp.size < old.lastStamp.size || stamp.size < old.offset ||
+                (old.exhausted && stamp.size > old.initialSize) ||
+                (stamp.size == old.lastStamp.size && stamp != old.lastStamp)) {
+                entries.removeValue(forKey: id)
+                entry = nil
+            }
+            if entry == nil {
+                if entries.count >= 256, let oldest = entries.min(by: { $0.value.access < $1.value.access })?.key {
+                    entries.removeValue(forKey: oldest)
+                }
+                entry = Entry(file: file, stamp: stamp, headerDigest: headerDigest)
+                entries[id] = entry
+            }
+            guard let current = entry else { return nil }
+            clock &+= 1
+            current.access = clock
+            if !current.verified && stamp != current.lastStamp { current.changedDuringProof = true }
+            current.lastStamp = stamp
+            var quota = min(budget, 4_194_304)
+
+            func readPart(offset: UInt64, limit: UInt64, allowance: Int) throws -> Data? {
+                guard offset < limit, quota > 0, allowance > 0 else { return nil }
+                let count = Int(min(UInt64(min(min(quota, allowance), 262_144)), limit - offset))
+                quota -= count
+                budget -= count
+                let bytes = try read(offset, count)
+                guard bytes.count == count else { throw CocoaError(.fileReadUnknown) }
+                return bytes
+            }
+
+            if !current.verified {
+                while !current.exhausted && current.replayIndex < 0 && current.searchOffset > 0 && quota > 0 {
+                    guard current.segments.count < 32_768 else {
+                        entries.removeValue(forKey: id)
+                        return nil
+                    }
+                    let count = Int(min(UInt64(min(quota, 262_144)), current.searchOffset))
+                    let start = current.searchOffset - UInt64(count)
+                    guard let part = try readPart(offset: start, limit: current.searchOffset, allowance: count) else { break }
+                    current.segments.append(Segment(offset: start, count: part.count,
+                                                    digest: Data(SHA256.hash(data: part))))
+                    current.searchOffset = start
+                    if findStart(in: part, at: start, entry: current, id: id) {
+                        current.replayIndex = current.segments.count - 1
+                        current.verifiedStart = start
+                        current.offset = start
+                        current.searchSuffix.removeAll(keepingCapacity: false)
+                    }
+                }
+                while current.replayIndex >= 0 {
+                    let segment = current.segments[current.replayIndex]
+                    guard quota >= segment.count,
+                          let part = try readPart(offset: segment.offset,
+                            limit: segment.offset + UInt64(segment.count), allowance: segment.count) else { break }
+                    guard segment.offset == current.offset, Data(SHA256.hash(data: part)) == segment.digest else {
+                        entries.removeValue(forKey: id)
+                        return nil
+                    }
+                    current.hash.update(data: part)
+                    current.progress.append(part, id: id)
+                    current.offset += UInt64(part.count)
+                    current.replayIndex -= 1
+                    if current.replayIndex < 0 {
+                        current.verified = true
+                        // If the full file stamp stayed unchanged, the replay
+                        // already rechecked one stable snapshot. Appends while
+                        // proving it require one more pass over the range.
+                        current.initialCheckComplete = !current.changedDuringProof
+                        current.segments.removeAll(keepingCapacity: false)
+                    }
+                }
+            } else {
+                // A fixed-size periodic pass checks previously read bytes even
+                // while the live writer appends more data to the file.
+                if current.checkDigest == nil {
+                    current.checkLimit = current.offset
+                    current.checkOffset = current.verifiedStart
+                    current.checkHash = SHA256()
+                    current.checkDigest = digest(current.hash)
+                }
+                var checkAllowance = current.initialCheckComplete ? min(quota, 1_048_576) : quota
+                while current.checkOffset < current.checkLimit,
+                      let part = try readPart(offset: current.checkOffset, limit: current.checkLimit, allowance: checkAllowance) {
+                    current.checkHash.update(data: part)
+                    current.checkOffset += UInt64(part.count)
+                    checkAllowance -= part.count
+                }
+                if current.checkOffset == current.checkLimit {
+                    guard let expected = current.checkDigest, digest(current.checkHash) == expected else {
+                        entries.removeValue(forKey: id)
+                        return nil
+                    }
+                    current.checkDigest = nil
+                    current.initialCheckComplete = true
+                }
+            }
+
+            if current.verified && current.initialCheckComplete {
+                while current.offset < stamp.size,
+                      let part = try readPart(offset: current.offset, limit: stamp.size, allowance: quota) {
+                    current.hash.update(data: part)
+                    current.progress.append(part, id: id)
+                    current.offset += UInt64(part.count)
+                }
+            }
+            var retained = entries.values.reduce(0) { $0 + $1.retainedBytes }
+            while retained > 33_554_432,
+                  let oldest = entries.filter({ $0.key != id && $0.value.retainedBytes > 0 })
+                    .min(by: { $0.value.access < $1.value.access }) {
+                retained -= oldest.value.retainedBytes
+                entries.removeValue(forKey: oldest.key)
+            }
+            guard current.verified, current.initialCheckComplete, current.offset == stamp.size,
+                  current.progress.hasConsistentTurn,
+                  case let .parsed(state, interrupted) = current.progress.result(),
+                  state.sawStart, !state.turnID.isEmpty else { return nil }
+            return LongTurnEvidence(state: state, interrupted: interrupted,
+                                    lastAvailableActivity: current.progress.localizedActivity)
+        }
+    }
+
     private struct AgentProofRead: Equatable {
         let identity: CodexVerifiedAgentIdentity
         let stamp: AgentProofStamp
@@ -1723,6 +2114,27 @@ struct CodexTaskReader {
             throw CocoaError(.fileReadUnknown)
         }
         return data
+    }
+
+    private func readLongTurn(_ file: URL, id: String, stamp: AgentProofStamp,
+                              headerDigest: Data, budget: inout Int) throws -> LongTurnEvidence? {
+        func headerMatches() -> Bool {
+            guard let attributes = try? fileManager.attributesOfItem(atPath: file.path),
+                  let visible = CodexSubagentMetadataWorker.Stamp(attributes),
+                  visible.device == stamp.device, visible.inode == stamp.inode, visible.size == stamp.size,
+                  verifiedTitleHeaderDigest(file, id: id, expected: visible) == headerDigest,
+                  (try? agentProofStamp(file)) == stamp else { return false }
+            return true
+        }
+        guard headerMatches() else { return nil }
+        let evidence = try longTurnCache.advance(id: id, file: file, stamp: stamp,
+            headerDigest: headerDigest, budget: &budget) { offset, count in
+                let part = try readColdChunk(file, expected: stamp, offset: offset, maximumBytes: count)
+                afterLongChunkReadForTests?(id, part.count)
+                return part
+            }
+        guard headerMatches() else { return nil }
+        return evidence
     }
 
     private func readFreshAgentProof(_ candidate: AgentProofCandidate,

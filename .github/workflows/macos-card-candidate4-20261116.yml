@@ -471,6 +471,16 @@ jobs:
             if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo "Codex test skipped: $method" >&2; exit 1; fi
             grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
           done < "$methods"
+      - name: Verify long Codex turns
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
+          log="$AITM_TEST_TASK_ROOT/codex-long-turn.log"
+          AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CodexLongTurnTests "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
+          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo 'Long-turn tests were skipped.' >&2; exit 1; fi
+          grep -Eq 'Executed 3 tests?, with 0 failures' "$log"
       - name: Verify synthetic Claude recovery
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.socket_guard.outcome == 'success' }}
         shell: bash

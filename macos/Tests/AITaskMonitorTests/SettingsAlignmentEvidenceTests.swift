@@ -153,6 +153,7 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
                                 config.width = max(1, Int(window.frame.width * scale))
                                 config.height = max(1, Int(window.frame.height * scale))
                                 config.showsCursor = false
+                                config.ignoreShadowsSingleWindow = true
                                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                                 let native = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
                                 try codexAtomicFixtureWrite(native, to: output.appendingPathComponent("\(screenshotName)-native.png"))
@@ -232,6 +233,7 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
                             config.width = max(1, Int(window.frame.width * scale))
                             config.height = max(1, Int(window.frame.height * scale))
                             config.showsCursor = false
+                            config.ignoreShadowsSingleWindow = true
                             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                             let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
                             try codexAtomicFixtureWrite(png, to: output.appendingPathComponent(

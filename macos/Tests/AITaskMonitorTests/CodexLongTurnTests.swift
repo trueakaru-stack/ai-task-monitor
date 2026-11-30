@@ -4,7 +4,7 @@ import XCTest
 
 final class CodexLongTurnTests: XCTestCase {
     func testLongPlanSurvivesAndContinuationIsUnconfirmed() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-plan-\(UUID().uuidString)")
+        let root = try codexSyntheticDirectory(prefix: "aitm-plan-")
         let sessions = root.appendingPathComponent("sessions", isDirectory: true)
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -18,11 +18,18 @@ final class CodexLongTurnTests: XCTestCase {
             let input = String(decoding: try JSONSerialization.data(withJSONObject: ["plan": [["step": title, "status": "in_progress"]]]), as: UTF8.self)
             return try event(["type": "response_item", "payload": ["type": "function_call", "name": "update_plan", "arguments": input]])
         }
-        let start = try event(["type": "event_msg", "payload": ["type": "task_started", "turn_id": "one"]])
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let header = try event(["type": "session_meta", "payload": ["id": "019127f4-35ae-7c73-9e72-a10123456001", "source": "cli", "thread_source": "user"]])
+        let start = try event(["timestamp": timestamp, "type": "event_msg", "payload": ["type": "task_started", "turn_id": "one"]])
         let filler = #"{"type":"response_item","payload":{"text":"\#(String(repeating: "x", count: 65_536))"}}"# + "\n"
-        try Data((start + plan("First synthetic plan") + String(repeating: filler, count: 66)).utf8).write(to: file)
+        try Data((header + start + plan("First synthetic plan") + String(repeating: filler, count: 66)).utf8).write(to: file)
         let reader = CodexTaskReader(codexHome: root)
-        var task = try XCTUnwrap(reader.readTasks().first)
+        var found: MonitoredTask?
+        for _ in 0..<20 {
+            found = reader.readTasks().first
+            if found != nil { break }
+        }
+        var task = try XCTUnwrap(found)
         XCTAssertEqual(task.steps.map(\.title), ["First synthetic plan"])
         XCTAssertTrue(task.planConfirmed)
         let append = try FileHandle(forWritingTo: file)
@@ -39,12 +46,12 @@ final class CodexLongTurnTests: XCTestCase {
         task = try XCTUnwrap(reader.readTasks().first)
         XCTAssertEqual(task.steps.map(\.title), ["Second synthetic plan"])
         XCTAssertTrue(task.planConfirmed)
-        try Data(start.utf8).write(to: file)
+        try Data((header + start).utf8).write(to: file)
         XCTAssertTrue(try XCTUnwrap(reader.readTasks().first).steps.isEmpty)
     }
 
     func testActiveSessionOutsideIndexTailRemainsVisibleAndCacheInvalidates() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-index-\(UUID().uuidString)")
+        let root = try codexSyntheticDirectory(prefix: "aitm-index-")
         let sessions = root.appendingPathComponent("sessions", isDirectory: true)
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -63,7 +70,7 @@ final class CodexLongTurnTests: XCTestCase {
     }
 
     func testLongTurnsRecoverBoundariesWithoutRevivingOldTasks() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-long-turn-\(UUID().uuidString)")
+        let root = try codexSyntheticDirectory(prefix: "aitm-long-turn-")
         let sessions = root.appendingPathComponent("sessions", isDirectory: true)
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -88,7 +95,8 @@ final class CodexLongTurnTests: XCTestCase {
 
         func url(_ id: String) -> URL { sessions.appendingPathComponent("rollout-2026-11-09T10-00-00-\(id).jsonl") }
         func create(_ id: String, _ markers: [String], _ padding: String, _ event: String) throws {
-            let value = markers.joined(separator: "\n") + "\n" + padding + event + "\n"
+            let header = #"{"type":"session_meta","payload":{"id":"\#(id)","source":"cli","thread_source":"user"}}"# + "\n"
+            let value = header + markers.joined(separator: "\n") + "\n" + padding + event + "\n"
             try Data(value.utf8).write(to: url(id))
         }
         try create("019127f4-35ae-7c73-9e72-a10123456004", [start], filler, recentEvent)
@@ -100,6 +108,10 @@ final class CodexLongTurnTests: XCTestCase {
 
         let reader = CodexTaskReader(codexHome: root)
         var snapshot = try reader.readSnapshot(now: now, observedSince: since)
+        for _ in 0..<20 {
+            if snapshot.tasks.count == 3 && snapshot.terminalIDs.contains("019127f4-35ae-7c73-9e72-a10123456005") { break }
+            snapshot = try reader.readSnapshot(now: now, observedSince: since)
+        }
         XCTAssertEqual(Set(snapshot.tasks.map(\.id)), Set(["019127f4-35ae-7c73-9e72-a10123456004", "019127f4-35ae-7c73-9e72-a10123456006", "019127f4-35ae-7c73-9e72-a10123456007"]))
         XCTAssertTrue(snapshot.terminalIDs.contains("019127f4-35ae-7c73-9e72-a10123456005"))
         XCTAssertFalse(snapshot.tasks.contains { $0.id == "019127f4-35ae-7c73-9e72-a10123456003" || $0.id == "019127f4-35ae-7c73-9e72-a10123456008" })
@@ -117,6 +129,10 @@ final class CodexLongTurnTests: XCTestCase {
         try burst.write(contentsOf: Data((completed + "\n" + filler + recentEvent + "\n").utf8))
         try burst.close()
         snapshot = try reader.readSnapshot(now: now, observedSince: since, previouslyObserved: ["019127f4-35ae-7c73-9e72-a10123456004", "019127f4-35ae-7c73-9e72-a10123456006", "019127f4-35ae-7c73-9e72-a10123456007"])
+        for _ in 0..<20 {
+            if snapshot.terminalIDs.contains("019127f4-35ae-7c73-9e72-a10123456004") { break }
+            snapshot = try reader.readSnapshot(now: now, observedSince: since, previouslyObserved: ["019127f4-35ae-7c73-9e72-a10123456004", "019127f4-35ae-7c73-9e72-a10123456006", "019127f4-35ae-7c73-9e72-a10123456007"])
+        }
         XCTAssertFalse(snapshot.tasks.contains { $0.id == "019127f4-35ae-7c73-9e72-a10123456004" })
         XCTAssertTrue(snapshot.terminalIDs.contains("019127f4-35ae-7c73-9e72-a10123456004"))
 
@@ -125,6 +141,10 @@ final class CodexLongTurnTests: XCTestCase {
         try resumed.write(contentsOf: Data((start + "\n" + filler + recentEvent + "\n").utf8))
         try resumed.close()
         snapshot = try reader.readSnapshot(now: now, observedSince: since)
+        for _ in 0..<20 {
+            if snapshot.tasks.contains(where: { $0.id == "019127f4-35ae-7c73-9e72-a10123456008" }) { break }
+            snapshot = try reader.readSnapshot(now: now, observedSince: since)
+        }
         XCTAssertTrue(snapshot.tasks.contains { $0.id == "019127f4-35ae-7c73-9e72-a10123456008" })
     }
 }

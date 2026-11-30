@@ -1285,6 +1285,381 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("session_index.jsonl").path))
     }
 
+    private func appendLongTurnFiller(to file: URL, lines: Int) throws {
+        let text = String(repeating: "x", count: 65_536)
+        let line = #"{"type":"response_item","payload":{"type":"message","text":"\#(text)"}}"# + "\n"
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        let bytes = Data(line.utf8)
+        for _ in 0..<lines { try handle.write(contentsOf: bytes) }
+    }
+
+    func testLongIndexedTurnEventuallyShowsRecentActivity() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        let reader = CodexTaskReader(codexHome: root)
+        XCTAssertNotNil(try reader.readSnapshot(observedSince: observedSince).tasks.first { $0.id == first })
+        try appendLongTurnFiller(to: file, lines: 80)
+        try append("agent_reasoning", to: file)
+        var result: MonitoredTask?
+        for _ in 0..<20 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+            if let task = snapshot.tasks.first(where: { $0.id == first }), task.displayedActivity == "Last: Synthetic detail" {
+                result = task
+                break
+            }
+        }
+        XCTAssertEqual(result?.title, "Indexed synthetic task")
+        XCTAssertEqual(result?.startKey, "turn:fixture-turn")
+    }
+
+    func testLongTurnKeepsLastSummaryBeforeLargeOpaqueRecord() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        try append("agent_reasoning", to: file)
+        let large: [String: Any] = ["type": "response_item", "payload": [
+            "type": "function_call_output", "call_id": "synthetic-large-output",
+            "output": String(repeating: "x", count: 4_980_736)
+        ]]
+        var bytes = try JSONSerialization.data(withJSONObject: large)
+        bytes.append(0x0a)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: bytes)
+        try handle.close()
+        let reader = CodexTaskReader(codexHome: root)
+        var found: MonitoredTask?
+        for _ in 0..<20 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            if let task = snapshot.tasks.first(where: { $0.id == first }) { found = task; break }
+        }
+        XCTAssertEqual(found?.displayedActivity, "Last: Synthetic detail")
+        XCTAssertEqual(found?.startKey, "turn:fixture-turn")
+    }
+
+    func testLongTurnKeepsLocalizedFigmaActionBeforeLargeRecord() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        let action: [String: Any] = ["type": "event_msg", "payload": [
+            "type": "item_completed", "thread_id": first, "turn_id": "fixture-turn", "item": [
+                "id": "synthetic-figma", "type": "McpToolCall", "server": "codex_apps", "tool": "figma.use_figma",
+                "status": "completed", "arguments": ["description": "Updated Figma"], "result": ["isError": false]
+            ]
+        ]]
+        let large: [String: Any] = ["type": "response_item", "payload": [
+            "type": "function_call_output", "call_id": "synthetic-large-output",
+            "output": String(repeating: "x", count: 4_980_736)
+        ]]
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        for record in [action, large] {
+            var bytes = try JSONSerialization.data(withJSONObject: record)
+            bytes.append(0x0a)
+            try handle.write(contentsOf: bytes)
+        }
+        try handle.close()
+        let reader = CodexTaskReader(codexHome: root)
+        var found: MonitoredTask?
+        for _ in 0..<20 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            if let task = snapshot.tasks.first(where: { $0.id == first }) { found = task; break }
+        }
+        XCTAssertEqual(found?.displayedActivity, "Last: Figma action: Updated Figma")
+        AppLanguage.previewOverride = .ru
+        let reread = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+        XCTAssertEqual(reread.tasks.first(where: { $0.id == first })?.displayedActivity,
+                       "Последнее: Действие в Figma: Updated Figma")
+    }
+
+    func testLargeHistoryFindsRecentTurnFromEndWithBoundedReads() throws {
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        try appendLongTurnFiller(to: file, lines: 1_024)
+        try append("task_complete", to: file)
+        let handle = try FileHandle(forWritingTo: file)
+        let turnBoundary = try handle.seekToEnd()
+        try handle.close()
+        try append("task_started", to: file, turn: "recent-turn")
+        try appendLongTurnFiller(to: file, lines: 464)
+        try append("agent_reasoning", to: file, turn: "recent-turn")
+        let fileSize = try XCTUnwrap((FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.uint64Value)
+        var bytesRead = 0
+        let reader = CodexTaskReader(codexHome: root, afterLongChunkReadForTests: { _, count in bytesRead += count })
+        let started = ProcessInfo.processInfo.systemUptime
+        var found: MonitoredTask?
+        for _ in 0..<32 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            if let task = snapshot.tasks.first(where: { $0.id == first }) { found = task; break }
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - started
+        print("Synthetic long-turn: file=\(fileSize) bytes, current=\(fileSize - turnBoundary) bytes, scanned=\(bytesRead) bytes, elapsed=\(elapsed) seconds")
+        XCTAssertEqual(found?.startKey, "turn:recent-turn")
+        XCTAssertEqual(found?.lastKnownActivity, "Synthetic detail")
+        XCTAssertGreaterThan(fileSize, 90 * 1_048_576)
+        XCTAssertLessThan(bytesRead, Int(fileSize), "The scan must not traverse the unrelated older history")
+        XCTAssertLessThanOrEqual(bytesRead, 3 * Int(fileSize - turnBoundary + 262_144))
+    }
+
+    func testLongUnindexedTurnAppearsAndMatchingCompletionClosesIt() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        let file = try rollout(root, fileID: first)
+        try appendLongTurnFiller(to: file, lines: 6)
+        try append("agent_reasoning", to: file)
+        let reader = CodexTaskReader(codexHome: root)
+        var task: MonitoredTask?
+        for _ in 0..<10 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            if let found = snapshot.tasks.first(where: { $0.id == first }) { task = found; break }
+        }
+        XCTAssertEqual(task?.displayedActivity, "Last: Synthetic detail")
+        try append("task_complete", to: file)
+        var ended = false
+        for _ in 0..<10 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+            XCTAssertFalse(snapshot.tasks.contains { $0.id == first })
+            if snapshot.terminalIDs.contains(first) { ended = true; break }
+        }
+        XCTAssertTrue(ended)
+    }
+
+    func testLongTurnBeforeMonitorUsesRecentResponseItem() throws {
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let old = formatter.string(from: observedSince.addingTimeInterval(-3_600))
+        let rows: [[String: Any]] = [
+            ["type": "session_meta", "payload": ["id": first, "source": "cli", "thread_source": "user"]],
+            ["timestamp": old, "type": "event_msg", "payload": ["type": "task_started", "turn_id": "fixture-turn"]]
+        ]
+        var initial = Data()
+        for row in rows {
+            initial.append(try JSONSerialization.data(withJSONObject: row))
+            initial.append(0x0a)
+        }
+        try writeFixture(initial, to: file)
+        try appendLongTurnFiller(to: file, lines: 80)
+        let response: [String: Any] = ["timestamp": formatter.string(from: Date()), "type": "response_item",
+            "payload": ["type": "reasoning", "summary": [["type": "summary_text", "text": "**Recent response**"]]]]
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        var bytes = try JSONSerialization.data(withJSONObject: response)
+        bytes.append(0x0a)
+        try handle.write(contentsOf: bytes)
+        try handle.close()
+        let reader = CodexTaskReader(codexHome: root)
+        var result: MonitoredTask?
+        for _ in 0..<20 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            if let found = snapshot.tasks.first(where: { $0.id == first }) { result = found; break }
+        }
+        XCTAssertEqual(result?.lastKnownActivity, "Recent response")
+        XCTAssertEqual(result?.startKey, "turn:fixture-turn")
+    }
+
+    func testLongTurnRejectsForeignResponseAsRecentActivity() throws {
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        let file = try rollout(root, fileID: first)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let old = formatter.string(from: observedSince.addingTimeInterval(-3_600))
+        let rows: [[String: Any]] = [
+            ["type": "session_meta", "payload": ["id": first, "source": "exec", "thread_source": "user"]],
+            ["timestamp": old, "type": "event_msg", "payload": ["type": "task_started", "turn_id": "fixture-turn"]]
+        ]
+        var initial = Data()
+        for row in rows {
+            initial.append(try JSONSerialization.data(withJSONObject: row))
+            initial.append(0x0a)
+        }
+        try writeFixture(initial, to: file)
+        try appendLongTurnFiller(to: file, lines: 6)
+        let foreign: [String: Any] = ["timestamp": formatter.string(from: Date()), "type": "response_item",
+            "payload": ["thread_id": second, "turn_id": "fixture-turn", "type": "reasoning",
+                        "summary": [["type": "summary_text", "text": "Foreign activity"]]]]
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        var bytes = try JSONSerialization.data(withJSONObject: foreign)
+        bytes.append(0x0a)
+        try handle.write(contentsOf: bytes)
+        try handle.close()
+        let reader = CodexTaskReader(codexHome: root)
+        for _ in 0..<5 {
+            XCTAssertFalse(try reader.readSnapshot(observedSince: observedSince).tasks.contains { $0.id == first })
+        }
+        try append("agent_reasoning", to: file)
+        var result: MonitoredTask?
+        for _ in 0..<10 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            if let found = snapshot.tasks.first(where: { $0.id == first }) { result = found; break }
+        }
+        XCTAssertEqual(result?.lastKnownActivity, "Synthetic detail")
+    }
+
+    func testGrowingLongTurnMakesProgressAndUsesNewTurn() throws {
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        try appendLongTurnFiller(to: file, lines: 80)
+        try append("agent_reasoning", to: file)
+        let reader = CodexTaskReader(codexHome: root)
+        _ = try reader.readSnapshot(observedSince: observedSince)
+        for _ in 0..<20 {
+            try append("agent_reasoning", to: file)
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            if let task = snapshot.tasks.first(where: { $0.id == first }), task.lastKnownActivity == "Synthetic detail" {
+                try append("task_complete", to: file)
+                try append("task_started", to: file, turn: "new-turn")
+                try append("agent_reasoning", to: file, turn: "new-turn")
+                let next = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+                XCTAssertEqual(next.tasks.first(where: { $0.id == first })?.startKey, "turn:new-turn")
+                XCTAssertFalse(next.terminalIDs.contains(first))
+                return
+            }
+        }
+        XCTFail("The bounded scan did not catch up with ordinary appends")
+    }
+
+    func testNewLongTurnDuringRecoveryCannotRevivePreviousTurn() throws {
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        try appendLongTurnFiller(to: file, lines: 80)
+        try append("agent_reasoning", to: file)
+        let reader = CodexTaskReader(codexHome: root)
+        XCTAssertFalse(try reader.readSnapshot(observedSince: observedSince).tasks.contains { $0.id == first })
+        try append("task_complete", to: file)
+        try append("task_started", to: file, turn: "new-turn")
+        try appendLongTurnFiller(to: file, lines: 65)
+        try append("agent_reasoning", to: file, turn: "new-turn")
+        var found: MonitoredTask?
+        for _ in 0..<32 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            if let task = snapshot.tasks.first(where: { $0.id == first }) {
+                XCTAssertEqual(task.startKey, "turn:new-turn")
+                found = task
+                break
+            }
+        }
+        XCTAssertEqual(found?.lastKnownActivity, "Synthetic detail")
+    }
+
+    func testLongTurnMiddleRewriteCannotPublishStaleActiveState() throws {
+        let root = try makeRoot()
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        try appendLongTurnFiller(to: file, lines: 5)
+        let handle = try FileHandle(forWritingTo: file)
+        let markerOffset = try handle.seekToEnd()
+        try handle.close()
+        try append("turn_started", to: file)
+        try appendLongTurnFiller(to: file, lines: 75)
+        try append("agent_reasoning", to: file)
+        let reader = CodexTaskReader(codexHome: root)
+        XCTAssertFalse(try reader.readSnapshot(observedSince: observedSince).tasks.contains { $0.id == first })
+        XCTAssertFalse(try reader.readSnapshot(observedSince: observedSince).tasks.contains { $0.id == first })
+        let update = try FileHandle(forUpdating: file)
+        try update.seek(toOffset: markerOffset)
+        let marker = try XCTUnwrap(try update.read(upToCount: 1_024))
+        let text = String(decoding: marker, as: UTF8.self)
+        let range = try XCTUnwrap(text.range(of: "turn_started"))
+        let offset = UInt64(text[..<range.lowerBound].utf8.count)
+        try update.seek(toOffset: markerOffset + offset)
+        try update.write(contentsOf: Data("turn_aborted".utf8))
+        try update.close()
+        // A simultaneous append keeps the file growing, so checking only the
+        // old end-of-file anchor would not catch this in-place rewrite.
+        try append("agent_reasoning", to: file)
+        var ended = false
+        for _ in 0..<20 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            XCTAssertFalse(snapshot.tasks.contains { $0.id == first && $0.isActive })
+            if snapshot.terminalIDs.contains(first) { ended = true; break }
+        }
+        XCTAssertTrue(ended)
+    }
+
+    func testLongTurnReadBudgetsDoNotStarveUnindexedTask() throws {
+        let root = try makeRoot()
+        let third = "019127f4-35ae-7c73-9e72-a10123456781"
+        let observedSince = Date().addingTimeInterval(-5)
+        try indexRows(root, [(first, "First indexed"), (second, "Second indexed")])
+        for id in [first, second] {
+            let file = try rollout(root, fileID: id, source: "cli")
+            try appendLongTurnFiller(to: file, lines: 80)
+            try append("agent_reasoning", to: file)
+        }
+        let extraFile = try rollout(root, fileID: third)
+        try appendLongTurnFiller(to: extraFile, lines: 6)
+        try append("agent_reasoning", to: extraFile)
+        var bytes: [String: Int] = [:]
+        let reader = CodexTaskReader(codexHome: root, afterLongChunkReadForTests: { id, count in
+            bytes[id, default: 0] += count
+        })
+        var visited = Set<String>()
+        for _ in 0..<12 {
+            bytes.removeAll()
+            _ = try reader.readSnapshot(observedSince: observedSince)
+            XCTAssertLessThanOrEqual(bytes.values.reduce(0, +), 16_777_216)
+            XCTAssertTrue(bytes.values.allSatisfy { $0 <= 4_194_304 })
+            visited.formUnion(bytes.keys)
+            if visited == Set([first, second, third]) { break }
+        }
+        XCTAssertEqual(visited, Set([first, second, third]))
+    }
+
+    func testLongUnindexedAssistantStaysInsideParentTask() throws {
+        let root = try makeRoot()
+        try indexRows(root, [(first, "Parent task")])
+        _ = try rollout(root, fileID: first, source: "cli")
+        try subagentRollout(root, id: second, parent: first)
+        let child = root.appendingPathComponent("sessions/2026/11/16").appendingPathComponent(rolloutName(second))
+        try appendLongTurnFiller(to: child, lines: 6)
+        try append("agent_reasoning", to: child)
+        let reader = CodexTaskReader(codexHome: root)
+        defer { reader.waitForAmbiguousObservationForTests() }
+        var snapshot = try reader.readSnapshot()
+        for _ in 0..<20 {
+            if snapshot.verifiedAgentIdentities[second] != nil,
+               snapshot.tasks.contains(where: { $0.id == second && $0.lastKnownActivity == "Synthetic detail" }) { break }
+            reader.waitForAmbiguousObservationForTests()
+            snapshot = try reader.readSnapshot()
+        }
+        XCTAssertEqual(snapshot.verifiedAgentIdentities[second]?.nickname, "Sparrow")
+        var retention = CodexAgentRetention()
+        let groups = retention.observe(tasks: snapshot.tasks, identities: snapshot.verifiedAgentIdentities)
+        let projection = CodexTaskGrouping.makeRetainedProjection(snapshot.tasks, groups: groups.groups, titles: [:])
+        let task = try XCTUnwrap(projection.tasks.first { $0.id == first })
+        XCTAssertEqual(projection.tasks.count, 1)
+        XCTAssertEqual(task.title, "Parent task")
+        XCTAssertEqual(task.codexAgents?.first?.title, "Sparrow")
+        XCTAssertEqual(task.codexAgents?.first?.activity, "Synthetic detail")
+    }
+
     func testLongUnindexedHistoryWithoutVisibleStartDoesNotEndPreviousTask() throws {
         let root = try makeRoot()
         let file = try rollout(root, fileID: first)
