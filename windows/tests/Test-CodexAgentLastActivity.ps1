@@ -42,6 +42,7 @@ $invalidComment=@{type='response_item';payload=@{type='message';role='assistant'
 $invalidAgentMessage=@{type='event_msg';payload=@{type='agent_message';thread_id='agent-one';turn_id='turn-one';phase='commentary';message=@{data='SYNTHETIC_PRIVATE_VALUE'}}}|ConvertTo-Json -Compress -Depth 8
 $invalidItemMessage=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='AgentMessage';phase='commentary';content=@(@{type='Text';text=@{data='SYNTHETIC_PRIVATE_VALUE'}})}}}|ConvertTo-Json -Compress -Depth 8
 $blankComment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';content=@(@{type='output_text';text='  '})}}|ConvertTo-Json -Compress -Depth 8
+$oversizedComment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';content=@(@{type='output_text';text=('x'*1048577)})}}|ConvertTo-Json -Compress -Depth 8
 $ambiguousComment='{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","thread_id":"other-agent","thread_id":"agent-one","content":[{"type":"output_text","text":"NOT_SAFE"}]}}'
 $figma=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='McpToolCall';id='figma-one';server='codex_apps';tool='figma.use_figma';status='completed';arguments=@{description='Checking Figma components';code='PRIVATE_SOURCE_CODE'};result=@{isError=$false;content='PRIVATE_TOOL_OUTPUT'}}}}|ConvertTo-Json -Compress -Depth 12
 $sensitive=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-one';turn_id='turn-one';item=@{type='Reasoning';summary_text=@('**api_key=PRIVATE_SECRET**');raw_content=@('PRIVATE_THOUGHT')}}}|ConvertTo-Json -Compress -Depth 8
@@ -68,6 +69,7 @@ foreach($unsafe in @($unsafeComment,$unsafeMultipart,$unsafeAgentMessage,$unsafe
  Require ((Codex-ParseLastAgentActivity @($start,$record,$unsafe) 'agent-one' 'turn-one') -ceq '') 'Unsafe newer commentary exposed an older observation.'
 }
 Require ((Codex-ParseLastAgentActivity @($start,$record,$blankComment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'An empty commentary hid the last safe observation.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$oversizedComment) 'agent-one' 'turn-one') -ceq '') 'An oversized newer commentary exposed an older observation.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$figma) 'agent-one' 'turn-one') -ceq 'Checking Figma components') 'A completed Figma action lost its safe description.'
 Require ((Codex-ParseLastAgentActivity @($start,$sensitive,$unlabelledReasoning) 'agent-one' 'turn-one') -ceq '') 'A secret or non-heading reasoning was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$figma) 'other-agent' 'turn-one') -ceq '') 'A Figma action from another thread was exposed.'

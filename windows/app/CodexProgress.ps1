@@ -3249,7 +3249,8 @@ function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn
   }
   for($index=$end-1;$index -gt $start;$index--){
    $line=$lines[$index]
-   if($line.Length -gt 1048576 -or $line -notmatch '"(item_completed|agent_message|message|reasoning)"'){continue}
+   if($line -notmatch '"(item_completed|agent_message|message|reasoning)"'){continue}
+   if($line.Length -gt 1048576){return ''}
    if(-not $reader::IsUnambiguousJsonObject($line)){return ''}
    try{$record=ConvertFrom-Json -InputObject $line -ErrorAction Stop}catch{return ''}
    $payload=Prop $record 'payload'
