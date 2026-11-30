@@ -2,7 +2,7 @@ $ErrorActionPreference='Stop'
 $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source did not parse.'}
-$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-StableHeight','Task-VisualActive','Source-WarningText','Source-EmptyText')
+$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-StableHeight','Task-VisualActive','Get-LoopWarning','Source-WarningText','Source-EmptyText')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
@@ -10,6 +10,7 @@ $definitions=foreach($name in $names){
 $checks=@'
 function Require([bool]$condition,[string]$message){if(-not $condition){throw $message}}
 function Tr([string]$text){return $text}
+$PreviewActiveTasks=-1;$script:diagnosticRuntime=$null;$script:claudeLoopStates=@{}
 function Task([string]$id,[string]$title,[bool]$active=$false,[string]$provider='codex',[string]$source='local'){
  return [PSCustomObject]@{Id=$id;Title=$title;TitleGenerated=$false;Provider=$provider;ProviderName=$provider;Source=$source;Active=$active;Paused=$false;Status=$(if($active){'running'}else{'unknown'});Activity='parent activity';Progress=55;ProgressKind='exact';ProgressBasis='task';PlanConfirmed=$true;Steps=@([PSCustomObject]@{title='step';status='active'});Updated=[DateTime]::UtcNow;Started=[DateTime]::UtcNow;StartKey='turn'}
 }
