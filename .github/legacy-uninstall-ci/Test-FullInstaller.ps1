@@ -108,6 +108,27 @@ function Find-LaunchedMonitor([string]$scriptPath,[DateTime]$after,[int]$seconds
     throw 'The synthetic monitor process was not launched.'
 }
 
+# Only used on the guarded disposable runner. Record process handles for
+# discovery children belonging to this exact synthetic monitor and install.
+function Get-SyntheticDiscoveryChildren([int]$parentId,[DateTime]$parentStart,[DateTime]$latestStart,[string]$installPath){
+    $hostPath=[IO.Path]::GetFullPath((Join-Path $installPath 'integrations\ProviderDiscoveryHost.ps1'))
+    $quoted='"'+$hostPath+'"'
+    $rows=@(Get-CimInstance Win32_Process -Filter ('ParentProcessId = '+$parentId) -Property ProcessId,CreationDate,ExecutablePath,CommandLine)
+    foreach($row in $rows){
+        if(-not $row.CommandLine -or $row.CommandLine.IndexOf($quoted,[StringComparison]::OrdinalIgnoreCase) -lt 0 -or
+            -not [string]::Equals([string]$row.ExecutablePath,$SystemPowerShell,[StringComparison]::OrdinalIgnoreCase)){continue}
+        $created=([DateTime]$row.CreationDate).ToUniversalTime()
+        if($created -lt $parentStart.AddMilliseconds(-20) -or $created -gt $latestStart){continue}
+        $child=$null
+        try{
+            $child=[Diagnostics.Process]::GetProcessById([int]$row.ProcessId)
+            if(($child.StartTime.ToUniversalTime()-$created).Duration().TotalMilliseconds -gt 20 -or
+                -not [string]::Equals($child.MainModule.FileName,$SystemPowerShell,[StringComparison]::OrdinalIgnoreCase)){$child.Dispose();continue}
+            $child
+        }catch{if($null -ne $child){$child.Dispose()}}
+    }
+}
+
 function Save-DialogScreenshot($window,[Diagnostics.Process]$process,[string]$name){
     try{
         if($name -cnotmatch '^[a-z0-9-]+$'){throw 'Invalid screenshot name.'}
@@ -373,7 +394,38 @@ try{
     $legacySetup.Dispose();$legacySetup=$null
     $updatedWindow=Find-Window $legacyMonitor 90
     Check ($updatedWindow.Current.Name -ceq 'AI task monitor') 'The upgraded application did not open.'
+    # Exercise a normal user close and immediately rerun the actual installer.
+    # A lingering child must not be hidden by a test-only delay here.
+    Check ($legacyMonitor.CloseMainWindow()) 'The synthetic monitor did not accept a normal close.'
+    Check ($legacyMonitor.WaitForExit(15000)) 'The synthetic monitor did not exit after normal close.'
+    $legacyMonitor.Dispose();$legacyMonitor=$null
+    $legacySetup=[Diagnostics.Process]::Start((New-IsolatedStart $Installer $values))
+    $normalUpgradeStarted=$legacySetup.StartTime.ToUniversalTime()
+    $normalDialog=Find-Window $legacySetup 60
+    $normalNames=Get-Names $normalDialog
+    Check (@($normalNames|Where-Object {$_.Contains('AI task monitor is installed.')}).Count -gt 0) 'Installation after normal monitor close did not succeed.'
+    $legacyMonitor=Find-LaunchedMonitor $legacyScript $normalUpgradeStarted 30
+    Dismiss-Dialog $normalDialog $legacySetup
+    Check ($legacySetup.WaitForExit(10000) -and $legacySetup.ExitCode -eq 0) 'Installation after normal close did not exit successfully.'
+    $legacySetup.Dispose();$legacySetup=$null
+    $updatedWindow=Find-Window $legacyMonitor 90
+    Check ($updatedWindow.Current.Name -ceq 'AI task monitor') 'The application did not reopen after normal-close installation.'
+    Write-Output 'The actual installer succeeded immediately after a normal monitor close.'
+
+    $ownerId=$legacyMonitor.Id;$ownerStart=$legacyMonitor.StartTime.ToUniversalTime()
+    $discoveryBefore=@(Get-SyntheticDiscoveryChildren $ownerId $ownerStart ([DateTime]::UtcNow) $install)
     $legacyMonitor.Kill();Check ($legacyMonitor.WaitForExit(10000)) 'The synthetic upgraded monitor did not exit.'
+    $ownerExited=[DateTime]::UtcNow
+    $discoveryAfter=@(Get-SyntheticDiscoveryChildren $ownerId $ownerStart $ownerExited $install)
+    $children=@($discoveryBefore)+@($discoveryAfter)
+    try{
+        $childDeadline=[Diagnostics.Stopwatch]::StartNew()
+        foreach($child in $children){
+            $remaining=10000-[int]$childDeadline.ElapsedMilliseconds
+            Check ($remaining -gt 0 -and $child.WaitForExit($remaining)) 'A synthetic discovery process outlived its terminated monitor.'
+        }
+        Write-Output ('Forced-close discovery processes observed='+$children.Count+'; bounded exit check='+$childDeadline.ElapsedMilliseconds+'ms.')
+    }finally{foreach($child in $children){$child.Dispose()}}
     $legacyMonitor.Dispose();$legacyMonitor=$null
 }finally{
     if($null -ne $legacyBusy){if(-not $legacyBusy.HasExited){$legacyBusy.Kill();[void]$legacyBusy.WaitForExit(10000)};$legacyBusy.Dispose()}
