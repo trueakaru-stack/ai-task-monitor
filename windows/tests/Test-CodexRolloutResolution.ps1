@@ -200,8 +200,12 @@ $references=@{};$references[$parentId]=[PSCustomObject]@{IsRoot=$true;IdentityTo
 $references[$firstId]=[PSCustomObject]@{ParentThreadId=$parentId;AgentNickname='one';IdentityToken='fixture-'+$firstId}
 $references[$secondId]=[PSCustomObject]@{ParentThreadId=$parentId;AgentNickname='two';IdentityToken='fixture-'+$secondId}
 $references[$nestedId]=[PSCustomObject]@{ParentThreadId=$firstId;AgentNickname='nested';IdentityToken='fixture-'+$nestedId}
+$script:fixtureReplacedId=$firstId;$script:fixtureReplacementIdentity=$false
 $script:codexRecentEventObserver=[PSCustomObject]@{}
-$script:codexRecentEventObserver|Add-Member ScriptMethod Snapshot {param($id,$path) return [PSCustomObject]@{BaselineReady=$true;IdentityToken='fixture-'+$id;HasEvent=$false}}
+$script:codexRecentEventObserver|Add-Member ScriptMethod Snapshot {param($id,$path)
+ $identity=if($script:fixtureReplacementIdentity -and $id -ceq $script:fixtureReplacedId){'replacement-'+$id}else{'fixture-'+$id}
+ return [PSCustomObject]@{BaselineReady=$true;IdentityToken=$identity;HasEvent=$false}
+}
 $script:codexRootEvidenceReader=[PSCustomObject]@{}
 $script:codexRootEvidenceReader|Add-Member ScriptMethod Snapshot {param($id,$path,$identity) return [PSCustomObject]@{Complete=$true;RootsAgree=$true}}
 $script:fixtureSnapshot=[PSCustomObject]@{Paths=$paths;CheckedTicks=$ticks;ParentReferences=$references}
@@ -214,15 +218,29 @@ Require (@($script:lastCodexTasks).Count -eq 4) 'Grouping discarded the raw reco
 $script:fixtureSnapshot=[PSCustomObject]@{Paths=$paths;CheckedTicks=$ticks;ParentReferences=@{}}
 $script:fixtureNoActivity=$true
 $unverified=Source-Snapshot
-Require (@($unverified.Tasks).Count -eq 4) 'Tasks were grouped without verified links or were lost when verification disappeared.'
-$separateChild=@($unverified.Tasks|Where-Object Id -eq $firstId)
-Require ($separateChild.Count -eq 1 -and $separateChild[0].Active -and -not [bool](Prop $separateChild[0] 'ActivityIsLast' $false) -and
- -not $separateChild[0].Activity) 'An unverified historical action was presented as current.'
+Require (@($unverified.Tasks).Count -eq 1 -and $unverified.Tasks[0].Id -ceq $parentId -and
+ [int](Prop $unverified.Tasks[0] 'RelatedAgentCount' 0) -eq 0 -and
+ @($unverified.Tasks|Where-Object Id -eq $firstId).Count -eq 0) 'Missing links grouped unverified data or exposed a verified assistant as a separate task.'
+$retainedChild=@($script:lastCodexTasks|Where-Object Id -eq $firstId)
+Require ($retainedChild.Count -eq 1 -and $retainedChild[0].Active -and $retainedChild[0].AgentNickname -ceq 'one' -and
+ -not [bool](Prop $retainedChild[0] 'ActivityIsLast' $false) -and -not $retainedChild[0].Activity) 'The verified child classification was lost or its historical action was presented as current.'
+$script:fixtureReplacementIdentity=$true
+$changedIdentity=Source-Snapshot
+$identityChild=@($changedIdentity.Tasks|Where-Object Id -eq $firstId)
+Require ($identityChild.Count -eq 1 -and -not [string](Prop $identityChild[0] 'AgentNickname' '') -and
+ -not [bool](Prop $identityChild[0] 'ActivityIsLast' $false) -and -not $identityChild[0].Activity) 'A replacement identity inherited a child classification or previous activity.'
+$script:fixtureReplacementIdentity=$false
+$script:fixtureSnapshot=[PSCustomObject]@{Paths=$paths;CheckedTicks=$ticks;ParentReferences=$references}
+$restoredLinks=Source-Snapshot
+Require (@($restoredLinks.Tasks).Count -eq 1 -and $restoredLinks.Tasks[0].Id -ceq $parentId -and
+ [int](Prop $restoredLinks.Tasks[0] 'RelatedAgentCount' 0) -eq 3) 'Verified links did not restore the assistant group.'
+$script:fixtureSnapshot=[PSCustomObject]@{Paths=$paths;CheckedTicks=$ticks;ParentReferences=@{}}
+$null=Source-Snapshot
 $rotated=Join-Path $dated ('rollout-2026-11-23T10-30-00-'+$firstId+'_20000000-0000-0000-0000-000000000003.jsonl')
 [IO.File]::WriteAllText($rotated,"{}`n",[Text.UTF8Encoding]::new($false));Write-Event $rotated 'task_started' ('turn-'+$firstId)
 $paths[$firstId]=$rotated;$ticks[$firstId]=[Diagnostics.Stopwatch]::GetTimestamp()
 $otherPath=Source-Snapshot;$otherPathChild=@($otherPath.Tasks|Where-Object Id -eq $firstId)
-Require ($otherPathChild.Count -eq 1 -and -not [bool](Prop $otherPathChild[0] 'ActivityIsLast' $false) -and
+Require ($otherPathChild.Count -eq 1 -and -not [string](Prop $otherPathChild[0] 'AgentNickname' '') -and -not [bool](Prop $otherPathChild[0] 'ActivityIsLast' $false) -and
  -not $otherPathChild[0].Activity) 'An action from another rollout was reused.'
 Write-Event $paths[$firstId] 'task_started' 'different-turn'
 $newTurn=Source-Snapshot;$newChild=@($newTurn.Tasks|Where-Object Id -eq $firstId)
@@ -314,19 +332,30 @@ try{
  do{$rootProof=$script:codexRootEvidenceReader.Snapshot($parentId,$parentPath,$parentIdentity);if($rootProof.CheckCount -gt 0){break};Start-Sleep -Milliseconds 40}while($watch.ElapsedMilliseconds -lt 15000)
  Require ($rootProof.Complete -and -not $rootProof.RootsAgree) 'A conflicting root version was not detected.'
  $conflictingGroup=Source-Snapshot
- Require (@($conflictingGroup.Tasks).Count -eq 2 -and @($conflictingGroup.Tasks|Where-Object Id -eq $firstId).Count -eq 1) 'A conflicting root version grouped separate tasks.'
+ $conflictingParentCards=@($conflictingGroup.Tasks|Where-Object Id -eq $parentId)
+ Require (@($conflictingGroup.Tasks).Count -eq 1 -and $conflictingParentCards.Count -eq 1 -and
+  [int](Prop $conflictingParentCards[0] 'RelatedAgentCount' 0) -eq 0 -and
+  @($conflictingGroup.Tasks|Where-Object Id -eq $firstId).Count -eq 0) 'A conflicting root grouped unverified data or exposed a confirmed assistant as a separate task.'
  $script:codexRootEvidenceReader.Dispose()
  [IO.File]::WriteAllText($otherRootPath,"{invalid}`n",[Text.UTF8Encoding]::new($false))
  $script:codexRootEvidenceReader=[AITaskMonitor.CodexObservation.CodexRootEvidenceReader]::new($fixture);$watch.Restart()
  do{$rootProof=$script:codexRootEvidenceReader.Snapshot($parentId,$parentPath,$parentIdentity);if($rootProof.CheckCount -gt 0){break};Start-Sleep -Milliseconds 40}while($watch.ElapsedMilliseconds -lt 15000)
  Require (-not $rootProof.Complete -and -not $rootProof.RootsAgree) 'An incomplete root scan reported agreement.'
  $incompleteGroup=Source-Snapshot
- Require (@($incompleteGroup.Tasks).Count -eq 2 -and @($incompleteGroup.Tasks|Where-Object Id -eq $firstId).Count -eq 1) 'An incomplete root scan grouped separate tasks.'
+ $incompleteParentCards=@($incompleteGroup.Tasks|Where-Object Id -eq $parentId)
+ Require (@($incompleteGroup.Tasks).Count -eq 1 -and $incompleteParentCards.Count -eq 1 -and
+  [int](Prop $incompleteParentCards[0] 'RelatedAgentCount' 0) -eq 0 -and
+  @($incompleteGroup.Tasks|Where-Object Id -eq $firstId).Count -eq 0) 'An incomplete root scan grouped unverified data or exposed a confirmed assistant as a separate task.'
  $script:codexRootEvidenceReader.Dispose()
  [IO.File]::WriteAllText($otherRootPath,($parentHeader+"`n"),[Text.UTF8Encoding]::new($false))
  $script:codexRootEvidenceReader=[AITaskMonitor.CodexObservation.CodexRootEvidenceReader]::new($fixture);$watch.Restart()
  do{$rootProof=$script:codexRootEvidenceReader.Snapshot($parentId,$parentPath,$parentIdentity);if($rootProof.CheckCount -gt 0){break};Start-Sleep -Milliseconds 40}while($watch.ElapsedMilliseconds -lt 15000)
  Require ($rootProof.Complete -and $rootProof.RootsAgree) 'The root check did not recover after valid metadata returned.'
+ $recoveredGroup=Source-Snapshot
+ $recoveredParentCards=@($recoveredGroup.Tasks|Where-Object Id -eq $parentId)
+ Require (@($recoveredGroup.Tasks).Count -eq 1 -and $recoveredParentCards.Count -eq 1 -and
+  [int](Prop $recoveredParentCards[0] 'RelatedAgentCount' 0) -eq 1 -and
+  @($recoveredGroup.Tasks|Where-Object Id -eq $firstId).Count -eq 0) 'A valid root did not restore its confirmed assistant group.'
  $priorStamp=[IO.File]::GetLastWriteTimeUtc($identityPath);$priorLength=([IO.FileInfo]::new($identityPath)).Length
  $replacementPath=Join-Path $dated 'synthetic-replacement.jsonl'
  $replacementHeader=(& $makeHeader $otherParent)+"`n"

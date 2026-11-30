@@ -4267,8 +4267,20 @@ function Source-Snapshot {
   $previousById=@{};foreach($task in $previousCodex){$previousById[[string]$task.Id]=$task}
   foreach($task in $codex){
    $id=[string]$task.Id
-   if(-not [bool](Prop $task 'TitleGenerated' $false) -or -not $previousById.ContainsKey($id)){continue}
-   Preserve-CodexTitle $task $previousById[$id]
+   if(-not $previousById.ContainsKey($id)){continue}
+   $previous=$previousById[$id]
+   # Retain only the already verified child classification while its parent
+   # relationship is unavailable. Never reuse it for a different rollout.
+   $nickname=[string](Prop $previous 'AgentNickname' '')
+   $origin=[string](Prop $task 'ActivityPath' '');$identity=[string](Prop $task 'ActivityIdentity' '')
+   if(-not [string](Prop $task 'AgentNickname' '') -and $nickname -and $origin -and $identity -and
+      [string](Prop $task 'Provider' '') -ceq 'codex' -and [string](Prop $previous 'Provider' '') -ceq 'codex' -and
+      [string]::Equals([string](Prop $previous 'Id' ''),$id,[StringComparison]::OrdinalIgnoreCase) -and
+      [string]::Equals([string](Prop $previous 'ActivityPath' ''),$origin,[StringComparison]::OrdinalIgnoreCase) -and
+      [string](Prop $previous 'ActivityIdentity' '') -ceq $identity){
+    if($null -ne $task.PSObject.Properties['AgentNickname']){$task.AgentNickname=$nickname}else{$task|Add-Member NoteProperty AgentNickname $nickname}
+   }
+   if([bool](Prop $task 'TitleGenerated' $false)){Preserve-CodexTitle $task $previous}
   }
   $codexPartial=Get-Variable -Scope Script -Name codexSourcePartial -ErrorAction SilentlyContinue
   $coverage=Get-Variable -Scope Script -Name codexCoverageLimited -ErrorAction SilentlyContinue
