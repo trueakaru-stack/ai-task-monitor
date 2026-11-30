@@ -15,6 +15,7 @@ function Wait-KimiDiscovery($controller,[string]$stage){
  $watch=[Diagnostics.Stopwatch]::StartNew()
  while($null -ne $controller.Discovery -and $watch.ElapsedMilliseconds -lt 15000){Update-KimiMonitorController $controller;[Threading.Thread]::Sleep(20)}
  if($null -ne $controller.Discovery){
+  $deadlineMs=$watch.ElapsedMilliseconds
   $discovery=$controller.Discovery;$exited='unavailable'
   try{$exited=[string]$discovery.Process.HasExited}catch{}
   $bootstrap='not-instrumented'
@@ -27,7 +28,23 @@ function Wait-KimiDiscovery($controller,[string]$stage){
    }
   }
   try{$cpu=[string][int64]$discovery.Process.TotalProcessorTime.TotalMilliseconds}catch{}
-  throw ('Synthetic Kimi discovery did not finish at '+$stage+' after '+$watch.ElapsedMilliseconds+' ms; bootstrap='+$bootstrap+' stages='+$stages+' cpu-ms='+$cpu+' exited='+$exited+' output='+$discovery.Output.IsCompleted+' errors='+$discovery.Errors.IsCompleted+'.')
+  $lateMs='not-observed';$lateStages='not-observed';$lateCpu='not-observed';$lateExited='not-observed';$lateExitCode='not-observed'
+  if($stage -ceq 'absent' -and $null -ne $controller.FixtureDiscoveryGate){
+   # The test has already failed its 15-second limit. Observe the same owned
+   # synthetic process without polling or changing the product's 30-second
+   # timeout, so diagnostics cannot turn a failed test into a pass.
+   $lateWatch=[Diagnostics.Stopwatch]::StartNew()
+   do{
+    try{if($discovery.Process.HasExited){break}}catch{break}
+    [Threading.Thread]::Sleep(50)
+   }while($lateWatch.ElapsedMilliseconds -lt 20000)
+   $lateMs=[string]($deadlineMs+$lateWatch.ElapsedMilliseconds)
+   $observed=foreach($entry in $controller.FixtureDiscoveryGate.StageEvents.GetEnumerator()){if($entry.Value.WaitOne(0)){[string]$entry.Key}}
+   $lateStages=if(@($observed).Count){@($observed) -join ','}else{'none'}
+   try{$lateCpu=[string][int64]$discovery.Process.TotalProcessorTime.TotalMilliseconds}catch{$lateCpu='unavailable'}
+   try{$lateExited=[string]$discovery.Process.HasExited;if($discovery.Process.HasExited){$lateExitCode=[string]$discovery.Process.ExitCode}}catch{$lateExited='unavailable'}
+  }
+  throw ('Synthetic Kimi discovery did not finish at '+$stage+' after '+$deadlineMs+' ms; bootstrap='+$bootstrap+' stages='+$stages+' cpu-ms='+$cpu+' exited='+$exited+' output='+$discovery.Output.IsCompleted+' errors='+$discovery.Errors.IsCompleted+'; observation-ms='+$lateMs+' stages='+$lateStages+' cpu-ms='+$lateCpu+' exited='+$lateExited+' exit-code='+$lateExitCode+'.')
  }
  Write-Output ('Synthetic Kimi discovery '+$stage+': '+$watch.ElapsedMilliseconds+' ms.')
 }
@@ -46,7 +63,7 @@ $env:PATH=$bin;$env:KIMI_CODE_HOME=Join-Path $fixture ('kimi-'+$unicode);$env:DS
 $bootstrapGate=New-DiscoveryGate
 [void]($bootstrapGate|Add-Member NoteProperty StageEvents ([ordered]@{}))
 $bootstrapPrefix=$bootstrapGate.EnteredName.Substring(0,$bootstrapGate.EnteredName.Length-'-entered'.Length)
-foreach($stage in @('module-start','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-end','kimi-start','kimi-end','context-ready')){
+foreach($stage in @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-end','kimi-start','kimi-end','context-ready')){
  $bootstrapGate.StageEvents[$stage]=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($bootstrapPrefix+'-'+$stage))
 }
 [void]$bootstrapGate.Release.Set()
