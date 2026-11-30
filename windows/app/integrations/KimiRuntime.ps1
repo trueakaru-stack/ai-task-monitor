@@ -1,7 +1,7 @@
 if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'runtime-enter'}catch{}}
 Set-StrictMode -Version 2.0
 if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'strict-ready'}catch{}}
-. (Join-Path $PSScriptRoot 'ProviderDiscovery.ps1')
+. ([IO.Path]::Combine($PSScriptRoot,'ProviderDiscovery.ps1'))
 
 # Discover only npm installations with an identifiable executable and manifest.
 function Get-KimiRuntimeContext {
@@ -13,21 +13,21 @@ function Get-KimiRuntimeContext {
  $commands=@(Get-Command -Name 'kimi.cmd' -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Unique)
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-end'}catch{}}
  $roots=New-Object 'Collections.Generic.List[string]'
- foreach($command in $commands){$roots.Add((Split-Path -Parent $command))}
- if($env:APPDATA){$roots.Add((Join-Path $env:APPDATA 'npm'))}
+ foreach($command in $commands){$roots.Add([IO.Path]::GetDirectoryName($command))}
+ if($env:APPDATA){$roots.Add([IO.Path]::Combine($env:APPDATA,'npm'))}
  $anchor=''
  foreach($root in $roots){
-  $candidate=Join-Path $root 'node_modules\@moonshot-ai\kimi-code\package.json'
-  if([IO.File]::Exists((Join-Path $root 'kimi.cmd')) -and [IO.File]::Exists($candidate)){$anchor=$candidate;break}
+  $candidate=[IO.Path]::Combine($root,'node_modules\@moonshot-ai\kimi-code\package.json')
+  if([IO.File]::Exists([IO.Path]::Combine($root,'kimi.cmd')) -and [IO.File]::Exists($candidate)){$anchor=$candidate;break}
  }
  $kimiHome=if($env:KIMI_CODE_HOME -and $env:KIMI_CODE_HOME.Trim()){
   $configured=$env:KIMI_CODE_HOME.Trim()
   if($configured -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/.?][^\\/]*[\\/][^\\/]+(?:[\\/]|$))'){return $null}
   try{[IO.Path]::GetFullPath($configured)}catch{return $null}
- }elseif($env:USERPROFILE){Join-Path $env:USERPROFILE '.kimi-code'}else{''}
- $integrations=Join-Path $AppRoot 'integrations'
- $assets=Join-Path $integrations 'kimi-plugin'
- $bridge=Join-Path $integrations 'kimi-setup.mjs'
+ }elseif($env:USERPROFILE){[IO.Path]::Combine($env:USERPROFILE,'.kimi-code')}else{''}
+ $integrations=[IO.Path]::Combine($AppRoot,'integrations')
+ $assets=[IO.Path]::Combine($integrations,'kimi-plugin')
+ $bridge=[IO.Path]::Combine($integrations,'kimi-setup.mjs')
  if(-not $node -or -not $anchor -or -not $kimiHome -or -not [IO.File]::Exists($bridge) -or -not [IO.Directory]::Exists($assets)){return $null}
  return [PSCustomObject]@{Node=[IO.Path]::GetFullPath($node);Home=[IO.Path]::GetFullPath($kimiHome);Assets=[IO.Path]::GetFullPath($assets);Anchor=[IO.Path]::GetFullPath($anchor);Bridge=[IO.Path]::GetFullPath($bridge)}
 }

@@ -40,10 +40,10 @@ try{
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-start'}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-start-return'}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'path-inner-start'}
- $integrationPath=Join-Path $AppRoot 'integrations'
+ $integrationPath=[IO.Path]::Combine($AppRoot,'integrations')
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'path-inner-end'}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'path-outer-start'}
- $modulePath=Join-Path $integrationPath $modules[$Provider]
+ $modulePath=[IO.Path]::Combine($integrationPath,$modules[$Provider])
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'path-outer-end'}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-path-ready'}
  . $modulePath

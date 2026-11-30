@@ -76,6 +76,23 @@ try{
  foreach($event in $bootstrapGate.StageEvents.Values){Require ($event.WaitOne(0)) 'The synthetic Kimi startup checkpoints were incomplete.'}
  $controller.FixtureDiscoveryGate=$null
  Require ($controller.LastError -ceq 'installation-unconfirmed' -and $null -eq $controller.Request) 'An absent installation was treated as connected.'
+ # Exercise the actual child host from an installation directory with Unicode
+ # and spaces. The separate UNC check compares path construction only: it
+ # must never contact a network share during this synthetic test.
+ $unicodeApp=Join-Path $fixture ('app '+$unicode)
+ $unicodeIntegrations=Join-Path $unicodeApp 'integrations'
+ [void][IO.Directory]::CreateDirectory($unicodeIntegrations)
+ foreach($name in @('ProviderDiscoveryHost.ps1','ProviderDiscovery.ps1','KimiRuntime.ps1')){
+  [IO.File]::Copy((Join-Path $appRoot ('integrations\'+$name)),(Join-Path $unicodeIntegrations $name))
+ }
+ $unicodeDiscovery=Start-ProviderDiscovery -Provider kimi -AppRoot $unicodeApp
+ try{
+  $unicodeResult=Wait-Discovery $unicodeDiscovery
+  Require (-not $unicodeResult.Failed -and $null -eq $unicodeResult.Context) 'A Unicode installation directory failed discovery.'
+ }finally{Stop-ProviderDiscovery $unicodeDiscovery}
+ $uncRoot='\\server.invalid\share '+$unicode
+ $uncModule=[IO.Path]::Combine([IO.Path]::Combine($uncRoot,'integrations'),'KimiRuntime.ps1')
+ Require ($uncModule -ceq ($uncRoot+'\integrations\KimiRuntime.ps1')) 'A UNC installation path was combined incorrectly.'
  $kimiPackage=Join-Path $bin 'node_modules\@moonshot-ai\kimi-code';$dshPackage=Join-Path $bin 'node_modules\@deepseek-ai\dsh';$pnpmBin=Join-Path $bin 'node_modules\pnpm\bin'
  foreach($dir in @($kimiPackage,$dshPackage,$pnpmBin)){[void][IO.Directory]::CreateDirectory($dir)}
  foreach($name in @('node.exe','kimi.cmd','dsh.cmd','pnpm.cmd')){[IO.File]::WriteAllText((Join-Path $bin $name),'synthetic')}
