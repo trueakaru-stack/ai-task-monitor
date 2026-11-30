@@ -96,6 +96,31 @@ try{
  $kimiPackage=Join-Path $bin 'node_modules\@moonshot-ai\kimi-code';$dshPackage=Join-Path $bin 'node_modules\@deepseek-ai\dsh';$pnpmBin=Join-Path $bin 'node_modules\pnpm\bin'
  foreach($dir in @($kimiPackage,$dshPackage,$pnpmBin)){[void][IO.Directory]::CreateDirectory($dir)}
  foreach($name in @('node.exe','kimi.cmd','dsh.cmd','pnpm.cmd')){[IO.File]::WriteAllText((Join-Path $bin $name),'synthetic')}
+ # The direct fixed-name search must preserve PATH order and the distinction
+ # between an explicit current directory and empty PATH components. None of
+ # these inert files is executed.
+ $secondBin=Join-Path $fixture ('second '+$unicode);[void][IO.Directory]::CreateDirectory($secondBin)
+ $currentNode=Join-Path $fixture 'node.exe';$secondNode=Join-Path $secondBin 'node.exe';$secondKimi=Join-Path $secondBin 'kimi.cmd'
+ foreach($file in @($currentNode,$secondNode,$secondKimi)){[IO.File]::WriteAllText($file,'synthetic')}
+ $previousPath=$env:PATH;$previousLocation=(Get-Location).Path;$previousCurrent=[Environment]::CurrentDirectory
+ try{
+  Set-Location -LiteralPath $fixture;[Environment]::CurrentDirectory=$fixture
+  $env:PATH=$secondBin+';'+$bin+';'+$secondBin
+  foreach($name in @('node.exe','kimi.cmd')){
+   $found=@(Find-KimiApplication $name)
+   Require ($found.Count -eq 2 -and $found[0] -ceq (Join-Path $secondBin $name) -and $found[1] -ceq (Join-Path $bin $name)) 'The direct lookup did not preserve PATH order and uniqueness.'
+  }
+  $env:PATH=';';Require (@(Find-KimiApplication 'node.exe').Count -eq 0) 'An empty PATH component searched the current directory.'
+  $env:PATH='.';$found=@(Find-KimiApplication 'node.exe')
+  Require ($found.Count -eq 1 -and [IO.Path]::GetFullPath($found[0]) -ceq $currentNode) 'An explicit current-directory PATH entry was lost.'
+  $env:PATH=[IO.Path]::GetFileName($bin);$found=@(Find-KimiApplication 'node.exe')
+  Require ($found.Count -eq 1 -and [IO.Path]::GetFullPath($found[0]) -ceq (Join-Path $bin 'node.exe')) 'A relative Unicode PATH entry was lost.'
+  $env:PATH='"'+$bin+'"';Require (@(Find-KimiApplication 'node.exe').Count -eq 0) 'A quoted PATH entry was interpreted differently.'
+ }finally{
+  $env:PATH=$previousPath;Set-Location -LiteralPath $previousLocation;[Environment]::CurrentDirectory=$previousCurrent
+  foreach($file in @($currentNode,$secondNode,$secondKimi)){[IO.File]::Delete($file)}
+  [IO.Directory]::Delete($secondBin)
+ }
  [IO.File]::WriteAllText((Join-Path $kimiPackage 'package.json'),'{}')
  [IO.File]::WriteAllText((Join-Path $dshPackage 'package.json'),'{}')
  [IO.File]::WriteAllText((Join-Path $pnpmBin 'pnpm.mjs'),'synthetic')

@@ -3,20 +3,34 @@ Set-StrictMode -Version 2.0
 if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'strict-ready'}catch{}}
 . ([IO.Path]::Combine($PSScriptRoot,'ProviderDiscovery.ps1'))
 
+# Match only the two fixed executable names in the process PATH. Empty PATH
+# entries do not imply the current directory; an explicit '.' still does.
+function Find-KimiApplication {
+ param([Parameter(Mandatory=$true)][ValidateSet('node.exe','kimi.cmd')][string]$Name)
+ $search=[Environment]::GetEnvironmentVariable('PATH','Process')
+ if([string]::IsNullOrEmpty($search)){return}
+ $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+ foreach($directory in $search.Split(';')){
+  if([string]::IsNullOrEmpty($directory)){continue}
+  try{$candidate=[IO.Path]::Combine($directory,$Name)}catch{continue}
+  if([IO.File]::Exists($candidate) -and $seen.Add($candidate)){$candidate}
+ }
+}
+
 # Discover only npm installations with an identifiable executable and manifest.
 function Get-KimiRuntimeContext {
  param([Parameter(Mandatory=$true)][string]$AppRoot)
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'node-start'}catch{}}
- $nodes=@(Get-Command -Name 'node.exe' -CommandType Application -All -ErrorAction SilentlyContinue)
+ $nodes=@(Find-KimiApplication 'node.exe')
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'node-command-end'}catch{}}
- $node=if($nodes.Count){[string]$nodes[0].Source}else{''}
+ $node=if($nodes.Count){[string]$nodes[0]}else{''}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'node-end'}catch{}}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-start'}catch{}}
- $commands=@(Get-Command -Name 'kimi.cmd' -CommandType Application -All -ErrorAction SilentlyContinue)
+ $commands=@(Find-KimiApplication 'kimi.cmd')
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-command-end'}catch{}}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-end'}catch{}}
  $roots=[Collections.Generic.List[string]]::new()
- foreach($command in $commands){$roots.Add([IO.Path]::GetDirectoryName([string]$command.Source))}
+ foreach($command in $commands){$roots.Add([IO.Path]::GetDirectoryName([string]$command))}
  if($env:APPDATA){$roots.Add([IO.Path]::Combine($env:APPDATA,'npm'))}
  $anchor=''
  foreach($root in $roots){
