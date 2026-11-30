@@ -97,6 +97,23 @@ if (Codex-Uncertain "observed" $active) { throw "An active record should not be 
 $interrupted = [PSCustomObject]@{ State="interrupted"; HasStartMarker=$false; UpdatedUtc=$script:monitorStartedUtc.AddSeconds(3) }
 [void](Codex-Uncertain "observed" $interrupted)
 if (Codex-Uncertain "observed" $oldUnknown) { throw "An interrupted task should no longer be tracked as uncertain." }
+$script:fileExists=$true;$script:fakeLock='present';$script:fakeModified=[DateTime]::UtcNow
+$foreignStart='{"type":"event_msg","payload":{"type":"task_started","thread_id":"foreign","turn_id":"foreign-turn"}}'
+$ownStart='{"type":"event_msg","payload":{"type":"task_started","thread_id":"synthetic-id","turn_id":"owned-turn"}}'
+$foreignEnd='{"type":"event_msg","payload":{"type":"task_complete","thread_id":"foreign","turn_id":"owned-turn"}}'
+$script:lifecycleState=@{};$script:fakeTail=$foreignStart;$script:fakeLength=$script:fakeTail.Length
+$foreignState=Thread-State 'synthetic-id'
+if($foreignState.HasStartMarker -or $foreignState.StartKey -or $foreignState.State -ne 'unknown'){throw 'A foreign start was accepted for this session.'}
+$script:lifecycleState=@{};$script:fakeTail=$ownStart+"`n"+$foreignEnd;$script:fakeLength=$script:fakeTail.Length
+$foreignState=Thread-State 'synthetic-id'
+if($foreignState.State -in @('completed','interrupted') -or $foreignState.HasStartMarker -or -not $foreignState.AmbiguousTerminal){throw 'A foreign terminal closed or confirmed this session.'}
+$newOwn='{"type":"event_msg","payload":{"type":"task_started","turn_id":"next-owned-turn"}}'
+$script:lifecycleState=@{};$script:fakeTail=$ownStart+"`n"+$foreignEnd+"`n"+$newOwn;$script:fakeLength=$script:fakeTail.Length
+$recovered=Thread-State 'synthetic-id'
+if(-not $recovered.HasStartMarker -or $recovered.StartKey -cne 'turn:next-owned-turn'){throw 'A later own start did not recover after a foreign boundary.'}
+$noThreadEnd='{"type":"event_msg","payload":{"type":"task_complete","turn_id":"next-owned-turn"}}'
+$script:lifecycleState=@{};$script:fakeTail=$newOwn+"`n"+$noThreadEnd;$script:fakeLength=$script:fakeTail.Length
+if((Thread-State 'synthetic-id').State -cne 'completed'){throw 'Lifecycle events without thread_id lost compatibility.'}
 Write-Output "Codex lifecycle: passive lock metadata, cache invalidation, matched completion and uncertainty verified."
 '@
 & ([scriptblock]::Create(($definitions -join "`n") + "`n" + $checks))

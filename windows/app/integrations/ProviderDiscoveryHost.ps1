@@ -8,7 +8,7 @@ $ProgressPreference='SilentlyContinue'
 # These named checkpoints exist only in explicitly gated synthetic tests.
 # No file, environment value or provider data is written to the checkpoint.
 function Signal-DiscoveryFixtureStage([string]$name){
- if($name -cnotin @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end','context-ready','serialize-start','serialize-end','stdout-start','stdout-end')){return}
+ if($name -cnotin @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','hermes-import-start','hermes-management-end','hermes-utility-end','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end','context-ready','serialize-start','serialize-end','stdout-start','stdout-end')){return}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED -cnotmatch '^Local\\AITM-Discovery-([0-9a-f]{32})-entered$'){return}
  try{
   $signal=[Threading.EventWaitHandle]::OpenExisting('Local\AITM-Discovery-'+$Matches[1]+'-'+$name)
@@ -68,6 +68,17 @@ try{
  $modulePath=[IO.Path]::Combine($integrationPath,$modules[$Provider])
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'path-outer-end'}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-path-ready'}
+ if($Provider -ceq 'hermes'){
+  # The verified Hermes discovery path uses built-in PowerShell commands.
+  # Load only the system modules directly, without searching module paths.
+  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'hermes-import-start'}
+  $management=[IO.Path]::Combine($PSHOME,'Modules','Microsoft.PowerShell.Management','Microsoft.PowerShell.Management.psd1')
+  Import-Module -Name $management -ErrorAction Stop
+  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'hermes-management-end'}
+  $utility=[IO.Path]::Combine($PSHOME,'Modules','Microsoft.PowerShell.Utility','Microsoft.PowerShell.Utility.psd1')
+  Import-Module -Name $utility -ErrorAction Stop
+  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'hermes-utility-end'}
+ }
  . $modulePath
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-ready'}
  $context=& $names[$Provider] -AppRoot $AppRoot

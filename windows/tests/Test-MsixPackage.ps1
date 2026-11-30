@@ -298,9 +298,9 @@ $packageName=[MsixTestActivation]::PackageOf([int]$processId)
 if(-not $packageName.StartsWith($identity+'_',[StringComparison]::OrdinalIgnoreCase)){throw 'The monitor process did not retain MSIX package identity.'}
 while(-not (Test-Path -LiteralPath $snapshot -PathType Leaf) -and $watch.Elapsed.TotalSeconds -lt 45){Start-Sleep -Milliseconds 200}
 if(-not (Test-Path -LiteralPath $snapshot -PathType Leaf)){throw 'The installed MSIX did not render its synthetic About view.'}
-Copy-Item -LiteralPath $snapshot -Destination (Join-Path $evidence 'about-dark.png')
 if(-not $appProcess.WaitForExit(30000)){throw 'The packaged preview did not exit.'}
 if($null -ne $appProcess.ExitCode -and $appProcess.ExitCode -ne 0){throw ('The packaged preview exited with code '+$appProcess.ExitCode)}
+Copy-Item -LiteralPath $snapshot -Destination (Join-Path $evidence 'about-dark.png')
 Write-Output 'MSIX install: test-signed package installed, packaged process identity and synthetic app rendering verified on the disposable runner.'
 
 function Invoke-HiddenPowerShell([string]$Arguments,[string]$InputText='', [switch]$Audit){

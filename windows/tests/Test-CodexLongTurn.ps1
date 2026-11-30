@@ -62,6 +62,16 @@ try{
  $owners.Add((Write-Fixture 'oversized-line' @($start) $true $true))
  if((Thread-State 'oversized-line').State -ne 'unknown' -or -not (Thread-State 'oversized-line').HasStartMarker){throw 'A long non-event line hid the previous turn boundary.'}
 
+ $foreignStart='{"timestamp":"'+$old+'","type":"event_msg","payload":{"type":"task_started","thread_id":"other-session","turn_id":"foreign-turn"}}'
+ $owners.Add((Write-Fixture 'foreign-long' @($foreignStart) $true $false))
+ $foreignState=Thread-State 'foreign-long'
+ if($foreignState.HasStartMarker -or $foreignState.StartKey -or $foreignState.State -ne 'unknown'){throw 'A foreign start in older history was accepted for this session.'}
+ $ownedStart='{"timestamp":"'+$old+'","type":"event_msg","payload":{"type":"task_started","thread_id":"foreign-long-terminal","turn_id":"owned-turn"}}'
+ $foreignEnd='{"timestamp":"'+$old+'","type":"event_msg","payload":{"type":"task_complete","thread_id":"other-session","turn_id":"owned-turn"}}'
+ $owners.Add((Write-Fixture 'foreign-long-terminal' @($ownedStart,$foreignEnd) $true $false))
+ $foreignState=Thread-State 'foreign-long-terminal'
+ if($foreignState.State -in @('completed','interrupted') -or $foreignState.HasStartMarker){throw 'A foreign terminal in older history closed or confirmed this session.'}
+
  $owners.Add((Write-Fixture 'burst' @($start) $true $false))
  if((Thread-State 'burst').State -ne 'unknown' -or -not (Thread-State 'burst').HasStartMarker){throw 'The burst fixture did not start as an unconfirmed turn.'}
  $writer=[IO.StreamWriter]::new($script:sessionPaths['burst'],$true,[Text.UTF8Encoding]::new($false))

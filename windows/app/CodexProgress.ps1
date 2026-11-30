@@ -2468,7 +2468,7 @@ function Lock-State([string]$path) {
  }
 }
 
-function Find-PriorLifecycle([string]$path) {
+function Find-PriorLifecycle([string]$path,[string]$id='') {
  $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
  try {
   $position=$stream.Length;$buffer=New-Object byte[] 262144;$carry='';$discardPartial=$false
@@ -2498,6 +2498,8 @@ function Find-PriorLifecycle([string]$path) {
     if($null -eq $payload -or $null -eq $payload.PSObject.Properties['type']){continue}
     $type=[string]$payload.type
     if($type -notin @('task_started','turn_started','task_complete','turn_complete','turn_aborted')){continue}
+    $eventThread=if($null -ne $payload.PSObject.Properties['thread_id']){[string]$payload.thread_id}else{''}
+    if($eventThread -and $id -and -not [string]::Equals($eventThread,$id,[StringComparison]::OrdinalIgnoreCase)){return $null}
     $turn=if($null -ne $payload.PSObject.Properties['turn_id']){[string]$payload.turn_id}else{''}
     if($type -in @('task_started','turn_started')){
      $raw=if($null -ne $record.PSObject.Properties['timestamp']){[string]$record.timestamp}else{''}
@@ -2564,6 +2566,16 @@ function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
    $payload=$record.payload
    if($null -eq $payload -or $null -eq $payload.PSObject.Properties["type"]){continue}
    $eventType=[string]$payload.type
+   $eventThread=if($null -ne $payload.PSObject.Properties['thread_id']){[string]$payload.thread_id}else{''}
+   if($eventThread -and -not [string]::Equals($eventThread,$id,[StringComparison]::OrdinalIgnoreCase)){
+    if($eventType -in @('task_started','turn_started','task_complete','turn_complete','turn_aborted')){
+     # An explicitly foreign boundary cannot start or close this session.
+     # Drop the cached turn until a later, locally owned start is observed.
+     $lifecycle='uncertain_terminal';$turnId='';$startKey='';$startedUtc=[DateTime]::MinValue
+     $lastEventUtc=[DateTime]::MinValue;$sawStart=$true
+    }
+    continue
+   }
    $eventTurn=if($null -ne $payload.PSObject.Properties["turn_id"]){[string]$payload.turn_id}else{""}
    $timestampValue=if($null -ne $record.PSObject.Properties["timestamp"]){$record.timestamp}else{$null}
    $timestamp=[DateTime]::MinValue
@@ -2595,7 +2607,7 @@ function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
    $priorLock=Lock-State (Join-Path $lockDirectory "$id.lock")
    if($priorLock -eq 'unavailable'){throw 'Codex session lock cannot be checked.'}
    if($priorLock -eq 'present' -or $AllowPriorWithoutLock){
-    $prior=Find-PriorLifecycle $path
+    $prior=Find-PriorLifecycle $path $id
     $scannedPrior=$true
     if($null -ne $prior){$parsed=& $parseTail $tail $prior}
    }

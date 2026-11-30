@@ -5,10 +5,15 @@ $fixture=Enter-SyntheticTestProcess 'provider-discovery' $PSCommandPath
 $appRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\app'))
 foreach($name in @('KimiRuntime.ps1','DeepSeekRuntime.ps1','HermesRuntime.ps1')){. (Join-Path $appRoot ('integrations\'+$name))}
 function Require([bool]$condition,[string]$message){if(-not $condition){throw $message}}
-function Wait-Discovery($discovery){
+function Wait-Discovery($discovery,[string]$label='unlabelled',$gate=$null){
  $watch=[Diagnostics.Stopwatch]::StartNew();$result=$null
  while($null -eq $result -and $watch.ElapsedMilliseconds -lt 15000){$result=Receive-ProviderDiscovery $discovery;if($null -eq $result){[Threading.Thread]::Sleep(20)}}
- if($null -eq $result){throw 'Synthetic provider discovery did not finish.'}
+ if($null -eq $result){
+  $stages='not-instrumented';$cpu='unavailable'
+  if($null -ne $gate){$observed=foreach($entry in $gate.StageEvents.GetEnumerator()){if($entry.Value.WaitOne(0)){[string]$entry.Key}};$stages=if(@($observed).Count){@($observed) -join ','}else{'none'}}
+  try{$cpu=[string][int64]$discovery.Process.TotalProcessorTime.TotalMilliseconds}catch{}
+  throw ('Synthetic provider discovery did not finish: '+$label+'; stages='+$stages+'; cpu-ms='+$cpu+'.')
+ }
  return $result
 }
 function Wait-KimiDiscovery($controller,[string]$stage){
@@ -57,17 +62,22 @@ function New-DiscoveryGate {
  $prefix='Local\AITM-Discovery-'+[guid]::NewGuid().ToString('N')
  return [PSCustomObject]@{EnteredName=($prefix+'-entered');ReleaseName=($prefix+'-release');Entered=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-entered'));Release=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-release'))}
 }
+function Add-DiscoveryStages($gate,[string]$provider){
+ [void]($gate|Add-Member NoteProperty StageEvents ([ordered]@{}))
+ $prefix=$gate.EnteredName.Substring(0,$gate.EnteredName.Length-'-entered'.Length)
+ $names=@('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','provider-enter','provider-ready','module-ready','context-ready','serialize-start','serialize-end','stdout-start','stdout-end')
+ if($provider -ceq 'kimi'){$names+=@('runtime-enter','strict-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end')}
+ if($provider -ceq 'hermes'){$names+=@('hermes-import-start','hermes-management-end','hermes-utility-end')}
+ foreach($name in $names){$gate.StageEvents[$name]=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-'+$name))}
+}
 $unicode=-join @(0x41f,0x440,0x43e,0x432,0x435,0x440,0x43a,0x430 | ForEach-Object {[char]$_})
 $bin=Join-Path $fixture ('bin-'+$unicode);[void][IO.Directory]::CreateDirectory($bin)
 $env:PATH=$bin;$env:KIMI_CODE_HOME=Join-Path $fixture ('kimi-'+$unicode);$env:DSH_HOME=Join-Path $fixture ('dsh-'+$unicode);$env:HERMES_HOME=Join-Path $fixture ('hermes-'+$unicode)
 $bootstrapGate=New-DiscoveryGate
-[void]($bootstrapGate|Add-Member NoteProperty StageEvents ([ordered]@{}))
-$bootstrapPrefix=$bootstrapGate.EnteredName.Substring(0,$bootstrapGate.EnteredName.Length-'-entered'.Length)
-foreach($stage in @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end','context-ready','serialize-start','serialize-end','stdout-start','stdout-end')){
- $bootstrapGate.StageEvents[$stage]=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($bootstrapPrefix+'-'+$stage))
-}
+Add-DiscoveryStages $bootstrapGate 'kimi'
 [void]$bootstrapGate.Release.Set()
 $controller=New-KimiMonitorController -AppRoot $appRoot -FixtureDiscoveryGate $bootstrapGate
+$traceGates=[Collections.Generic.List[object]]::new();$pending=@{}
 try{
  # Check the wire response separately from process startup, including string
  # escaping and booleans. Values here are synthetic and never used as paths.
@@ -113,9 +123,10 @@ try{
  foreach($name in @('ProviderDiscoveryHost.ps1','ProviderDiscovery.ps1','KimiRuntime.ps1')){
   [IO.File]::Copy((Join-Path $appRoot ('integrations\'+$name)),(Join-Path $unicodeIntegrations $name))
  }
- $unicodeDiscovery=Start-ProviderDiscovery -Provider kimi -AppRoot $unicodeApp
+ $unicodeGate=New-DiscoveryGate;Add-DiscoveryStages $unicodeGate 'kimi';[void]$unicodeGate.Release.Set();$traceGates.Add($unicodeGate)
+ $unicodeDiscovery=Start-ProviderDiscovery -Provider kimi -AppRoot $unicodeApp -FixtureGate $unicodeGate
  try{
-  $unicodeResult=Wait-Discovery $unicodeDiscovery
+  $unicodeResult=Wait-Discovery $unicodeDiscovery 'unicode-kimi' $unicodeGate
   Require (-not $unicodeResult.Failed -and $null -eq $unicodeResult.Context) 'A Unicode installation directory failed discovery.'
  }finally{Stop-ProviderDiscovery $unicodeDiscovery}
  $uncRoot='\\server.invalid\share '+$unicode
@@ -129,24 +140,30 @@ try{
  # these inert files is executed.
  $secondBin=Join-Path $fixture ('second '+$unicode);[void][IO.Directory]::CreateDirectory($secondBin)
  $currentNode=Join-Path $fixture 'node.exe';$secondNode=Join-Path $secondBin 'node.exe';$secondKimi=Join-Path $secondBin 'kimi.cmd'
- foreach($file in @($currentNode,$secondNode,$secondKimi)){[IO.File]::WriteAllText($file,'synthetic')}
+ $secondDsh=Join-Path $secondBin 'dsh.cmd';$secondPnpm=Join-Path $secondBin 'pnpm.cmd'
+ foreach($file in @($currentNode,$secondNode,$secondKimi,$secondDsh,$secondPnpm)){[IO.File]::WriteAllText($file,'synthetic')}
  $previousPath=$env:PATH;$previousLocation=(Get-Location).Path;$previousCurrent=[Environment]::CurrentDirectory
  try{
   Set-Location -LiteralPath $fixture;[Environment]::CurrentDirectory=$fixture
   $env:PATH=$secondBin+';'+$bin+';'+$secondBin
-  foreach($name in @('node.exe','kimi.cmd')){
-   $found=@(Find-KimiApplication $name)
+  foreach($entry in @(@('kimi','node.exe'),@('kimi','kimi.cmd'),@('deepseek','node.exe'),@('deepseek','dsh.cmd'),@('deepseek','pnpm.cmd'))){
+   $name=[string]$entry[1]
+   $found=if($entry[0] -ceq 'kimi'){@(Find-KimiApplication $name)}else{@(Find-DeepSeekApplication $name)}
    Require ($found.Count -eq 2 -and $found[0] -ceq (Join-Path $secondBin $name) -and $found[1] -ceq (Join-Path $bin $name)) 'The direct lookup did not preserve PATH order and uniqueness.'
   }
-  $env:PATH=';';Require (@(Find-KimiApplication 'node.exe').Count -eq 0) 'An empty PATH component searched the current directory.'
+  $env:PATH=';';Require (@(Find-KimiApplication 'node.exe').Count -eq 0 -and @(Find-DeepSeekApplication 'node.exe').Count -eq 0) 'An empty PATH component searched the current directory.'
   $env:PATH='.';$found=@(Find-KimiApplication 'node.exe')
   Require ($found.Count -eq 1 -and [IO.Path]::GetFullPath($found[0]) -ceq $currentNode) 'An explicit current-directory PATH entry was lost.'
+  $found=@(Find-DeepSeekApplication 'node.exe')
+  Require ($found.Count -eq 1 -and [IO.Path]::GetFullPath($found[0]) -ceq $currentNode) 'DeepSeek lost an explicit current-directory PATH entry.'
   $env:PATH=[IO.Path]::GetFileName($bin);$found=@(Find-KimiApplication 'node.exe')
   Require ($found.Count -eq 1 -and [IO.Path]::GetFullPath($found[0]) -ceq (Join-Path $bin 'node.exe')) 'A relative Unicode PATH entry was lost.'
+  $found=@(Find-DeepSeekApplication 'node.exe')
+  Require ($found.Count -eq 1 -and [IO.Path]::GetFullPath($found[0]) -ceq (Join-Path $bin 'node.exe')) 'DeepSeek lost a relative Unicode PATH entry.'
   $env:PATH='"'+$bin+'"';Require (@(Find-KimiApplication 'node.exe').Count -eq 0) 'A quoted PATH entry was interpreted differently.'
  }finally{
   $env:PATH=$previousPath;Set-Location -LiteralPath $previousLocation;[Environment]::CurrentDirectory=$previousCurrent
-  foreach($file in @($currentNode,$secondNode,$secondKimi)){[IO.File]::Delete($file)}
+  foreach($file in @($currentNode,$secondNode,$secondKimi,$secondDsh,$secondPnpm)){[IO.File]::Delete($file)}
   [IO.Directory]::Delete($secondBin)
  }
  [IO.File]::WriteAllText((Join-Path $kimiPackage 'package.json'),'{}')
@@ -159,9 +176,14 @@ try{
  Require ($null -ne $syntheticHermes) 'The synthetic Hermes context was unavailable.'
  $syntheticWire=Convert-DiscoveryResponse 'hermes' $syntheticHermes | ConvertFrom-Json
  Require ($syntheticWire.context.Python -ceq (Join-Path $project 'venv\Scripts\python.exe')) 'The synthetic Hermes context changed during serialization.'
- $pending=@{}
- foreach($provider in @('kimi','deepseek','hermes')){$pending[$provider]=Start-ProviderDiscovery -Provider $provider -AppRoot $appRoot}
- $kimi=Wait-Discovery $pending.kimi;$deep=Wait-Discovery $pending.deepseek;$hermes=Wait-Discovery $pending.hermes
+ $pendingGates=@{}
+ foreach($provider in @('kimi','deepseek','hermes')){
+  $gate=New-DiscoveryGate;Add-DiscoveryStages $gate $provider;[void]$gate.Release.Set();$traceGates.Add($gate);$pendingGates[$provider]=$gate
+  $pending[$provider]=Start-ProviderDiscovery -Provider $provider -AppRoot $appRoot -FixtureGate $gate
+ }
+ $kimi=Wait-Discovery $pending.kimi 'kimi-installed' $pendingGates.kimi
+ $deep=Wait-Discovery $pending.deepseek 'deepseek-installed' $pendingGates.deepseek
+ $hermes=Wait-Discovery $pending.hermes 'hermes-installed' $pendingGates.hermes
  Require (-not $kimi.Failed -and $kimi.Context.Anchor -ceq (Join-Path $kimiPackage 'package.json')) 'Background Kimi discovery lost its npm installation.'
  Require (-not $deep.Failed -and $deep.Context.Anchor -ceq (Join-Path $dshPackage 'package.json') -and $deep.Context.Pnpm -ceq (Join-Path $pnpmBin 'pnpm.mjs')) 'Background DeepSeek discovery lost its npm installation.'
  Require (-not $hermes.Failed -and $hermes.Context.Python -ceq (Join-Path $project 'venv\Scripts\python.exe')) 'Background Hermes discovery lost its verified environment.'
@@ -306,4 +328,11 @@ exit 0
  Require ($kimiFailed -and $deepFailed) 'A bridge output left open was not reported as failed.'
  $pendingOutput.SetResult('')
  'Provider discovery: absent and later installations, npm paths and Hermes environment verified in the background.'
-}finally{Stop-KimiMonitorController $controller;[void]$bootstrapGate.Release.Set();$bootstrapGate.Entered.Dispose();$bootstrapGate.Release.Dispose();foreach($event in $bootstrapGate.StageEvents.Values){$event.Dispose()}}
+}finally{
+ Stop-KimiMonitorController $controller
+ foreach($discovery in $pending.Values){Stop-ProviderDiscovery $discovery}
+ foreach($gate in @($bootstrapGate)+@($traceGates)){
+  [void]$gate.Release.Set();$gate.Entered.Dispose();$gate.Release.Dispose()
+  foreach($event in $gate.StageEvents.Values){$event.Dispose()}
+ }
+}

@@ -1,44 +1,59 @@
 Set-StrictMode -Version 2.0
-. (Join-Path $PSScriptRoot 'ProviderDiscovery.ps1')
+. ([IO.Path]::Combine($PSScriptRoot,'ProviderDiscovery.ps1'))
+
+# Only the exact runtime and npm command names are considered. Empty PATH
+# components do not implicitly include the process working directory.
+function Find-DeepSeekApplication {
+ param([Parameter(Mandatory=$true)][ValidateSet('node.exe','dsh.cmd','pnpm.cmd')][string]$Name)
+ $search=[Environment]::GetEnvironmentVariable('PATH','Process')
+ if([string]::IsNullOrEmpty($search)){return}
+ $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+ foreach($directory in $search.Split(';')){
+  if([string]::IsNullOrEmpty($directory)){continue}
+  try{$candidate=[IO.Path]::Combine($directory,$Name)}catch{continue}
+  if([IO.File]::Exists($candidate) -and $seen.Add($candidate)){$candidate}
+ }
+}
 
 # Resolve only installation paths. Profile contents are read by the bridge after
 # a user opens settings or the monitor checks an already connected source.
 function Get-DeepSeekRuntimeContext {
  param([Parameter(Mandatory=$true)][string]$AppRoot)
- $node = @(Get-Command -Name 'node.exe' -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Unique) | Select-Object -First 1
- $dshCommands = @(Get-Command -Name 'dsh.cmd' -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Unique)
- $pnpmCommands = @(Get-Command -Name 'pnpm.cmd' -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Unique)
- $dshCandidates = New-Object 'Collections.Generic.List[string]'
- $pnpmCandidates = New-Object 'Collections.Generic.List[string]'
+ $nodes=@(Find-DeepSeekApplication 'node.exe')
+ $node=if($nodes.Count){[string]$nodes[0]}else{''}
+ $dshCommands=@(Find-DeepSeekApplication 'dsh.cmd')
+ $pnpmCommands=@(Find-DeepSeekApplication 'pnpm.cmd')
+ $dshCandidates=[Collections.Generic.List[string]]::new()
+ $pnpmCandidates=[Collections.Generic.List[string]]::new()
  foreach($command in $dshCommands){
-  $directory = Split-Path -Parent $command
-  $dshCandidates.Add((Join-Path $directory 'node_modules\@deepseek-ai\dsh\package.json'))
-  $dshCandidates.Add((Join-Path $directory '..\@deepseek-ai\dsh\package.json'))
+  $directory=[IO.Path]::GetDirectoryName([string]$command)
+  $dshCandidates.Add([IO.Path]::Combine($directory,'node_modules\@deepseek-ai\dsh\package.json'))
+  $dshCandidates.Add([IO.Path]::Combine($directory,'..\@deepseek-ai\dsh\package.json'))
  }
  foreach($command in $pnpmCommands){
-  $directory = Split-Path -Parent $command
+  $directory=[IO.Path]::GetDirectoryName([string]$command)
   foreach($file in @('pnpm.mjs','pnpm.cjs')){
-   $pnpmCandidates.Add((Join-Path $directory ('node_modules\pnpm\bin\'+$file)))
-   $pnpmCandidates.Add((Join-Path $directory ('..\pnpm\bin\'+$file)))
+   $pnpmCandidates.Add([IO.Path]::Combine($directory,('node_modules\pnpm\bin\'+$file)))
+   $pnpmCandidates.Add([IO.Path]::Combine($directory,('..\pnpm\bin\'+$file)))
   }
  }
  if($env:APPDATA){
-  $dshCandidates.Add((Join-Path $env:APPDATA 'npm\node_modules\@deepseek-ai\dsh\package.json'))
-  foreach($file in @('pnpm.mjs','pnpm.cjs')){$pnpmCandidates.Add((Join-Path $env:APPDATA ('npm\node_modules\pnpm\bin\'+$file)))}
+  $dshCandidates.Add([IO.Path]::Combine($env:APPDATA,'npm\node_modules\@deepseek-ai\dsh\package.json'))
+  foreach($file in @('pnpm.mjs','pnpm.cjs')){$pnpmCandidates.Add([IO.Path]::Combine($env:APPDATA,('npm\node_modules\pnpm\bin\'+$file)))}
  }
- $anchor = @($dshCandidates | Where-Object {[IO.File]::Exists($_)} | Select-Object -First 1)
- $pnpm = @($pnpmCandidates | Where-Object {[IO.File]::Exists($_)} | Select-Object -First 1)
+ $anchor='';foreach($candidate in $dshCandidates){if([IO.File]::Exists($candidate)){$anchor=$candidate;break}}
+ $pnpm='';foreach($candidate in $pnpmCandidates){if([IO.File]::Exists($candidate)){$pnpm=$candidate;break}}
  $dshHome = if($env:DSH_HOME -and $env:DSH_HOME.Trim()){
   $configuredHome = $env:DSH_HOME.Trim()
   # IsPathRooted also accepts paths relative to the current drive or directory.
   # Only accept a drive-qualified or complete UNC path, never a device path.
   if($configuredHome -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/.?][^\\/]*[\\/][^\\/]+(?:[\\/]|$))'){return $null}
   try{[IO.Path]::GetFullPath($configuredHome)}catch{return $null}
- }elseif($env:USERPROFILE){Join-Path $env:USERPROFILE '.dsh'}else{''}
- $assets = Join-Path $AppRoot 'integrations'
- $bridge = Join-Path $assets 'deepseek-setup.mjs'
- if(-not $node -or -not $anchor.Count -or -not $pnpm.Count -or -not $dshHome -or -not [IO.File]::Exists($bridge)){return $null}
- return [PSCustomObject]@{Node=[IO.Path]::GetFullPath($node);Home=[IO.Path]::GetFullPath($dshHome);Assets=[IO.Path]::GetFullPath($assets);Anchor=[IO.Path]::GetFullPath($anchor[0]);Pnpm=[IO.Path]::GetFullPath($pnpm[0]);Bridge=[IO.Path]::GetFullPath($bridge)}
+ }elseif($env:USERPROFILE){[IO.Path]::Combine($env:USERPROFILE,'.dsh')}else{''}
+ $assets=[IO.Path]::Combine($AppRoot,'integrations')
+ $bridge=[IO.Path]::Combine($assets,'deepseek-setup.mjs')
+ if(-not $node -or -not $anchor -or -not $pnpm -or -not $dshHome -or -not [IO.File]::Exists($bridge)){return $null}
+ return [PSCustomObject]@{Node=[IO.Path]::GetFullPath($node);Home=[IO.Path]::GetFullPath($dshHome);Assets=[IO.Path]::GetFullPath($assets);Anchor=[IO.Path]::GetFullPath($anchor);Pnpm=[IO.Path]::GetFullPath($pnpm);Bridge=[IO.Path]::GetFullPath($bridge)}
 }
 
 function Start-DeepSeekRuntimeRequest {
