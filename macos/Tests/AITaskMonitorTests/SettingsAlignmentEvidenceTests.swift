@@ -53,11 +53,18 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
                 let host = NSHostingView(rootView: view)
                 let size = NSSize(width: viewportWidth, height: tall ? 5000 : 700)
                 host.frame = NSRect(origin: .zero, size: size)
+                let appWindow = !tall && viewportWidth == 560
+                let style: NSWindow.StyleMask = appWindow
+                    ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView] : [.borderless]
                 let window: NSWindow = tall
-                    ? TallFixtureWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                    ? TallFixtureWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: style,
                                         backing: .buffered, defer: false)
-                    : NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                    : NSWindow(contentRect: NSRect(origin: appWindow ? NSPoint(x: 100, y: 100) : .zero, size: size), styleMask: style,
                                backing: .buffered, defer: false)
+                if appWindow {
+                    window.titleVisibility = .hidden
+                    window.titlebarAppearsTransparent = true
+                }
                 window.isReleasedWhenClosed = false
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 window.contentView = host
@@ -153,7 +160,6 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
                                 config.width = max(1, Int(window.frame.width * scale))
                                 config.height = max(1, Int(window.frame.height * scale))
                                 config.showsCursor = false
-                                config.ignoreShadowsSingleWindow = true
                                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                                 let native = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
                                 try codexAtomicFixtureWrite(native, to: output.appendingPathComponent("\(screenshotName)-native.png"))
@@ -185,8 +191,11 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
                 .environment(\.settingsPreviewOpenCode, SettingsPreviewOpenCode(state: { .disconnected }, present: { false }))
                 .environment(\.colorScheme, dark ? .dark : .light)
             let host = NSHostingView(rootView: view)
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 700),
-                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 560, height: 700),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                  backing: .buffered, defer: false)
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = host
@@ -233,7 +242,6 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
                             config.width = max(1, Int(window.frame.width * scale))
                             config.height = max(1, Int(window.frame.height * scale))
                             config.showsCursor = false
-                            config.ignoreShadowsSingleWindow = true
                             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                             let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
                             try codexAtomicFixtureWrite(png, to: output.appendingPathComponent(
