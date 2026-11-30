@@ -8,7 +8,7 @@ $ProgressPreference='SilentlyContinue'
 # These named checkpoints exist only in explicitly gated synthetic tests.
 # No file, environment value or provider data is written to the checkpoint.
 function Signal-DiscoveryFixtureStage([string]$name){
- if($name -cnotin @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-end','kimi-start','kimi-end','context-ready')){return}
+ if($name -cnotin @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end','context-ready')){return}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED -cnotmatch '^Local\\AITM-Discovery-([0-9a-f]{32})-entered$'){return}
  try{
   $signal=[Threading.EventWaitHandle]::OpenExisting('Local\AITM-Discovery-'+$Matches[1]+'-'+$name)

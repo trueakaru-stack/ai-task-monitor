@@ -7,13 +7,16 @@ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'stric
 function Get-KimiRuntimeContext {
  param([Parameter(Mandatory=$true)][string]$AppRoot)
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'node-start'}catch{}}
- $node=@(Get-Command -Name 'node.exe' -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Unique) | Select-Object -First 1
+ $nodes=@(Get-Command -Name 'node.exe' -CommandType Application -All -ErrorAction SilentlyContinue)
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'node-command-end'}catch{}}
+ $node=if($nodes.Count){[string]$nodes[0].Source}else{''}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'node-end'}catch{}}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-start'}catch{}}
- $commands=@(Get-Command -Name 'kimi.cmd' -CommandType Application -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -Unique)
+ $commands=@(Get-Command -Name 'kimi.cmd' -CommandType Application -All -ErrorAction SilentlyContinue)
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-command-end'}catch{}}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'kimi-end'}catch{}}
- $roots=New-Object 'Collections.Generic.List[string]'
- foreach($command in $commands){$roots.Add([IO.Path]::GetDirectoryName($command))}
+ $roots=[Collections.Generic.List[string]]::new()
+ foreach($command in $commands){$roots.Add([IO.Path]::GetDirectoryName([string]$command.Source))}
  if($env:APPDATA){$roots.Add([IO.Path]::Combine($env:APPDATA,'npm'))}
  $anchor=''
  foreach($root in $roots){
