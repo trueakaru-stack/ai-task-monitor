@@ -3323,6 +3323,23 @@ function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expected
    [string](Prop $longProof 'IdentityToken' '') -ceq $identity -and [string](Prop $longProof 'TurnId' '') -ceq $turn -and
    [long](Prop $longProof 'FileLength' -1) -eq [long]$before.Length -and
    [long](Prop $longProof 'LastWriteUtcTicks' 0) -eq $before.LastWriteTimeUtc.Ticks
+  if(-not $verifiedLongTurn -and [long]$before.Length -gt 8388608){
+   # A cached active start can outlive the bounded history window. Ask the
+   # existing background reader for a current proof even when lifecycle state
+   # itself did not need recovery; never reuse a completed or different turn.
+   $observer=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
+   if($null -ne $observer -and $null -ne $observer.Value){
+    try{
+     $candidate=$observer.Value.LongLifecycle($id,$path,$identity)
+     $verifiedLongTurn=[bool](Prop $candidate 'Ready' $false) -and
+      [string](Prop $candidate 'Lifecycle' '') -ceq 'task_started' -and
+      [string](Prop $candidate 'IdentityToken' '') -ceq $identity -and
+      [string](Prop $candidate 'TurnId' '') -ceq $turn -and
+      [long](Prop $candidate 'FileLength' -1) -eq [long]$before.Length -and
+      [long](Prop $candidate 'LastWriteUtcTicks' 0) -eq $before.LastWriteTimeUtc.Ticks
+    }catch{}
+   }
+  }
   if($verifiedLongTurn){
    # Usually the newest summary is near the end. Try small, stable windows
    # first so frequent normal appends do not repeatedly invalidate the read.

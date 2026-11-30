@@ -85,7 +85,7 @@ try{
    Require (@($snapshot.Unavailable) -notcontains 'Codex') 'The synthetic Codex source became unavailable.'
    $matches=@($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $id})
    if($matches.Count -eq 1){$visibleCount++;if([string]$matches[0].StartKey -ceq 'turn:long-turn'){$longStartCount++};if($matches[0].Active){$activeCount++}}
-   if($matches.Count -eq 1 -and [string]$matches[0].TaskLastActivity -ceq 'Synthetic pipeline heading'){$card=$matches[0];break}
+   if($appender.Writes -ge 5 -and $matches.Count -eq 1 -and [string]$matches[0].TaskLastActivity -ceq 'Synthetic pipeline heading'){$card=$matches[0];break}
    Start-Sleep -Milliseconds 80
   }while($watch.ElapsedMilliseconds -lt 30000)
   Require (-not $appender.Failed -and $appender.Writes -ge 5) 'The sustained synthetic append did not run during the search.'
@@ -99,6 +99,90 @@ try{
  Require ($null -ne $card -and $card.Active -and $card.StartKey -ceq 'turn:long-turn') 'The cold long turn did not reach the visible task card.'
  Require ((Localized-TaskActivity $card) -ceq 'Last: Synthetic pipeline heading') 'The prior summary was displayed as a current operation.'
  Require (-not (($snapshot|ConvertTo-Json -Compress -Depth 8) -match 'PRIVATE_THOUGHT')) 'Raw reasoning escaped into the task snapshot.'
+
+ # Warm-start case: the monitor observed this turn while its start was near
+ # the tail. Incremental growth keeps the lifecycle cached after the start
+ # moves beyond the eight-MiB synchronous activity window.
+ $complete=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_complete';turn_id='long-turn'}}|ConvertTo-Json -Compress
+ $cachedStart=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_started';turn_id='cached-turn'}}|ConvertTo-Json -Compress
+ [IO.File]::AppendAllText($path,($complete+"`n"+$cachedStart+"`n"),$utf8)
+ $neighbor='synthetic-neighbor';$neighborPath=Join-Path $sessionsDirectory ($neighbor+'.jsonl')
+ $neighborHeader=@{type='session_meta';payload=@{id=$neighbor}}|ConvertTo-Json -Compress
+ $neighborStart=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_started';turn_id='neighbor-turn'}}|ConvertTo-Json -Compress
+ [IO.File]::WriteAllText($neighborPath,($neighborHeader+"`n"+$neighborStart+"`n"),$utf8)
+ $script:fixturePaths[$neighbor]=$neighborPath
+ $script:fixtureSessions+=@([PSCustomObject]@{id=$neighbor;thread_name='Synthetic neighbor';updated_at='revision'})
+ $watch.Restart();$seeded=$false
+ do{
+  $snapshot=Source-Snapshot
+  $matches=@($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $id -and [string]$_.StartKey -ceq 'turn:cached-turn' -and $_.Active -and $_.ActivityIdentity})
+  if($matches.Count -eq 1){$seeded=$true;break}
+  Start-Sleep -Milliseconds 80
+ }while($watch.ElapsedMilliseconds -lt 10000)
+ Require ($seeded) 'The warm synthetic turn could not be observed before growth.'
+ for($batch=0;$batch -lt 9;$batch++){
+  [IO.File]::AppendAllText($path,(($padding+"`n")*3),$utf8)
+  $watch.Restart();$observed=$false
+  do{
+   $snapshot=Source-Snapshot
+   $matches=@($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $id -and [string]$_.StartKey -ceq 'turn:cached-turn' -and $_.Active})
+   if($matches.Count -eq 1){$observed=$true;break}
+   Start-Sleep -Milliseconds 80
+  }while($watch.ElapsedMilliseconds -lt 5000)
+  Require ($observed) ('Incremental growth lost the observed warm turn; batch='+$batch+'; cards='+@($snapshot.Tasks).Count+'.')
+ }
+ $fresh=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='**Synthetic fresh heading**'});content=@(@{text='PRIVATE_THOUGHT'})}}|ConvertTo-Json -Compress -Depth 6
+ [IO.File]::AppendAllText($path,($fresh+"`n"),$utf8)
+ $tail=Read-ObservedCodexTail $path $id 8388608 $true
+ Require ((Codex-TurnStartIndex ($tail -split "`r?`n") 'cached-turn' $id) -lt 0) 'The warm turn did not outgrow the synchronous window.'
+ $appender=[SyntheticLongAppender]::new($path)
+ try{
+  $watch.Restart();$warmCard=$null
+  do{
+   $snapshot=Source-Snapshot
+   $matches=@($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $id -and [string]$_.StartKey -ceq 'turn:cached-turn' -and $_.Active})
+   Require (@($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $neighbor -and $_.Active}).Count -eq 1) 'The neighboring active task disappeared.'
+   if($appender.Writes -ge 5 -and $matches.Count -eq 1 -and [string]$matches[0].TaskLastActivity -ceq 'Synthetic fresh heading'){$warmCard=$matches[0];break}
+   Start-Sleep -Milliseconds 80
+  }while($watch.ElapsedMilliseconds -lt 25000)
+  Require (-not $appender.Failed -and $appender.Writes -ge 5) 'The warm synthetic journal was not updated continuously.'
+ }finally{$appender.Dispose()}
+ Require ($null -ne $warmCard) 'A cached long turn lost its fresh nearby heading.'
+ Require ((Localized-TaskActivity $warmCard) -ceq 'Last: Synthetic fresh heading') 'A historical heading was presented as current.'
+ # Only a proof bound to the current file version, identity and turn may
+ # authorize reading a summary whose start lies outside the normal window.
+ $verifiedFile=Get-Item -LiteralPath $path
+ $script:syntheticLongProof=[PSCustomObject]@{Ready=$true;Lifecycle='task_started';IdentityToken=$identity;TurnId='cached-turn';FileLength=[long]$verifiedFile.Length;LastWriteUtcTicks=$verifiedFile.LastWriteTimeUtc.Ticks}
+ $actualObserver=$script:codexRecentEventObserver
+ $fakeObserver=[PSCustomObject]@{}
+ $fakeObserver|Add-Member ScriptMethod LongLifecycle {param($thread,$file,$token) return $script:syntheticLongProof}
+ $script:codexRecentEventObserver=$fakeObserver
+ try{
+  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq 'Synthetic fresh heading') 'A matching long-turn proof did not recover the nearby heading.'
+  $script:syntheticLongProof.IdentityToken='other-identity'
+  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A proof from another file identity was accepted.'
+  $script:syntheticLongProof.IdentityToken=$identity;$script:syntheticLongProof.TurnId='other-turn'
+  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A proof from another turn was accepted.'
+  $script:syntheticLongProof.TurnId='cached-turn';$script:syntheticLongProof.FileLength=[long]$verifiedFile.Length-1
+  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A proof from an older file length was accepted.'
+  $script:syntheticLongProof.FileLength=[long]$verifiedFile.Length;$script:syntheticLongProof.LastWriteUtcTicks=$verifiedFile.LastWriteTimeUtc.Ticks-1
+  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A proof from an older file timestamp was accepted.'
+  $script:syntheticLongProof.LastWriteUtcTicks=$verifiedFile.LastWriteTimeUtc.Ticks;$script:syntheticLongProof.Lifecycle='task_complete'
+  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A completed turn proof was accepted as active.'
+  $script:syntheticLongProof.Lifecycle='task_started';$script:syntheticLongProof.Ready=$false
+  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'An unfinished proof was accepted.'
+  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $neighborPath $identity $null) -ceq '') 'A different selected path was accepted.'
+ }finally{$script:codexRecentEventObserver=$actualObserver}
+ $cachedComplete=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_complete';turn_id='cached-turn'}}|ConvertTo-Json -Compress
+ [IO.File]::AppendAllText($path,($cachedComplete+"`n"),$utf8)
+ $watch.Restart();$completed=$false
+ do{
+  $snapshot=Source-Snapshot
+  if(@($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $id}).Count -eq 0 -and
+     @($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $neighbor -and $_.Active}).Count -eq 1){$completed=$true;break}
+  Start-Sleep -Milliseconds 80
+ }while($watch.ElapsedMilliseconds -lt 10000)
+ Require ($completed) 'A completed cached turn remained visible or hid its active neighbor.'
  $newStart=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_started';turn_id='next-turn'}}|ConvertTo-Json -Compress
  [IO.File]::AppendAllText($path,($newStart+"`n"),$utf8)
  $watch.Restart();$next=$null
@@ -112,7 +196,7 @@ try{
  Write-Output ('Synthetic long lifecycle pipeline: cold active chat, honest heading and new-turn isolation passed; append writes='+$continuousWrites+'; elapsed-ms='+$continuousMilliseconds+'.')
 }finally{
  $script:codexRecentEventObserver.Dispose()
- foreach($item in @($path,$sessionIndex)){if([IO.File]::Exists($item)){[IO.File]::Delete($item)}}
+ foreach($item in @($path,$sessionIndex,$neighborPath)){if($item -and [IO.File]::Exists($item)){[IO.File]::Delete($item)}}
  foreach($directory in @($sessionsDirectory,$lockDirectory,$fixture)){if([IO.Directory]::Exists($directory)){[IO.Directory]::Delete($directory)}}
 }
 '@
