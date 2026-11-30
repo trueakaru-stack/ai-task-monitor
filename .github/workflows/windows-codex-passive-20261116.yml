@@ -20,6 +20,7 @@ on:
       - 'windows/msix/Build-StorePackage.ps1'
       - 'windows/app/VersionInfo.cs'
       - 'windows/tests/Test-Codex*.ps1'
+      - 'windows/tests/Test-StoreClaudeInterop.ps1'
       - 'windows/tests/Test-CompactDotReuse.ps1'
       - 'windows/tests/Test-ReleaseUpdates.ps1'
       - 'windows/tests/Test-SourceAvailability.ps1'

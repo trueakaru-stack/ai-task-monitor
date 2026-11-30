@@ -1,4 +1,14 @@
 $ErrorActionPreference='Stop'
+if($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows'){
+ throw 'The Store hook test requires a disposable hosted Windows runner.'
+}
+function Assert-StoreClaudeEvent($record,[string]$session){
+ if($null -eq $record -or [string]$record.provider -cne 'claude' -or [string]$record.event -cne 'UserPromptSubmit' -or
+    [string]$record.session_id -cne $session -or $record.active -isnot [bool] -or -not $record.active){throw 'Store hook event or session was not preserved.'}
+ foreach($name in @('prompt','cwd','tool_input','tool_response')){
+  if($null -ne $record.PSObject.Properties[$name]){throw 'Store hook persisted a private input field.'}
+ }
+}
 $root=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('aitm-store-claude-'+[Guid]::NewGuid().ToString('N'))))
 $prefix=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\'
 if(-not $root.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Unsafe test directory.'}
@@ -7,10 +17,17 @@ $oldProfile=$env:USERPROFILE;$oldLocal=$env:LOCALAPPDATA;$oldInstall=$env:AITM_T
 try{
  $app=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\app'))
  $store=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\msix'))
+ $compiler=[IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'Microsoft.NET','Framework64','v4.0.30319\csc.exe')
+ if(-not [IO.File]::Exists($compiler)){$compiler=[IO.Path]::Combine([Environment]::GetFolderPath('Windows'),'Microsoft.NET','Framework','v4.0.30319\csc.exe')}
+ if(-not [IO.File]::Exists($compiler)){throw 'The Windows C# compiler is unavailable.'}
+ $helper=Join-Path $root 'ClaudeStageObservation.dll'
+ & $compiler /nologo /target:library /platform:anycpu /optimize+ /reference:System.Web.Extensions.dll ("/out:"+$helper) (Join-Path $app 'ClaudeStageObservation.cs')
+ if($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($helper)){throw 'The synthetic Claude stage helper did not compile.'}
  $layouts=@((Join-Path $root "package version 'one'"),(Join-Path $root 'package-version-two'))
  foreach($layout in $layouts){
   [void][IO.Directory]::CreateDirectory($layout)
   foreach($name in @('Configure-ClaudeIntegration.ps1','ClaudeTaskHook.ps1','ClaudeLoopClient.ps1','CodexProgress.ps1')){Copy-Item -LiteralPath (Join-Path $app $name) -Destination (Join-Path $layout $name)}
+  Copy-Item -LiteralPath $helper -Destination (Join-Path $layout 'ClaudeStageObservation.dll')
   Copy-Item -LiteralPath (Join-Path $store 'StoreClaudeHook.ps1') -Destination (Join-Path $layout 'StoreClaudeHook.ps1')
   [IO.File]::WriteAllText((Join-Path $layout 'store-channel.marker'),'store')
   [IO.File]::WriteAllText((Join-Path $layout 'AppxManifest.xml'),'<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"><Identity Name="imatrue.AITaskMonitor" Publisher="CN=115CA8A1-932E-47B0-A1AB-4491DF2684C5" Version="1.0.0.0" ProcessorArchitecture="x64"/></Package>')
@@ -44,6 +61,32 @@ function Get-AppxPackage {
  }
  $events=@(Get-Content -LiteralPath $eventFile -Encoding UTF8)
  if($events.Count -ne 2 -or ($events -join '') -match 'do not store me|C:\\\\private'){throw 'Store hook lost events or persisted private input.'}
+ for($i=0;$i -lt $events.Count;$i++){
+  try{$record=$events[$i] | ConvertFrom-Json -ErrorAction Stop}catch{throw 'Store hook produced invalid event JSON.'}
+  Assert-StoreClaudeEvent $record ('synthetic-'+$i)
+ }
+ # The former count-only assertion accepted two Unknown records when the
+ # helper was missing. Prove that the exact-event assertion rejects one.
+ $savedProfile=$env:USERPROFILE;$missingProfile=Join-Path $root 'missing-helper-profile'
+ $missingHelper=Join-Path $layouts[1] 'ClaudeStageObservation.dll';$parkedHelper=Join-Path $layouts[1] 'ClaudeStageObservation.synthetic-parked.dll'
+ if([IO.File]::Exists($parkedHelper)){throw 'Synthetic helper parking path already exists.'}
+ try{
+  [IO.Directory]::CreateDirectory($missingProfile)|Out-Null
+  $env:USERPROFILE=$missingProfile;$env:AITM_TEST_INSTALL_PATH=$layouts[1]
+  [IO.File]::Move($missingHelper,$parkedHelper)
+  '{"hook_event_name":"UserPromptSubmit","session_id":"synthetic-missing","prompt":"do not store me","cwd":"C:\\private"}' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded
+  $badFile=Join-Path $missingProfile '.ai-task-monitor\claude-events-v2.jsonl'
+  if($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($badFile)){throw 'The missing-helper control did not produce its synthetic record.'}
+  $badEvents=@(Get-Content -LiteralPath $badFile -Encoding UTF8)
+  if($badEvents.Count -ne 1){throw 'The missing-helper control produced an unexpected number of records.'}
+  $badRecord=$badEvents[0] | ConvertFrom-Json -ErrorAction Stop
+  if([string]$badRecord.event -cne 'Unknown' -or [string]$badRecord.session_id -cne ''){throw 'The missing-helper control did not exercise the former failure.'}
+  $rejected=$false;try{Assert-StoreClaudeEvent $badRecord 'synthetic-missing'}catch{$rejected=$true}
+  if(-not $rejected){throw 'The exact-event assertion accepted a missing stage helper.'}
+ }finally{
+  $env:USERPROFILE=$savedProfile
+  if([IO.File]::Exists($parkedHelper) -and -not [IO.File]::Exists($missingHelper)){[IO.File]::Move($parkedHelper,$missingHelper)}
+ }
  if(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'CodexTaskProgress\claude-events-v2.jsonl')){throw 'Store hook wrote to the standalone edition directory.'}
  $env:AITM_TEST_PUBLISHER='CN=Other Publisher'
  '{"hook_event_name":"UserPromptSubmit","session_id":"untrusted"}' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded
@@ -59,7 +102,7 @@ function Get-AppxPackage {
  if($LASTEXITCODE -ne 0){throw 'Store hook removal failed.'}
  $parsed=Get-Content -Raw -Encoding UTF8 -LiteralPath $settings|ConvertFrom-Json
  if($null -ne $parsed.hooks.PSObject.Properties['UserPromptSubmit'] -or $parsed.unrelated -ne 'keep' -or $parsed.hooks.PreToolUse[0].hooks[0].command -ne 'echo foreign'){throw 'Store hook removal changed unrelated settings.'}
- Write-Output 'Store Claude hook: stable package identity, updates, publisher validation, privacy and safe removal verified.'
+ Write-Output 'Store Claude hook: exact events and sessions, missing-helper control, package identity, privacy and safe removal verified.'
 }finally{
  $env:USERPROFILE=$oldProfile;$env:LOCALAPPDATA=$oldLocal;$env:AITM_TEST_INSTALL_PATH=$oldInstall;$env:AITM_TEST_PUBLISHER=$oldPublisher;$env:AITM_TEST_MISSING=$oldMissing
  if(Test-Path -LiteralPath $root){$resolved=(Resolve-Path -LiteralPath $root).Path;if($resolved -ne $root -or -not $resolved.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Unsafe fixture cleanup path.'};Remove-Item -LiteralPath $resolved -Recurse -Force}

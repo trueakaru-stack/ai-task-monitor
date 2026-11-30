@@ -4,7 +4,7 @@ Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
 $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source did not parse.'}
-$names=@('Prop','Brush','Text','Get-CursorHintPosition','New-CursorHint','Update-ConditionalHint','Add-ConditionalHint','Localized-TaskActivity','Related-AgentStatus','Related-AgentActivity','Add-RelatedAgentContent')
+$names=@('Prop','Brush','Text','Get-CursorHintPosition','New-CursorHint','Update-ConditionalHint','Add-ConditionalHint','Localized-TaskActivity','Related-AgentStatus','Related-AgentActivity','Task-VisualActive','Get-LoopWarning','Related-FirstLoopIndex','Add-LoopWarning','Add-RelatedAgentContent')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
@@ -13,7 +13,7 @@ $checks=@'
 function Require([bool]$condition,[string]$message){if(-not $condition){throw $message}}
 function Tr([string]$text){return 'Last: '}
 $script:palette=@{Activity='#888888';Primary='#111111'};$script:resolvedTheme='light';$script:resolvedLanguage='en';$script:relatedAgentsExpanded=@{parent=$true}
-$HintSnapshotFile='';$PreviewActiveTasks=1
+$HintSnapshotFile='';$PreviewActiveTasks=1;$script:diagnosticRuntime=$null;$script:claudeLoopStates=@{}
 $agent=[PSCustomObject]@{AgentNickname='A-very-long-agent-name-for-testing-ellipsis';Provider='codex';Status='unknown';Active=$false;Paused=$false;Activity='';AgentLastActivity='A very long historical action that must be shortened and still be accessible in a complete hover hint'}
 $task=[PSCustomObject]@{Id='parent';RelatedAgents=@($agent)}
 $window=New-Object Windows.Window;$window.WindowStyle='None';$window.Left=-10000;$window.Top=-10000;$window.Width=350;$window.Height=130;$window.ShowActivated=$false;$window.ShowInTaskbar=$false
