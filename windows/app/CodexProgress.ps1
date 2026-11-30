@@ -1,4 +1,4 @@
-param(
+﻿param(
  [string]$ProgressFile = "",
  [string]$SnapshotFile = "",
  [switch]$CompactMode,

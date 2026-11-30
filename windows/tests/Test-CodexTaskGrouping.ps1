@@ -1,5 +1,9 @@
 $ErrorActionPreference='Stop'
 $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
+$prefix=[byte[]]::new(3)
+$stream=[IO.File]::OpenRead($source)
+try{$read=$stream.Read($prefix,0,3)}finally{$stream.Dispose()}
+if($read -ne 3 -or $prefix[0] -ne 0xef -or $prefix[1] -ne 0xbb -or $prefix[2] -ne 0xbf){throw 'Windows PowerShell source must retain its UTF-8 BOM.'}
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source did not parse.'}
 $names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-StableHeight','Task-VisualActive','Get-LoopWarning','Source-WarningText','Source-EmptyText')
