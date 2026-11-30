@@ -1295,6 +1295,73 @@ final class CodexExecDiscoveryTests: XCTestCase {
         for _ in 0..<lines { try handle.write(contentsOf: bytes) }
     }
 
+    func testPlanHistoryPreservesTurnsAcrossLargeAndPartialRecords() throws {
+        let root = try makeRoot()
+        let file = try rollout(root, fileID: first, source: "cli")
+        let cache = CodexPlanHistoryCache()
+        func appendBytes(_ bytes: Data) throws {
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: bytes)
+        }
+        func plan(_ title: String) throws -> Data {
+            let input = try JSONSerialization.data(withJSONObject: ["plan": [
+                ["step": title, "status": "in_progress"], ["step": "Next", "status": "pending"]
+            ]])
+            return try JSONSerialization.data(withJSONObject: ["type": "response_item", "payload": [
+                "type": "function_call", "name": "update_plan", "arguments": String(decoding: input, as: UTF8.self)
+            ]])
+        }
+        var firstPlan = try plan("First")
+        firstPlan.append(0x0a)
+        try appendBytes(firstPlan)
+        var snapshot = try cache.read(from: file)
+        XCTAssertEqual(snapshot.steps.map(\.title), ["First", "Next"])
+        XCTAssertTrue(snapshot.confirmed)
+        var large = try JSONSerialization.data(withJSONObject: ["type": "response_item", "payload": [
+            "type": "function_call_output", "output": String(repeating: "x", count: 4_980_736)
+        ]])
+        large.append(0x0a)
+        try appendBytes(large)
+        try append("task_started", to: file, turn: "new-turn")
+        snapshot = try cache.read(from: file)
+        XCTAssertEqual(snapshot.steps.map(\.title), ["First", "Next"])
+        XCTAssertFalse(snapshot.confirmed)
+        let nextPlan = try plan("Second")
+        let split = nextPlan.count / 2
+        try appendBytes(Data(nextPlan.prefix(split)))
+        snapshot = try cache.read(from: file)
+        XCTAssertEqual(snapshot.steps.map(\.title), ["First", "Next"])
+        XCTAssertFalse(snapshot.confirmed)
+        var remainder = Data(nextPlan.dropFirst(split))
+        remainder.append(0x0a)
+        try appendBytes(remainder)
+        snapshot = try cache.read(from: file)
+        XCTAssertEqual(snapshot.steps.map(\.title), ["Second", "Next"])
+        XCTAssertTrue(snapshot.confirmed)
+        let start = #"{"type":"event_msg","payload":{"type":"task_started","turn_id":"replacement"}}"# + "\n"
+        try writeFixture(Data(start.utf8), to: file)
+        XCTAssertTrue(try cache.read(from: file).steps.isEmpty)
+    }
+
+    func testPlanHistoryRejectsOversizedCompleteRecord() throws {
+        let root = try makeRoot()
+        let file = try rollout(root, fileID: first, source: "cli")
+        let cache = CodexPlanHistoryCache()
+        _ = try cache.read(from: file)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(repeating: 0x78, count: 16_777_217))
+        try handle.close()
+        XCTAssertNoThrow(try cache.read(from: file), "An incomplete oversized line remains pending")
+        let finish = try FileHandle(forWritingTo: file)
+        try finish.seekToEnd()
+        try finish.write(contentsOf: Data([0x0a]))
+        try finish.close()
+        XCTAssertThrowsError(try cache.read(from: file), "A completed oversized line must be rejected")
+    }
+
     func testForeignLifecycleEventsCannotChangeCodexTaskTurn() throws {
         for indexed in [true, false] {
             let root = try makeRoot()
@@ -1330,6 +1397,36 @@ final class CodexExecDiscoveryTests: XCTestCase {
         }
     }
 
+    func testForeignStartDoesNotBlockOwnCompletionAndEmptyThreadIsAccepted() throws {
+        for indexed in [true, false] {
+            for explicitEmpty in [true, false] {
+                let root = try makeRoot()
+                let observedSince = Date().addingTimeInterval(-5)
+                if indexed { try index(root, id: first) }
+                let file = try rollout(root, fileID: first, source: indexed ? "cli" : "exec")
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let timestamp = formatter.string(from: Date())
+                var ownStart: [String: Any] = ["type": "task_started", "turn_id": "fixture-turn"]
+                var ownEnd: [String: Any] = ["type": "task_complete", "turn_id": "fixture-turn"]
+                if explicitEmpty { ownStart["thread_id"] = ""; ownEnd["thread_id"] = "" }
+                let foreign: [String: Any] = ["type": "task_started", "thread_id": second, "turn_id": "foreign-turn"]
+                let handle = try FileHandle(forWritingTo: file)
+                try handle.seekToEnd()
+                for payload in [ownStart, foreign, ownEnd] {
+                    var bytes = try JSONSerialization.data(withJSONObject: ["timestamp": timestamp, "type": "event_msg", "payload": payload])
+                    bytes.append(0x0a)
+                    try handle.write(contentsOf: bytes)
+                }
+                try handle.close()
+                let snapshot = try CodexTaskReader(codexHome: root).readSnapshot(observedSince: observedSince,
+                                                                                 previouslyObserved: [first])
+                XCTAssertTrue(snapshot.terminalIDs.contains(first), "indexed=\(indexed), empty=\(explicitEmpty)")
+                XCTAssertFalse(snapshot.tasks.contains { $0.id == first })
+            }
+        }
+    }
+
     func testUnsafeActivityLabelsAndRawReasoningStayHidden() throws {
         let reader = CodexTaskReader(codexHome: URL(fileURLWithPath: "/tmp/unused"))
         func line(_ type: String, _ payload: [String: Any]) throws -> String {
@@ -1342,7 +1439,10 @@ final class CodexExecDiscoveryTests: XCTestCase {
             ["type": "agent_reasoning", "text": "PRIVATE_RAW_REASONING without a heading"],
             ["type": "agent_message", "phase": "commentary", "message": "password: fixture_secret"],
             ["type": "agent_message", "phase": "commentary", "message": "\"api_key\": \"fixture_secret\""],
-            ["type": "agent_message", "phase": "commentary", "message": "Bearer syntheticfixturevalue"]
+            ["type": "agent_message", "phase": "commentary", "message": "Bearer syntheticfixturevalue"],
+            ["type": "agent_message", "phase": "commentary", "message": "OPENAI_API_KEY=fixture_secret"],
+            ["type": "agent_message", "phase": "commentary", "message": "DATABASE_PASSWORD=fixture_secret"],
+            ["type": "agent_message", "phase": "commentary", "message": "GITHUB_TOKEN=fixture_secret"]
         ]
         for payload in examples {
             let observed = reader.parseActivity(from: start + "\n" + (try line("event_msg", payload)),

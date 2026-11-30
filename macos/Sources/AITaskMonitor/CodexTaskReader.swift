@@ -894,9 +894,9 @@ struct CodexTaskReader {
                 continue
             }
             guard record.string("type") == "event_msg" else { continue }
-            if let thread = payload["thread_id"], (thread as? String) != id {
-                current = ""; terminal = nil
-                continue
+            if let rawThread = payload["thread_id"] {
+                guard let thread = rawThread as? String else { current = ""; terminal = nil; continue }
+                if !thread.isEmpty && thread != id { continue }
             }
             let kind = payload.string("type")
             if kind == "thread_rolled_back" {
@@ -937,7 +937,10 @@ struct CodexTaskReader {
                   let payload = record.object("payload"),
                   ["task_complete", "turn_complete", "turn_aborted"].contains(payload.string("type")),
                   payload.string("turn_id") == turn else { return false }
-            return payload.string("thread_id").isEmpty || payload.string("thread_id") == id
+            if let rawThread = payload["thread_id"] {
+                return (rawThread as? String).map { $0.isEmpty || $0 == id } ?? false
+            }
+            return true
         }) else { return nil }
         let prefix = lines[..<ending].joined(separator: "\n")
         let activity = parseActivity(from: prefix, sessionID: id, preferLatestObservation: true)
@@ -953,7 +956,10 @@ struct CodexTaskReader {
                 continue
             }
             guard record.string("type") == "event_msg" else { continue }
-            if let thread = payload["thread_id"], (thread as? String) != id { current = ""; continue }
+            if let rawThread = payload["thread_id"] {
+                guard let thread = rawThread as? String else { current = ""; continue }
+                if !thread.isEmpty && thread != id { continue }
+            }
             let kind = payload.string("type")
             if ["task_started", "turn_started"].contains(kind) {
                 current = FileHelpers.isoDate(record["timestamp"]) == nil ? "" : payload.string("turn_id")
@@ -1201,7 +1207,7 @@ struct CodexTaskReader {
                     }
                 }
             }
-            if !summary.isEmpty {
+            if !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 if let extracted = FileHelpers.reasoningActivity(summary,
                     requiresHeading: recordType == "event_msg" && kind == "agent_reasoning") {
                     latestSummary = extracted
@@ -1625,8 +1631,10 @@ struct CodexTaskReader {
 
         private mutating func observe(_ record: [String: Any], payload: [String: Any], id: String) {
             guard captureActivity, state.running, hasConsistentTurn else { return }
-            let threadMatches = payload["thread_id"] == nil || (payload["thread_id"] as? String) == id
-            let turnMatches = payload["turn_id"] == nil || (payload["turn_id"] as? String) == currentTurn
+            let threadMatches = payload["thread_id"] == nil ||
+                ((payload["thread_id"] as? String).map { $0.isEmpty || $0 == id } ?? false)
+            let turnMatches = payload["turn_id"] == nil ||
+                ((payload["turn_id"] as? String).map { $0.isEmpty || $0 == currentTurn } ?? false)
             guard threadMatches, turnMatches else { return }
             let recordType = record.string("type")
             let kind = payload.string("type")
@@ -1688,7 +1696,7 @@ struct CodexTaskReader {
                     }
                 }
             }
-            if !summary.isEmpty {
+            if !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 lastAvailableActivity = FileHelpers.reasoningActivity(summary,
                     requiresHeading: recordType == "event_msg" && kind == "agent_reasoning")
                 lastActivityIsFigma = false
@@ -1707,8 +1715,10 @@ struct CodexTaskReader {
             // existing strict parser also enforces a bounded JSON record.
             guard CodexUniqueJSONKeys.accepts(bytes, maximumBytes: maximumLineBytes) else { invalidate(); return }
             if record.string("type") == "response_item", state.running {
-                let threadMatches = payload["thread_id"] == nil || (payload["thread_id"] as? String) == id
-                let turnMatches = payload["turn_id"] == nil || (payload["turn_id"] as? String) == state.turnID
+                let threadMatches = payload["thread_id"] == nil ||
+                    ((payload["thread_id"] as? String).map { $0.isEmpty || $0 == id } ?? false)
+                let turnMatches = payload["turn_id"] == nil ||
+                    ((payload["turn_id"] as? String).map { $0.isEmpty || $0 == state.turnID } ?? false)
                 if threadMatches && turnMatches,
                    let date = FileHelpers.isoDate(record["timestamp"]) {
                     if state.latestEvent.map({ date > $0 }) ?? true { state.latestEvent = date }
@@ -1916,7 +1926,10 @@ struct CodexTaskReader {
                   record.string("type") == "event_msg", let payload = record.object("payload"),
                   ["task_started", "turn_started"].contains(payload.string("type")),
                   !payload.string("turn_id").isEmpty, FileHelpers.isoDate(record["timestamp"]) != nil else { return false }
-            return payload["thread_id"] == nil || (payload["thread_id"] as? String) == id
+            if let rawThread = payload["thread_id"] {
+                return (rawThread as? String).map { $0.isEmpty || $0 == id } ?? false
+            }
+            return true
         }
 
         private func findStart(in part: Data, at start: UInt64, entry: Entry, id: String) -> Bool {

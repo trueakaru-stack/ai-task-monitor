@@ -116,19 +116,24 @@ final class CodexPlanHistoryCache {
         while cursor < size {
             let remaining = Int(min(UInt64(65_536), size - cursor))
             guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else { throw CocoaError(.fileReadUnknown) }
-            for byte in chunk {
-                cursor += 1
-                if byte == 10 {
-                    if oversized { throw CocoaError(.fileReadTooLarge) }
-                    let text = String(decoding: line, as: UTF8.self)
-                    CodexPlanParser.consume(text[...], into: &state)
-                    line.removeAll(keepingCapacity: true)
-                    completeOffset = cursor
-                } else if !oversized {
-                    if line.count < maximumLine { line.append(byte) }
-                    else { line.removeAll(keepingCapacity: true); oversized = true }
-                }
+            var start = chunk.startIndex
+            while start < chunk.endIndex, let newline = chunk[start...].firstIndex(of: 10) {
+                let piece = chunk[start..<newline]
+                if oversized || line.count + piece.count > maximumLine { throw CocoaError(.fileReadTooLarge) }
+                line.append(contentsOf: piece)
+                let text = String(decoding: line, as: UTF8.self)
+                CodexPlanParser.consume(text[...], into: &state)
+                line.removeAll(keepingCapacity: true)
+                let next = chunk.index(after: newline)
+                completeOffset = cursor + UInt64(chunk.distance(from: chunk.startIndex, to: next))
+                start = next
             }
+            let trailing = chunk[start..<chunk.endIndex]
+            if !oversized {
+                if line.count + trailing.count <= maximumLine { line.append(contentsOf: trailing) }
+                else { line.removeAll(keepingCapacity: true); oversized = true }
+            }
+            cursor += UInt64(chunk.count)
         }
         let savedAnchor = try anchor(of: handle, at: completeOffset)
         let entry = Entry(device: device, inode: inode, size: size, modified: modified,

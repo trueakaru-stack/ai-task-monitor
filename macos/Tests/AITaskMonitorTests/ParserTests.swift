@@ -117,9 +117,11 @@ final class ParserTests: XCTestCase {
 
     func testActivityUsesLatestCommentary() {
         let reader = CodexTaskReader(codexHome: URL(fileURLWithPath: "/tmp/unused"))
-        let first = #"{"type":"event_msg","payload":{"type":"agent_reasoning","text":"Старое действие"}}"#
-        let second = #"{"type":"event_msg","payload":{"type":"agent_reasoning","text":"Новое действие"}}"#
+        let first = #"{"type":"event_msg","payload":{"type":"agent_reasoning","text":"**Старое действие**"}}"#
+        let second = #"{"type":"event_msg","payload":{"type":"agent_reasoning","text":"**Новое действие**"}}"#
         XCTAssertEqual(reader.parseActivity(from: first + "\n" + second), "Новое действие")
+        let raw = #"{"type":"event_msg","payload":{"type":"agent_reasoning","text":"PRIVATE_RAW_REASONING"}}"#
+        XCTAssertEqual(reader.parseActivity(from: raw), "")
     }
 
     func testActivityReadsCurrentSummaryWithoutExposingRawReasoning() {

@@ -255,7 +255,9 @@ final class SettingsAlignmentEvidenceTests: XCTestCase {
                 }
                 XCTAssertEqual(window.contentLayoutRect.width, 560, accuracy: 1,
                                "The app window must restore its configured full-view width")
-                XCTAssertEqual(window.contentLayoutRect.height, 700, accuracy: 1,
+                // A titled window excludes its title bar from contentLayoutRect.
+                // The frame and full-size hosting view must both stay 700 pt.
+                XCTAssertEqual(window.frame.height, 700, accuracy: 1,
                                "The app window must restore its configured full-view height")
                 XCTAssertEqual(host.bounds.width, 560, accuracy: 1,
                                "The hosting view must match the restored app window")

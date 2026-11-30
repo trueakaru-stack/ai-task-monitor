@@ -2,7 +2,7 @@ import Foundation
 
 enum FileHelpers {
     private static let activitySecretPattern: NSRegularExpression? = try? NSRegularExpression(pattern:
-        #"(?i)\b(?:api[\s_-]*key|(?:(?:access|refresh|auth|session)[\s_-]*)?token|client[\s_-]*secret|secret(?:[\s_-]*key)?|password|passwd|authorization|credentials?|private[\s_-]*key|webhook[\s_-]*(?:url|secret))[\s]*["']?[\s]*(?::|=|\bis\b)|\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,}|\b(?:sk-(?:proj-)?[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|xox[baprs]-[a-z0-9-]{10,}|AIza[a-z0-9_-]{20,}|(?:AKIA|ASIA)[a-z0-9]{16})\b|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\b"#)
+        #"(?i)(?<![a-z0-9])(?:api[\s_-]*key|(?:(?:access|refresh|auth|session)[\s_-]*)?token|client[\s_-]*secret|secret(?:[\s_-]*key)?|password|passwd|authorization|credentials?|private[\s_-]*key|webhook[\s_-]*(?:url|secret))[\s]*["']?[\s]*(?::|=|\bis\b)|\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,}|\b(?:sk-(?:proj-)?[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_[a-z0-9_]{12,}|xox[baprs]-[a-z0-9-]{10,}|AIza[a-z0-9_-]{20,}|(?:AKIA|ASIA)[a-z0-9]{16})\b|-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\beyJ[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\b"#)
 
     static func tail(of url: URL, maximumBytes: Int) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
