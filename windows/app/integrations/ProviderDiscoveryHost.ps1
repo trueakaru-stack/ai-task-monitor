@@ -8,12 +8,34 @@ $ProgressPreference='SilentlyContinue'
 # These named checkpoints exist only in explicitly gated synthetic tests.
 # No file, environment value or provider data is written to the checkpoint.
 function Signal-DiscoveryFixtureStage([string]$name){
- if($name -cnotin @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end','context-ready')){return}
+ if($name -cnotin @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end','context-ready','serialize-start','serialize-end','stdout-start','stdout-end')){return}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED -cnotmatch '^Local\\AITM-Discovery-([0-9a-f]{32})-entered$'){return}
  try{
   $signal=[Threading.EventWaitHandle]::OpenExisting('Local\AITM-Discovery-'+$Matches[1]+'-'+$name)
   try{[void]$signal.Set()}finally{$signal.Dispose()}
  }catch{}
+}
+function Convert-DiscoveryResponse {
+ param([Parameter(Mandatory=$true)][ValidateSet('kimi','deepseek','hermes')][string]$Provider,$Context)
+ $fields=@{
+  kimi=@('Node','Home','Assets','Anchor','Bridge')
+  deepseek=@('Node','Home','Assets','Anchor','Pnpm','Bridge')
+  hermes=@('Home','Project','Python','Assets','Bridge','Managed')
+ }
+ $selected=$null
+ if($null -ne $Context){
+  $selected=@{}
+  foreach($name in $fields[$Provider]){
+   $property=$Context.PSObject.Properties[$name]
+   if($null -eq $property){throw 'Invalid discovery context.'}
+   $value=$property.Value
+   if(($name -ceq 'Managed' -and $value -isnot [bool]) -or ($name -cne 'Managed' -and $value -isnot [string])){throw 'Invalid discovery context.'}
+   if($name -ceq 'Managed'){$selected[$name]=[bool]$value}else{$selected[$name]=[string]$value}
+  }
+ }
+ $serializerType=[type]::GetType('System.Web.Script.Serialization.JavaScriptSerializer, System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35',$true)
+ $serializer=[Activator]::CreateInstance($serializerType)
+ return $serializer.Serialize(@{ok=$true;context=$selected})
 }
 try{
  $modules=@{kimi='KimiRuntime.ps1';deepseek='DeepSeekRuntime.ps1';hermes='HermesRuntime.ps1'}
@@ -50,6 +72,10 @@ try{
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-ready'}
  $context=& $names[$Provider] -AppRoot $AppRoot
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'context-ready'}
- $json=ConvertTo-Json -InputObject ([PSCustomObject]@{ok=$true;context=$context}) -Compress -Depth 5
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'serialize-start'}
+ $json=Convert-DiscoveryResponse -Provider $Provider -Context $context
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'serialize-end'}
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'stdout-start'}
  [Console]::Out.WriteLine($json)
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'stdout-end'}
 }catch{[Console]::Error.Write('Provider discovery failed.');exit 1}

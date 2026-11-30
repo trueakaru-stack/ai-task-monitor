@@ -19,6 +19,7 @@ $wrongTurn=@{type='event_msg';payload=@{type='item_completed';thread_id='agent-o
 $laterStart=@{type='event_msg';payload=@{type='task_started';turn_id='later-turn'}}|ConvertTo-Json -Compress -Depth 8
 $comment=@{type='response_item';payload=@{type='message';role='assistant';phase='commentary';content=@(@{type='output_text';text='Checking the visible result'})}}|ConvertTo-Json -Compress -Depth 8
 $legacy=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='**Examining the latest evidence**'});content=@(@{text='PRIVATE_REASONING'});encrypted_content='PRIVATE_ENCRYPTED'}}|ConvertTo-Json -Compress -Depth 8
+$legacyEmpty=@{type='response_item';payload=@{type='reasoning';summary=@();content=@(@{text='PRIVATE_REASONING'})}}|ConvertTo-Json -Compress -Depth 8
 $legacyForeign=@{type='response_item';payload=@{type='reasoning';turn_id='other-turn';summary=@(@{type='summary_text';text='**OTHER_TURN**'})}}|ConvertTo-Json -Compress -Depth 8
 $legacySecret=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='**api_key=PRIVATE_SECRET**'});content=@(@{text='PRIVATE_REASONING'})}}|ConvertTo-Json -Compress -Depth 8
 $legacyNoHeading=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='PRIVATE_REASONING'});content=@(@{text='PRIVATE_REASONING'})}}|ConvertTo-Json -Compress -Depth 8
@@ -31,6 +32,7 @@ $unlabelledReasoning=@{type='event_msg';payload=@{type='item_completed';thread_i
 Require ((Codex-ParseLastAgentActivity @($start,$record,$wrongThread,$wrongTurn) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'The matching synthetic last record was not isolated.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$comment) 'agent-one' 'turn-one') -ceq 'Checking the visible result') 'The visible commentary was not recovered from the matching file and turn.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacy) 'agent-one' 'turn-one') -ceq 'Examining the latest evidence') 'The newer legacy reasoning heading did not replace older commentary.'
+Require ((Codex-ParseLastAgentActivity @($start,$legacy,$legacyEmpty) 'agent-one' 'turn-one') -ceq 'Examining the latest evidence') 'An empty reasoning record hid the last available safe heading.'
 Require ((Codex-ParseLastAgentActivity @($start,$legacy,$legacyForeign) 'agent-one' 'turn-one') -ceq 'Examining the latest evidence') 'A legacy summary for another turn was attributed to this task.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacySecret) 'agent-one' 'turn-one') -ceq '') 'A sensitive summary or an older commentary was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacyNoHeading) 'agent-one' 'turn-one') -ceq '') 'A private unlabelled summary or an older commentary was exposed.'

@@ -21,6 +21,21 @@ namespace AITaskMonitor.CodexObservation
         public long LastWriteUtcTicks { get; internal set; }
     }
 
+    // A lifecycle result is useful only together with the exact source
+    // identity and file version that were checked by the background reader.
+    public sealed class LongLifecycleSnapshot
+    {
+        public bool Ready { get; internal set; }
+        public string IdentityToken { get; internal set; }
+        public string Lifecycle { get; internal set; }
+        public string TurnId { get; internal set; }
+        public long StartedUtcTicks { get; internal set; }
+        public long FileLength { get; internal set; }
+        public long LastWriteUtcTicks { get; internal set; }
+        public long BytesScanned { get; internal set; }
+        public long CheckCount { get; internal set; }
+    }
+
     // All filesystem access and JSON decoding happen on a single worker.
     // The caller remains responsible for validating discovery, handling source
     // uncertainty and deciding which card to show.
@@ -42,6 +57,7 @@ namespace AITaskMonitor.CodexObservation
         private readonly object gate = new object();
         private readonly string root;
         private readonly WaitHandle fixtureGate;
+        private readonly CodexLongLifecycleReader longReader;
         private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
         private Task worker;
         private bool disposed;
@@ -84,6 +100,12 @@ namespace AITaskMonitor.CodexObservation
         {
             root = Path.GetFullPath(sessionsDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             this.fixtureGate = fixtureGate;
+            longReader = new CodexLongLifecycleReader(root, fixtureGate);
+        }
+
+        public LongLifecycleSnapshot LongLifecycle(string threadId, string path, string identity)
+        {
+            return longReader.Snapshot(threadId, path, identity);
         }
 
         public RecentEventSnapshot Snapshot(string threadId, string journalPath)
@@ -299,7 +321,7 @@ namespace AITaskMonitor.CodexObservation
             }
         }
 
-        private static byte[] ReadHeader(FileStream file, string id)
+        internal static byte[] ReadHeader(FileStream file, string id)
         {
             file.Seek(0, SeekOrigin.Begin);
             List<byte> bytes = new List<byte>();
@@ -320,7 +342,7 @@ namespace AITaskMonitor.CodexObservation
             throw new IOException("Session header too long.");
         }
 
-        private static byte[] ReadAnchor(FileStream file, long offset)
+        internal static byte[] ReadAnchor(FileStream file, long offset)
         {
             int count = (int)Math.Min(offset, AnchorLength);
             byte[] data = new byte[count];
@@ -329,7 +351,7 @@ namespace AITaskMonitor.CodexObservation
             return data;
         }
 
-        private static void ReadExactly(FileStream file, byte[] data)
+        internal static void ReadExactly(FileStream file, byte[] data)
         {
             int offset = 0;
             while (offset < data.Length)
@@ -340,14 +362,14 @@ namespace AITaskMonitor.CodexObservation
             }
         }
 
-        private static bool Same(byte[] first, byte[] second)
+        internal static bool Same(byte[] first, byte[] second)
         {
             if (first == null || second == null || first.Length != second.Length) return false;
             for (int i = 0; i < first.Length; i++) if (first[i] != second[i]) return false;
             return true;
         }
 
-        private static bool ValidId(string value, int maximum, bool colon)
+        internal static bool ValidId(string value, int maximum, bool colon)
         {
             if (String.IsNullOrEmpty(value) || value.Length > maximum) return false;
             foreach (char c in value)
@@ -356,7 +378,7 @@ namespace AITaskMonitor.CodexObservation
             return true;
         }
 
-        private static bool ValidTurn(string value)
+        internal static bool ValidTurn(string value)
         {
             if (String.IsNullOrWhiteSpace(value)) return false;
             foreach (char c in value) if (Char.IsControl(c)) return false;
@@ -384,13 +406,13 @@ namespace AITaskMonitor.CodexObservation
             public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
         }
 
-        private sealed class FileIdentity
+        internal sealed class FileIdentity
         {
             public uint Volume, IndexHigh, IndexLow;
             public long Length, WriteStamp;
         }
 
-        private static SafeFileHandle OpenRead(string path)
+        internal static SafeFileHandle OpenRead(string path)
         {
             SafeFileHandle handle = CreateFile(path, GenericRead, ShareReadWriteDelete, IntPtr.Zero, OpenExisting,
                                                OpenReparsePoint, IntPtr.Zero);
@@ -398,7 +420,7 @@ namespace AITaskMonitor.CodexObservation
             return handle;
         }
 
-        private static FileIdentity Identify(SafeFileHandle handle, string expectedPath)
+        internal static FileIdentity Identify(SafeFileHandle handle, string expectedPath)
         {
             ByHandleInfo info;
             if (!GetFileInformationByHandle(handle, out info) || (info.Attributes & 0x410) != 0 ||
@@ -417,7 +439,7 @@ namespace AITaskMonitor.CodexObservation
                 Length = (long)length, WriteStamp = unchecked((long)(((ulong)info.WriteHigh << 32) | info.WriteLow)) };
         }
 
-        private static FileIdentity VerifyStillSelected(SafeFileHandle handle, string path, FileIdentity before)
+        internal static FileIdentity VerifyStillSelected(SafeFileHandle handle, string path, FileIdentity before)
         {
             FileIdentity after = Identify(handle, path);
             if (after.Volume != before.Volume || after.IndexHigh != before.IndexHigh || after.IndexLow != before.IndexLow ||
@@ -432,7 +454,7 @@ namespace AITaskMonitor.CodexObservation
             return after;
         }
 
-        public void Dispose() { lock (gate) { disposed = true; entries.Clear(); } }
+        public void Dispose() { lock (gate) { disposed = true; entries.Clear(); } longReader.Dispose(); }
 
         // The rollout reader uses this same strict parser before trusting a
         // parent relationship. Duplicate keys make identity ambiguous.
@@ -473,7 +495,7 @@ namespace AITaskMonitor.CodexObservation
             catch { return ""; }
         }
 
-        private static string MakeIdentityToken(FileIdentity identity,byte[] header)
+        internal static string MakeIdentityToken(FileIdentity identity,byte[] header)
         {
             using (var hash=System.Security.Cryptography.SHA256.Create())
                 return identity.Volume.ToString("X8")+identity.IndexHigh.ToString("X8")+identity.IndexLow.ToString("X8")+
@@ -482,9 +504,9 @@ namespace AITaskMonitor.CodexObservation
 
         // A strict, bounded JSON reader retains only lifecycle routing fields.
         // It neither returns nor logs arbitrary strings from the journal.
-        private sealed class Metadata
+        internal sealed class Metadata
         {
-            public string Type = "", PayloadType = "", ThreadId = "", TurnId = "", PayloadId = "";
+            public string Type = "", PayloadType = "", ThreadId = "", TurnId = "", PayloadId = "", Timestamp = "";
             private bool payloadObject;
             private readonly string text;
             private int at, values;
@@ -499,7 +521,11 @@ namespace AITaskMonitor.CodexObservation
             }
             public static Metadata Parse(byte[] data)
             {
-                if (data.Length == 0 || data.Length > MaximumLine) throw new FormatException();
+                return Parse(data, MaximumLine);
+            }
+            internal static Metadata Parse(byte[] data, int maximumBytes)
+            {
+                if (data.Length == 0 || data.Length > maximumBytes) throw new FormatException();
                 string text = new UTF8Encoding(false, true).GetString(data);
                 Metadata parser = new Metadata(text);
                 parser.Space(); parser.Object(0, 1); parser.Space();
@@ -524,10 +550,11 @@ namespace AITaskMonitor.CodexObservation
                     string key = ReadString(true); if (!keys.Add(key)) throw new FormatException();
                     Space(); Require(':'); Space();
                     if (scope == 1 && key == "payload" && at < text.Length && text[at] == '{') { payloadObject = true; Object(depth + 1, 2); }
-                    else if (((scope == 1 && key == "type") || (scope == 2 && (key == "type" || key == "thread_id" || key == "turn_id" || key == "id"))) && at < text.Length && text[at] == '"')
+                    else if (((scope == 1 && (key == "type" || key == "timestamp")) || (scope == 2 && (key == "type" || key == "thread_id" || key == "turn_id" || key == "id"))) && at < text.Length && text[at] == '"')
                     {
                         string value = ReadString(true);
-                        if (scope == 1) Type = value;
+                        if (scope == 1 && key == "type") Type = value;
+                        else if (scope == 1) Timestamp = value;
                         else if (key == "type") PayloadType = value;
                         else if (key == "thread_id") ThreadId = value;
                         else if (key == "turn_id") TurnId = value;
@@ -609,6 +636,334 @@ namespace AITaskMonitor.CodexObservation
                 throw new FormatException();
             }
         }
+    }
+
+    // Cold sessions can have an in-progress turn whose start is well outside
+    // the usual tail. This worker searches backwards in bounded slices; it
+    // never blocks snapshots, and only publishes after reconciling new writes.
+    internal sealed class CodexLongLifecycleReader : IDisposable
+    {
+        private const int BlockBytes = 262144;
+        private const int MaximumLine = 8388608;
+        private const int MaximumAppend = 2097152;
+        private const int MaximumEntries = 64;
+        private const long MaximumRetainedBytes = 16777216;
+        private const int IdleSeconds = 30;
+        private readonly object gate = new object();
+        private readonly string root;
+        private readonly WaitHandle fixtureGate;
+        private readonly ManualResetEvent stopped = new ManualResetEvent(false);
+        private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
+        private Task worker;
+        private bool disposed;
+        private long generation;
+        private string lastVisited = "";
+
+        private sealed class Entry
+        {
+            public string Id, Path, Identity;
+            public long Generation, Requested, Checked, Scanned, Checks;
+            public Cursor Cursor;
+            public LongLifecycleSnapshot Result;
+        }
+
+        private sealed class Cursor
+        {
+            public long End, Position, VerifyPosition, LastLength, LastWrite, Scanned;
+            public byte[] Header, EndAnchor, PositionAnchor, Carry = new byte[0];
+            public byte[] ScanHash = new byte[32], VerifyHash = new byte[32];
+            public readonly Dictionary<string, string> Terminals = new Dictionary<string, string>(StringComparer.Ordinal);
+            public bool Found, Verified, Exhausted;
+            public string Turn = "", Lifecycle = "";
+            public long StartedTicks;
+        }
+
+        public CodexLongLifecycleReader(string root, WaitHandle fixtureGate)
+        {
+            this.root = root;
+            this.fixtureGate = fixtureGate;
+        }
+
+        public LongLifecycleSnapshot Snapshot(string id, string path, string identity)
+        {
+            string normalized;
+            if (!CodexRecentEventObserver.ValidId(id, 128, false) || String.IsNullOrEmpty(identity)) return new LongLifecycleSnapshot();
+            try {
+                normalized = Path.GetFullPath(path);
+                if (!normalized.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    !normalized.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)) return new LongLifecycleSnapshot();
+            } catch { return new LongLifecycleSnapshot(); }
+            lock (gate)
+            {
+                if (disposed) return new LongLifecycleSnapshot();
+                Entry entry;
+                if (!entries.TryGetValue(id, out entry) || !String.Equals(entry.Path, normalized, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(entry.Identity, identity, StringComparison.Ordinal))
+                {
+                    if (!entries.ContainsKey(id) && entries.Count >= MaximumEntries)
+                    {
+                        string oldest = null; long requested = Int64.MaxValue;
+                        foreach (KeyValuePair<string, Entry> item in entries)
+                            if (item.Value.Result != null && item.Value.Requested < requested) { oldest = item.Key; requested = item.Value.Requested; }
+                        if (oldest == null) return new LongLifecycleSnapshot();
+                        entries.Remove(oldest);
+                    }
+                    entry = new Entry { Id = id, Path = normalized, Identity = identity, Generation = ++generation };
+                    entries[id] = entry;
+                }
+                entry.Requested = Stopwatch.GetTimestamp();
+                if (worker == null || worker.IsCompleted)
+                    worker = Task.Factory.StartNew(Work, CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                LongLifecycleSnapshot result = entry.Result;
+                if (result == null) return new LongLifecycleSnapshot { BytesScanned = entry.Scanned, CheckCount = entry.Checks };
+                return new LongLifecycleSnapshot { Ready = true, IdentityToken = result.IdentityToken, Lifecycle = result.Lifecycle,
+                    TurnId = result.TurnId, StartedUtcTicks = result.StartedUtcTicks, FileLength = result.FileLength,
+                    LastWriteUtcTicks = result.LastWriteUtcTicks, BytesScanned = entry.Scanned, CheckCount = entry.Checks };
+            }
+        }
+
+        private void Work()
+        {
+            while (true)
+            {
+                Entry selected = null;
+                lock (gate)
+                {
+                    if (disposed) return;
+                    long now = Stopwatch.GetTimestamp();
+                    long cutoff = now - IdleSeconds * Stopwatch.Frequency;
+                    foreach (string id in new List<string>(entries.Keys)) if (entries[id].Requested < cutoff) entries.Remove(id);
+                    if (entries.Count == 0) { worker = null; return; }
+                    List<string> ids = new List<string>(); bool keepPolling = false;
+                    foreach (KeyValuePair<string, Entry> item in entries)
+                    {
+                        bool recent = now - item.Value.Requested < 4 * Stopwatch.Frequency;
+                        bool settled = item.Value.Cursor != null && item.Value.Cursor.Found && item.Value.Cursor.Verified;
+                        if (recent && settled) keepPolling = true;
+                        if (item.Value.Checked == 0 || item.Value.Requested > item.Value.Checked ||
+                            (item.Value.Cursor != null && !item.Value.Cursor.Exhausted && (!item.Value.Cursor.Found || !item.Value.Cursor.Verified)) ||
+                            (recent && settled && now - item.Value.Checked >= Stopwatch.Frequency / 25))
+                            ids.Add(item.Key);
+                    }
+                    if (ids.Count == 0 && !keepPolling) { worker = null; return; }
+                    if (ids.Count > 0)
+                    {
+                        ids.Sort(StringComparer.Ordinal);
+                        int index = ids.FindIndex(delegate(string id) { return StringComparer.Ordinal.Compare(id, lastVisited) > 0; });
+                        if (index < 0) index = 0;
+                        lastVisited = ids[index]; selected = entries[lastVisited];
+                    }
+                }
+                if (selected == null) { if (stopped.WaitOne(15)) return; continue; }
+                if (fixtureGate != null && WaitHandle.WaitAny(new WaitHandle[] { fixtureGate, stopped }) != 0) return;
+                Cursor cursor = selected.Cursor;
+                LongLifecycleSnapshot result = null;
+                try { result = Advance(selected, ref cursor); }
+                catch { cursor = null; }
+                lock (gate)
+                {
+                    Entry current;
+                    if (!disposed && entries.TryGetValue(selected.Id, out current) && current.Generation == selected.Generation)
+                    {
+                        long retained = cursor == null ? 0 : cursor.Carry.Length;
+                        foreach (Entry other in entries.Values)
+                            if (!Object.ReferenceEquals(other, current) && other.Cursor != null) retained += other.Cursor.Carry.Length;
+                        if (retained > MaximumRetainedBytes) { cursor = null; result = null; }
+                        current.Cursor = cursor;
+                        current.Scanned = cursor == null ? 0 : cursor.Scanned;
+                        current.Result = result;
+                        current.Checked = Stopwatch.GetTimestamp();
+                        current.Checks++;
+                    }
+                }
+                if (stopped.WaitOne(15)) return;
+            }
+        }
+
+        private static LongLifecycleSnapshot Advance(Entry entry, ref Cursor cursor)
+        {
+            using (SafeFileHandle handle = CodexRecentEventObserver.OpenRead(entry.Path))
+            using (FileStream file = new FileStream(handle, FileAccess.Read, 4096, false))
+            {
+                CodexRecentEventObserver.FileIdentity before = CodexRecentEventObserver.Identify(handle, entry.Path);
+                byte[] header = CodexRecentEventObserver.ReadHeader(file, entry.Id);
+                string identity = CodexRecentEventObserver.MakeIdentityToken(before, header);
+                if (!String.Equals(identity, entry.Identity, StringComparison.Ordinal)) { cursor = null; return null; }
+                if (cursor == null)
+                {
+                    byte[] endAnchor = CodexRecentEventObserver.ReadAnchor(file, before.Length);
+                    if (endAnchor.Length == 0 || endAnchor[endAnchor.Length - 1] != 10) return null;
+                    CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                    cursor = new Cursor { End = before.Length, Position = before.Length, VerifyPosition = before.Length, LastLength = before.Length,
+                        LastWrite = before.WriteStamp, Header = header, EndAnchor = endAnchor, PositionAnchor = endAnchor };
+                    return null;
+                }
+                if (before.Length < cursor.End || before.Length < cursor.LastLength || before.WriteStamp < cursor.LastWrite ||
+                    (before.Length == cursor.LastLength && before.WriteStamp != cursor.LastWrite) ||
+                    !CodexRecentEventObserver.Same(cursor.Header, header) ||
+                    !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.End)) ||
+                    !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
+                { cursor = null; return null; }
+                if (before.Length - cursor.End > MaximumAppend) { cursor = null; return null; }
+                cursor.LastLength = before.Length; cursor.LastWrite = before.WriteStamp;
+                if (cursor.Exhausted) { if (before.Length != cursor.End) cursor = null; return null; }
+                if (!cursor.Found)
+                {
+                    int count = (int)Math.Min(cursor.Position, BlockBytes);
+                    if (count == 0) { cursor.Exhausted = true; return null; }
+                    long position = cursor.Position - count;
+                    byte[] block = new byte[count]; file.Seek(position, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, block);
+                    byte[] check = new byte[count]; file.Seek(position, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, check);
+                    if (!CodexRecentEventObserver.Same(block, check)) { cursor = null; return null; }
+                    cursor.ScanHash = FoldHash(cursor.ScanHash, block);
+                    ScanBackward(cursor, block, position == 0, entry.Id);
+                    cursor.Position = position; cursor.PositionAnchor = CodexRecentEventObserver.ReadAnchor(file, position);
+                    cursor.Scanned += count;
+                }
+                if (!cursor.Found)
+                {
+                    CodexRecentEventObserver.FileIdentity after = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                    if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
+                        !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.End)) ||
+                        !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
+                    { cursor = null; return null; }
+                    cursor.LastLength = after.Length; cursor.LastWrite = after.WriteStamp;
+                    return null;
+                }
+                if (!cursor.Verified)
+                {
+                    int count = (int)Math.Min(cursor.VerifyPosition - cursor.Position, BlockBytes);
+                    if (count <= 0) { cursor = null; return null; }
+                    long position = cursor.VerifyPosition - count;
+                    byte[] block = new byte[count]; file.Seek(position, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, block);
+                    byte[] check = new byte[count]; file.Seek(position, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, check);
+                    if (!CodexRecentEventObserver.Same(block, check)) { cursor = null; return null; }
+                    byte[] next = FoldHash(cursor.VerifyHash, block);
+                    CodexRecentEventObserver.FileIdentity after = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                    if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
+                        !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.End)) ||
+                        !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
+                    { cursor = null; return null; }
+                    cursor.VerifyHash = next; cursor.VerifyPosition = position;
+                    cursor.LastLength = after.Length; cursor.LastWrite = after.WriteStamp;
+                    if (position == cursor.Position)
+                    {
+                        if (!CodexRecentEventObserver.Same(cursor.ScanHash, cursor.VerifyHash)) { cursor = null; return null; }
+                        cursor.Verified = true;
+                    }
+                    return null;
+                }
+                long available = before.Length - cursor.End;
+                byte[] appended = new byte[(int)available]; file.Seek(cursor.End, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, appended);
+                if (appended.Length > 0 && appended[appended.Length - 1] != 10) return null;
+                string lifecycle = cursor.Lifecycle, turn = cursor.Turn; long started = cursor.StartedTicks;
+                ScanForward(appended, entry.Id, ref lifecycle, ref turn, ref started);
+                CodexRecentEventObserver.FileIdentity final = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
+                    !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.End)) ||
+                    !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
+                { cursor = null; return null; }
+                if (final.Length != before.Length || final.WriteStamp != before.WriteStamp) return null;
+                cursor.Lifecycle = lifecycle; cursor.Turn = turn; cursor.StartedTicks = started;
+                cursor.End = final.Length; cursor.LastLength = final.Length; cursor.LastWrite = final.WriteStamp;
+                cursor.EndAnchor = CodexRecentEventObserver.ReadAnchor(file, final.Length);
+                return new LongLifecycleSnapshot { Ready = true, IdentityToken = identity, Lifecycle = lifecycle, TurnId = turn,
+                    StartedUtcTicks = started, FileLength = final.Length, LastWriteUtcTicks = DateTime.FromFileTimeUtc(final.WriteStamp).Ticks };
+            }
+        }
+
+        private static void ScanBackward(Cursor cursor, byte[] block, bool beginsFile, string id)
+        {
+            byte[] data = new byte[block.Length + cursor.Carry.Length];
+            Buffer.BlockCopy(block, 0, data, 0, block.Length);
+            Buffer.BlockCopy(cursor.Carry, 0, data, block.Length, cursor.Carry.Length);
+            int end = data.Length;
+            for (int i = data.Length - 1; i >= 0; i--)
+            {
+                if (data[i] != 10) continue;
+                if (end > i + 1 && BackwardLine(cursor, data, i + 1, end - i - 1, id)) break;
+                end = i;
+            }
+            if (!cursor.Found && beginsFile && end > 0) BackwardLine(cursor, data, 0, end, id);
+            if (cursor.Found || beginsFile) { cursor.Carry = new byte[0]; if (!cursor.Found) cursor.Exhausted = true; return; }
+            if (end > MaximumLine) throw new FormatException();
+            cursor.Carry = new byte[end]; Buffer.BlockCopy(data, 0, cursor.Carry, 0, end);
+        }
+
+        private static bool BackwardLine(Cursor cursor, byte[] data, int start, int count, string id)
+        {
+            if (count > 0 && data[start + count - 1] == 13) count--;
+            if (count <= 0 || count > MaximumLine) throw new FormatException();
+            byte[] line = new byte[count]; Buffer.BlockCopy(data, start, line, 0, count);
+            CodexRecentEventObserver.Metadata record = CodexRecentEventObserver.Metadata.Parse(line, MaximumLine);
+            if (record.Type != "event_msg") return false;
+            if (record.PayloadType == "thread_rolled_back") throw new FormatException();
+            if ((record.PayloadType == "task_started" || record.PayloadType == "turn_started" ||
+                 record.PayloadType == "task_complete" || record.PayloadType == "turn_complete" || record.PayloadType == "turn_aborted") &&
+                !String.IsNullOrEmpty(record.ThreadId) && !String.Equals(record.ThreadId, id, StringComparison.Ordinal)) throw new FormatException();
+            if (record.PayloadType == "task_started" || record.PayloadType == "turn_started")
+            {
+                if (!CodexRecentEventObserver.ValidTurn(record.TurnId)) throw new FormatException();
+                string terminal;
+                cursor.Turn = record.TurnId;
+                cursor.Lifecycle = cursor.Terminals.TryGetValue(record.TurnId, out terminal) ? terminal : "task_started";
+                cursor.StartedTicks = ParseTimestamp(record.Timestamp);
+                cursor.Found = true;
+                return true;
+            }
+            if (record.PayloadType == "task_complete" || record.PayloadType == "turn_complete" || record.PayloadType == "turn_aborted")
+            {
+                if (!CodexRecentEventObserver.ValidTurn(record.TurnId) || cursor.Terminals.Count >= 1024) throw new FormatException();
+                if (!cursor.Terminals.ContainsKey(record.TurnId)) cursor.Terminals[record.TurnId] = record.PayloadType == "turn_aborted" ? "turn_aborted" : "task_complete";
+            }
+            return false;
+        }
+
+        private static void ScanForward(byte[] data, string id, ref string lifecycle, ref string turn, ref long started)
+        {
+            int start = 0;
+            for (int i = 0; i < data.Length; i++)
+            {
+                if (data[i] != 10) continue;
+                int count = i - start; if (count > 0 && data[start + count - 1] == 13) count--;
+                if (count <= 0 || count > MaximumLine) throw new FormatException();
+                byte[] line = new byte[count]; Buffer.BlockCopy(data, start, line, 0, count); start = i + 1;
+                CodexRecentEventObserver.Metadata record = CodexRecentEventObserver.Metadata.Parse(line, MaximumLine);
+                if (record.Type != "event_msg") continue;
+                if (record.PayloadType == "thread_rolled_back") throw new FormatException();
+                if ((record.PayloadType == "task_started" || record.PayloadType == "turn_started" ||
+                     record.PayloadType == "task_complete" || record.PayloadType == "turn_complete" || record.PayloadType == "turn_aborted") &&
+                    !String.IsNullOrEmpty(record.ThreadId) && !String.Equals(record.ThreadId, id, StringComparison.Ordinal)) throw new FormatException();
+                if (record.PayloadType == "task_started" || record.PayloadType == "turn_started")
+                {
+                    if (!CodexRecentEventObserver.ValidTurn(record.TurnId)) throw new FormatException();
+                    turn = record.TurnId; lifecycle = "task_started"; started = ParseTimestamp(record.Timestamp);
+                }
+                else if (record.PayloadType == "task_complete" || record.PayloadType == "turn_complete" || record.PayloadType == "turn_aborted")
+                {
+                    if (!CodexRecentEventObserver.ValidTurn(record.TurnId)) throw new FormatException();
+                    if (String.Equals(record.TurnId, turn, StringComparison.Ordinal)) lifecycle = record.PayloadType == "turn_aborted" ? "turn_aborted" : "task_complete";
+                }
+            }
+            if (start != data.Length) throw new FormatException();
+        }
+
+        private static long ParseTimestamp(string value)
+        {
+            DateTimeOffset timestamp;
+            return DateTimeOffset.TryParse(value, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind, out timestamp) ? timestamp.UtcDateTime.Ticks : DateTime.MinValue.Ticks;
+        }
+
+        private static byte[] FoldHash(byte[] prior, byte[] block)
+        {
+            byte[] combined = new byte[prior.Length + block.Length];
+            Buffer.BlockCopy(prior, 0, combined, 0, prior.Length);
+            Buffer.BlockCopy(block, 0, combined, prior.Length, block.Length);
+            using (var hash = System.Security.Cryptography.SHA256.Create()) return hash.ComputeHash(combined);
+        }
+
+        public void Dispose() { lock (gate) { disposed = true; entries.Clear(); } stopped.Set(); }
     }
 
     public sealed class RootEvidenceSnapshot

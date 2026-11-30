@@ -51,6 +51,29 @@ try{
  $safePath=$path.Replace("'","''")
  $safeParentPath=$parentPath.Replace("'","''")
  $db.Execute("INSERT INTO threads VALUES('$parent','$safeParentPath','paginated',0); INSERT INTO threads VALUES('$child','$safePath','paginated',0); INSERT INTO thread_spawn_edges VALUES('$parent','$child','open');")
+ # A moved Codex home may leave SQLite pointing at the old drive. Only the
+ # exact filename in its dated local directory, with the same verified header,
+ # can be used as a read-only replacement.
+ $stalePath=Join-Path $fixture ('old-home\sessions\2026\11\29\'+[IO.Path]::GetFileName($path))
+ $safeStale=$stalePath.Replace("'","''")
+ $db.Execute("UPDATE threads SET rollout_path='$safeStale' WHERE id='$child';")
+ $originalBytes=[IO.File]::ReadAllBytes($path)
+ $beforeRelocationDb=Hash $dbPath;$beforeRelocationWal=Hash ($dbPath+'-wal')
+ $relocated=[AITaskMonitor.CodexTitles.RolloutReader]::ReadNow($fixture,[string[]]@($child))
+ Require ($relocated.Success -and $relocated.Paths.ContainsKey($child) -and
+  [string]::Equals([string]$relocated.Paths[$child],$path,[StringComparison]::OrdinalIgnoreCase) -and
+  $relocated.ParentReferences.ContainsKey($child) -and $relocated.ParentReferences[$child].ParentThreadId -ceq $parent -and
+  $relocated.ParentReferences[$child].IdentityToken -ceq [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$child)) 'A relocated verified child lost its path, identity or parent.'
+ Require ((Hash $dbPath) -ceq $beforeRelocationDb -and (Hash ($dbPath+'-wal')) -ceq $beforeRelocationWal) 'Relocation modified the synthetic database.'
+ $wrongHeader=@{type='session_meta';payload=@{id=$other;source='vscode'}}|ConvertTo-Json -Compress
+ [IO.File]::WriteAllText($path,($wrongHeader+"`n"),[Text.UTF8Encoding]::new($false))
+ $wrong=[AITaskMonitor.CodexTitles.RolloutReader]::ReadNow($fixture,[string[]]@($child))
+ Require ($wrong.Success -and -not $wrong.Paths.ContainsKey($child)) 'A relocated file with another session identity was trusted.'
+ [IO.File]::WriteAllBytes($path,$originalBytes)
+ $db.Execute("INSERT INTO threads VALUES('$other','$safeStale','paginated',0);")
+ $wrongName=[AITaskMonitor.CodexTitles.RolloutReader]::ReadNow($fixture,[string[]]@($other))
+ Require ($wrongName.Success -and -not $wrongName.Paths.ContainsKey($other)) 'A stale path naming a different thread was relocated.'
+ $db.Execute("DELETE FROM threads WHERE id='$other'; UPDATE threads SET rollout_path='$safePath' WHERE id='$child';")
  $beforeDb=Hash $dbPath;$beforeWal=Hash ($dbPath+'-wal')
  $open=[AITaskMonitor.CodexTitles.RolloutReader]::ReadNow($fixture,[string[]]@($child))
  Require $open.Success 'The synthetic database could not be read.'

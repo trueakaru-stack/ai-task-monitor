@@ -63,12 +63,40 @@ $env:PATH=$bin;$env:KIMI_CODE_HOME=Join-Path $fixture ('kimi-'+$unicode);$env:DS
 $bootstrapGate=New-DiscoveryGate
 [void]($bootstrapGate|Add-Member NoteProperty StageEvents ([ordered]@{}))
 $bootstrapPrefix=$bootstrapGate.EnteredName.Substring(0,$bootstrapGate.EnteredName.Length-'-entered'.Length)
-foreach($stage in @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end','context-ready')){
+foreach($stage in @('module-start','module-start-return','path-inner-start','path-inner-end','path-outer-start','path-outer-end','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-command-end','node-end','kimi-start','kimi-command-end','kimi-end','context-ready','serialize-start','serialize-end','stdout-start','stdout-end')){
  $bootstrapGate.StageEvents[$stage]=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($bootstrapPrefix+'-'+$stage))
 }
 [void]$bootstrapGate.Release.Set()
 $controller=New-KimiMonitorController -AppRoot $appRoot -FixtureDiscoveryGate $bootstrapGate
 try{
+ # Check the wire response separately from process startup, including string
+ # escaping and booleans. Values here are synthetic and never used as paths.
+ $source=Join-Path $appRoot 'integrations\ProviderDiscoveryHost.ps1'
+ $tokens=$null;$parseErrors=$null
+ $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$parseErrors)
+ if($parseErrors.Count){throw 'The discovery host could not be parsed.'}
+ $convert=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -ceq 'Convert-DiscoveryResponse'},$true)
+ if($null -eq $convert){throw 'The discovery response serializer is missing.'}
+ . ([scriptblock]::Create($convert.Extent.Text))
+ $wireNull=Convert-DiscoveryResponse 'kimi' $null | ConvertFrom-Json
+ Require ($wireNull.ok -is [bool] -and $wireNull.ok -and $null -eq $wireNull.context) 'A missing discovery context changed its wire representation.'
+ $quoted=('C:\synthetic\'+$unicode+' "quoted"')
+ foreach($case in @(
+  [PSCustomObject]@{Provider='kimi';Context=[PSCustomObject]@{Node=$quoted;Home=$quoted;Assets=$quoted;Anchor=$quoted;Bridge=$quoted}},
+  [PSCustomObject]@{Provider='deepseek';Context=[PSCustomObject]@{Node=$quoted;Home=$quoted;Assets=$quoted;Anchor=$quoted;Pnpm=$quoted;Bridge=$quoted}},
+  [PSCustomObject]@{Provider='hermes';Context=[PSCustomObject]@{Home=$quoted;Project=$quoted;Python=$quoted;Assets=$quoted;Bridge=$quoted;Managed=$false}}
+ )){
+  $wire=Convert-DiscoveryResponse $case.Provider $case.Context | ConvertFrom-Json
+  Require ($wire.ok -is [bool] -and $wire.ok -and $null -ne $wire.context) 'A discovery context changed its wire representation.'
+  Require (@($wire.context.PSObject.Properties).Count -eq @($case.Context.PSObject.Properties).Count) 'A discovery response changed its set of fields.'
+  foreach($property in $case.Context.PSObject.Properties){Require ($wire.context.($property.Name) -ceq $property.Value) 'Discovery response data did not round-trip.'}
+ }
+ $managed=[PSCustomObject]@{Home=$quoted;Project=$quoted;Python=$quoted;Assets=$quoted;Bridge=$quoted;Managed=$true}
+ $managedWire=Convert-DiscoveryResponse 'hermes' $managed | ConvertFrom-Json
+ Require ($managedWire.context.Managed -is [bool] -and $managedWire.context.Managed) 'A true managed flag did not round-trip.'
+ $invalid=[PSCustomObject]@{Home=$quoted;Project=$quoted;Python=$quoted;Assets=$quoted;Bridge=$quoted;Managed='false'}
+ $rejected=$false;try{[void](Convert-DiscoveryResponse 'hermes' $invalid)}catch{$rejected=$true}
+ Require $rejected 'An invalid discovery response value was accepted.'
  Update-KimiMonitorController $controller
  Require ($null -ne $controller.Discovery) 'An absent installation was not checked in the background.'
  Wait-KimiDiscovery $controller 'absent'
@@ -127,6 +155,10 @@ try{
  $project=Join-Path $env:HERMES_HOME 'hermes-agent'
  foreach($dir in @($env:HERMES_HOME,(Join-Path $project 'hermes_cli'),(Join-Path $project 'pm'),(Join-Path $project 'venv\Scripts'))){[void][IO.Directory]::CreateDirectory($dir)}
  foreach($file in @((Join-Path $env:HERMES_HOME 'config.yaml'),(Join-Path $project 'hermes_cli\active_sessions.py'),(Join-Path $project 'pm\publication.py'),(Join-Path $project 'venv\pyvenv.cfg'),(Join-Path $project 'venv\Scripts\python.exe'))){[IO.File]::WriteAllText($file,'synthetic')}
+ $syntheticHermes=Get-HermesRuntimeContext -AppRoot $appRoot
+ Require ($null -ne $syntheticHermes) 'The synthetic Hermes context was unavailable.'
+ $syntheticWire=Convert-DiscoveryResponse 'hermes' $syntheticHermes | ConvertFrom-Json
+ Require ($syntheticWire.context.Python -ceq (Join-Path $project 'venv\Scripts\python.exe')) 'The synthetic Hermes context changed during serialization.'
  $pending=@{}
  foreach($provider in @('kimi','deepseek','hermes')){$pending[$provider]=Start-ProviderDiscovery -Provider $provider -AppRoot $appRoot}
  $kimi=Wait-Discovery $pending.kimi;$deep=Wait-Discovery $pending.deepseek;$hermes=Wait-Discovery $pending.hermes

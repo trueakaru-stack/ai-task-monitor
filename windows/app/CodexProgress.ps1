@@ -557,8 +557,13 @@ namespace AITaskMonitor.CodexTitles {
        rc=sqlite.Step(query);if(rc==101)continue;if(rc!=100)return result;
        string path=sqlite.Column(query,0),mode=sqlite.Column(query,1),archived=sqlite.Column(query,2);
        if(sqlite.Step(query)!=101)return result;
-       CodexParentReference parent;
-       if(archived=="0" && (mode=="paginated" || mode=="legacy") && ValidatePath(root,id,path,out parent)){
+       CodexParentReference parent=null;
+       bool valid=archived=="0" && (mode=="paginated" || mode=="legacy") && ValidatePath(root,id,path,out parent);
+       if(!valid && archived=="0" && (mode=="paginated" || mode=="legacy")){
+        string relocated;
+        if(RelocatePath(root,id,path,out relocated,out parent)){path=relocated;valid=true;}
+       }
+       if(valid){
         if(edgeQuery!=IntPtr.Zero && parent!=null && !parent.Conflict && !parent.IsRoot){
          sqlite.Reset(edgeQuery);sqlite.ClearBindings(edgeQuery);
          if(sqlite.BindText(edgeQuery,1,key,key.Length-1,new IntPtr(-1))==0 && sqlite.Step(edgeQuery)==100){
@@ -584,6 +589,24 @@ namespace AITaskMonitor.CodexTitles {
    if(path.StartsWith(@"\\?\",StringComparison.OrdinalIgnoreCase))path=path.Substring(4);
    if(path.Length<3 || !Char.IsLetter(path[0]) || path[1]!=':' || (path[2]!='\\' && path[2]!='/'))throw new ArgumentException("Expected local drive path.");
    return Path.GetFullPath(path);
+  }
+  private static bool RelocatePath(string home,string id,string stale,out string relocated,out CodexParentReference parent) {
+   relocated=null;parent=null;
+   try {
+    Guid thread;if(!Guid.TryParseExact(id,"D",out thread) || String.IsNullOrWhiteSpace(stale))return false;
+    string name=Path.GetFileName(stale);
+    string uuid=@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    string pattern=@"^rollout-(?<date>\d{4}-\d{2}-\d{2})T\d{2}-\d{2}-\d{2}-"+
+     System.Text.RegularExpressions.Regex.Escape(id)+@"(?:_"+uuid+@")?\.jsonl$";
+    var match=System.Text.RegularExpressions.Regex.Match(name,pattern,System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    DateTime day;
+    if(!match.Success || !DateTime.TryParseExact(match.Groups["date"].Value,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,
+       System.Globalization.DateTimeStyles.None,out day))return false;
+    string candidate=Path.Combine(home,"sessions",day.ToString("yyyy",System.Globalization.CultureInfo.InvariantCulture),
+     day.ToString("MM",System.Globalization.CultureInfo.InvariantCulture),day.ToString("dd",System.Globalization.CultureInfo.InvariantCulture),name);
+    if(!ValidatePath(home,id,candidate,out parent) || String.IsNullOrEmpty(CaptureParentIdentity(candidate,id,null)))return false;
+    relocated=candidate;return true;
+   }catch{return false;}
   }
   private static bool ValidatePath(string home,string id,string path,out CodexParentReference parent) {
    parent=null;
@@ -3179,10 +3202,10 @@ function Codex-SafeLastText($text,[bool]$requireHeading=$false) {
  return [regex]::Replace($value,'\s+',' ')
 }
 
-function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn) {
+function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn,[bool]$verifiedLongTurn=$false) {
  if(-not $id -or -not $turn){return ''}
  try{
-  $start=Codex-TurnStartIndex $lines $turn;if($start -lt 0){return ''}
+  $start=Codex-TurnStartIndex $lines $turn;if($start -lt 0 -and -not $verifiedLongTurn){return ''}
   $end=$lines.Count
   for($index=$start+1;$index -lt $lines.Count;$index++){
    $line=$lines[$index];if($line.Length -gt 1048576 -or $line -notmatch '"(task_complete|turn_complete|turn_aborted)"'){continue}
@@ -3207,6 +3230,7 @@ function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn
      if($null -eq $reader -or -not $reader::IsUnambiguousJsonObject($line)){return ''}
      $headingOnly=$true
      foreach($part in @(Prop $payload 'summary' @())){if([string](Prop $part 'type' '') -ceq 'summary_text'){$text=Prop $part 'text' ''}}
+     if($text -is [string] -and [string]::IsNullOrWhiteSpace($text)){continue}
     }elseif($kind -ceq 'message' -and [string](Prop $payload 'role' '') -ceq 'assistant' -and [string](Prop $payload 'phase' '') -ceq 'commentary'){
      foreach($part in @(Prop $payload 'content' @())){if([string](Prop $part 'type' '') -ceq 'output_text'){$text=[string](Prop $part 'text' '')}}
     }else{continue}
@@ -3216,6 +3240,7 @@ function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn
     $item=Prop $payload 'item';$itemType=[string](Prop $item 'type' '')
     if($itemType -ceq 'Reasoning'){
      $headingOnly=$true;foreach($part in @(Prop $item 'summary_text' @())){if($part -is [string] -and $part.Trim()){$text=$part}}
+     if(-not $text){continue}
     }elseif($itemType -ceq 'AgentMessage' -and [string](Prop $item 'phase' '') -ceq 'commentary'){
      foreach($part in @(Prop $item 'content' @())){if([string](Prop $part 'type' '') -cin @('Text','text','output_text')){$text=[string](Prop $part 'text' '')}}
     }elseif($itemType -ceq 'McpToolCall'){
@@ -3230,7 +3255,7 @@ function Codex-ParseLastAgentActivity([string[]]$lines,[string]$id,[string]$turn
  return ''
 }
 
-function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expectedPath,[string]$identity,$version) {
+function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expectedPath,[string]$identity,$version,$longProof=$null) {
  if(-not $startKey.StartsWith('turn:',[StringComparison]::Ordinal) -or -not $expectedPath -or -not $identity){return ''}
  $turn=$startKey.Substring(5);if(-not $turn){return ''}
  $path=Session-File $id
@@ -3241,26 +3266,41 @@ function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expected
   $length=[long](Prop $version 'FileLength' -1);$written=[long](Prop $version 'LastWriteUtcTicks' 0)
   $before=Get-Item -LiteralPath $path -ErrorAction Stop
   $cached=$script:codexLastAgentCache[$id]
-  if($null -ne $cached -and $length -ge 0 -and $written -gt 0 -and $cached.StartKey -ceq $startKey -and
+  if($null -ne $cached -and -not [bool](Prop $cached 'LongProof' $false) -and $length -ge 0 -and $written -gt 0 -and $cached.StartKey -ceq $startKey -and
      $cached.Path -ceq $path -and $cached.Identity -ceq $identity -and $cached.Length -eq $length -and $cached.Written -eq $written -and
      [long]$before.Length -eq $length -and $before.LastWriteTimeUtc.Ticks -eq $written){return [string]$cached.Value}
-  $tail=Read-ObservedCodexTail $path $id 2097152 $true
-  if(-not $tail){return ''}
-  $lines=$tail -split "`r?`n"
-  if((Codex-TurnStartIndex $lines $turn) -lt 0){
-   # A long turn can place its start before the ordinary two MiB window.
-   # Retry within the same eight MiB bound as lifecycle recovery; never use
-   # a summary unless its own turn boundary is present in the verified read.
-   $tail=Read-ObservedCodexTail $path $id 8388608 $true
+  $verifiedLongTurn=$null -ne $longProof -and [bool](Prop $longProof 'Ready' $false) -and
+   [string](Prop $longProof 'IdentityToken' '') -ceq $identity -and [string](Prop $longProof 'TurnId' '') -ceq $turn -and
+   [long](Prop $longProof 'FileLength' -1) -eq [long]$before.Length -and
+   [long](Prop $longProof 'LastWriteUtcTicks' 0) -eq $before.LastWriteTimeUtc.Ticks
+  if($verifiedLongTurn){
+   # Usually the newest summary is near the end. Try small, stable windows
+   # first so frequent normal appends do not repeatedly invalidate the read.
+   $last=''
+   foreach($window in @(65536,262144,1048576,2097152)){
+    $tail=Read-ObservedCodexTail $path $id $window $true
+    if(-not $tail){return ''}
+    $last=Codex-ParseLastAgentActivity ($tail -split "`r?`n") $id $turn $true
+    if($last){break}
+   }
+  }else{
+   $tail=Read-ObservedCodexTail $path $id 2097152 $true
    if(-not $tail){return ''}
    $lines=$tail -split "`r?`n"
+   if((Codex-TurnStartIndex $lines $turn) -lt 0){
+    # Retry within the same eight MiB bound as lifecycle recovery; never use
+    # a summary unless its own turn boundary is present in the verified read.
+    $tail=Read-ObservedCodexTail $path $id 8388608 $true
+    if(-not $tail){return ''}
+    $lines=$tail -split "`r?`n"
+   }
+   $last=Codex-ParseLastAgentActivity $lines $id $turn
   }
-  $last=Codex-ParseLastAgentActivity $lines $id $turn
   $after=Get-Item -LiteralPath $path -ErrorAction Stop
   if([long]$before.Length -ne [long]$after.Length -or $before.LastWriteTimeUtc.Ticks -ne $after.LastWriteTimeUtc.Ticks){return ''}
   if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return ''}
   if($script:codexLastAgentCache.Count -ge 256){$script:codexLastAgentCache.Clear()}
-  if($length -ge 0 -and $written -gt 0 -and [long]$after.Length -eq $length -and $after.LastWriteTimeUtc.Ticks -eq $written){$script:codexLastAgentCache[$id]=[PSCustomObject]@{Path=$path;Identity=$identity;StartKey=$startKey;Length=$length;Written=$written;Value=$last}}
+  if(-not $verifiedLongTurn -and $length -ge 0 -and $written -gt 0 -and [long]$after.Length -eq $length -and $after.LastWriteTimeUtc.Ticks -eq $written){$script:codexLastAgentCache[$id]=[PSCustomObject]@{Path=$path;Identity=$identity;StartKey=$startKey;Length=$length;Written=$written;Value=$last}}
   return $last
  }catch{return ''}
 }
@@ -3859,6 +3899,33 @@ function Codex-Tasks {
    if([long]$checkedFile.Length -ne [long](Prop $threadState 'ObservedLength' -1) -or $checkedFile.LastWriteTimeUtc.Ticks -ne [long](Prop $threadState 'ObservedStamp' 0)){$script:codexIdentityPending[$id]=$true;continue}
    $retainedWatch.Length=[long]$checkedFile.Length;$retainedWatch.Stamp=[long]$checkedFile.LastWriteTimeUtc.Ticks
   }
+  $longProof=$null
+  if($threadState.State -eq 'unknown' -and -not [bool]$threadState.HasStartMarker -and $agentPath -and $agentIdentity -and
+     [long](Prop $threadState 'ObservedLength' 0) -gt 2097152 -and $null -ne $identityObserver -and $null -ne $identityObserver.Value){
+   try{
+    $selectedPath=Session-File $id
+    $longLock=Lock-State (Join-Path $lockDirectory "$id.lock")
+    $eligible=$unindexed -or $longLock -eq 'present' -or $threadState.UpdatedUtc -ge $script:monitorStartedUtc
+    if($eligible -and [string]::Equals($selectedPath,$agentPath,[StringComparison]::OrdinalIgnoreCase)){
+     $candidateProof=$identityObserver.Value.LongLifecycle($id,$agentPath,$agentIdentity)
+     if([bool](Prop $candidateProof 'Ready' $false) -and [string](Prop $candidateProof 'IdentityToken' '') -ceq $agentIdentity -and
+        [string](Prop $candidateProof 'TurnId' '') -and [string](Prop $candidateProof 'Lifecycle' '') -in @('task_started','task_complete','turn_aborted')){
+      $proofFile=Get-Item -LiteralPath $agentPath -ErrorAction Stop
+      if([long]$proofFile.Length -eq [long]$candidateProof.FileLength -and $proofFile.LastWriteTimeUtc.Ticks -eq [long]$candidateProof.LastWriteUtcTicks -and
+         $identityReader::CaptureHeaderIdentity($agentPath,$id) -ceq $agentIdentity){
+       $proofLifecycle=[string]$candidateProof.Lifecycle
+       $startedTicks=[long](Prop $candidateProof 'StartedUtcTicks' 0)
+       $proofStarted=if($startedTicks -ge [DateTime]::MinValue.Ticks -and $startedTicks -le [DateTime]::MaxValue.Ticks){[DateTime]::new($startedTicks,[DateTimeKind]::Utc)}else{[DateTime]::MinValue}
+       $threadState=[PSCustomObject]@{State=$(if($proofLifecycle -eq 'task_complete'){'completed'}elseif($proofLifecycle -eq 'turn_aborted'){'interrupted'}else{'unknown'});
+        HasStartMarker=($proofLifecycle -eq 'task_started');AmbiguousTerminal=$false;UpdatedUtc=$proofFile.LastWriteTimeUtc;
+        ObservedLength=[long]$proofFile.Length;ObservedStamp=[long]$proofFile.LastWriteTimeUtc.Ticks;StartKey=('turn:'+[string]$candidateProof.TurnId);
+        StartedUtc=$proofStarted;LockState=$longLock}
+       $longProof=$candidateProof
+      }
+     }
+    }
+   }catch{}
+  }
   $knownAgent=$null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false) -and [string](Prop $agentLink 'EdgeStatus' '') -ceq 'open'
   if(-not $knownAgent -and $null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false) -and $agentPath -and $agentIdentity){
    foreach($previous in @($script:lastCodexTasks)){
@@ -3871,7 +3938,7 @@ function Codex-Tasks {
    # A completed turn does not close its assistant. Keep the verified member
    # in the count without presenting its previous action as current.
    $agentStart=[string](Prop $threadState 'StartKey' '')
-   $agentLast=if($agentPath -and $agentIdentity){Codex-LastAgentActivity $id $agentStart $agentPath $agentIdentity $activityVersions[$id]}else{''}
+   $agentLast=if($agentPath -and $agentIdentity){Codex-LastAgentActivity $id $agentStart $agentPath $agentIdentity $activityVersions[$id] $longProof}else{''}
    $items.Add([PSCustomObject]@{Id=$id;Title=$title;TitleGenerated=$titleGenerated;Activity='';AgentLastActivity=$agentLast;AgentKnownOpen=$true;ActivityGenerated=$true;ActivityObserved=$false;ActivityPath=$agentPath;ActivityIdentity=$agentIdentity;Active=$false;Paused=$false;Progress=$null;ProgressKind='none';ProgressBasis='task';Provider='codex';ProviderName='Codex';Status='Статус не подтверждён';Updated=[DateTime]::MinValue;Started=[DateTime]::MinValue;StartKey='';Steps=@();Source='Оценка активности';PlanConfirmed=$false;AgentNickname=[string](Prop $agentLink 'AgentNickname' '')})
    continue
   }
@@ -3988,7 +4055,7 @@ function Codex-Tasks {
   $agentNickname=if($groupLinks.ContainsKey($id) -and -not [bool](Prop $groupLinks[$id] 'Conflict' $false)){[string](Prop $groupLinks[$id] 'AgentNickname' '')}else{''}
   $activityPath=if($currentPath -and $script:codexRolloutPaths.ContainsKey($id) -and [string]::Equals([string]$script:codexRolloutPaths[$id],$currentPath,[StringComparison]::OrdinalIgnoreCase)){$currentPath}else{''}
   $activityIdentity=if($activityPath -and $activityIdentities.ContainsKey($id)){$activityIdentities[$id]}else{''}
-  $lastAvailable=if($activityPath -and $activityIdentity){Codex-LastAgentActivity $id $startKey $activityPath $activityIdentity $activityVersions[$id]}else{''}
+  $lastAvailable=if($activityPath -and $activityIdentity){Codex-LastAgentActivity $id $startKey $activityPath $activityIdentity $activityVersions[$id] $longProof}else{''}
   $isAgent=$null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false)
   $agentLast=if($isAgent){$lastAvailable}else{''};$taskLast=if($isAgent){''}else{$lastAvailable}
   $agentKnownOpen=$isAgent -and ($knownAgent -or [bool](Prop $threadState 'HasStartMarker' $false))
