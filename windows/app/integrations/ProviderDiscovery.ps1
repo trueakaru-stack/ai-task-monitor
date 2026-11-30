@@ -1,6 +1,7 @@
 # Installation discovery can touch slow PATH entries or network shares. Run
 # it in an owned, hidden process so it cannot block other source snapshots or
 # keep the monitor alive when a network share stops responding.
+if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'provider-enter'}catch{}}
 function Start-ProviderDiscovery {
  param(
   [Parameter(Mandatory=$true)][ValidateSet('kimi','deepseek','hermes')][string]$Provider,
@@ -66,3 +67,4 @@ function Stop-ProviderDiscovery {
  try{if(-not $Discovery.Process.HasExited){$Discovery.Process.Kill()}}catch{}
  try{$Discovery.Process.Dispose()}catch{}
 }
+if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'provider-ready'}catch{}}

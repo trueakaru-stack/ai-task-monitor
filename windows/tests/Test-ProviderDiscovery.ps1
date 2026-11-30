@@ -46,7 +46,7 @@ $env:PATH=$bin;$env:KIMI_CODE_HOME=Join-Path $fixture ('kimi-'+$unicode);$env:DS
 $bootstrapGate=New-DiscoveryGate
 [void]($bootstrapGate|Add-Member NoteProperty StageEvents ([ordered]@{}))
 $bootstrapPrefix=$bootstrapGate.EnteredName.Substring(0,$bootstrapGate.EnteredName.Length-'-entered'.Length)
-foreach($stage in @('module-start','module-ready','node-start','node-end','kimi-start','kimi-end','context-ready')){
+foreach($stage in @('module-start','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-end','kimi-start','kimi-end','context-ready')){
  $bootstrapGate.StageEvents[$stage]=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($bootstrapPrefix+'-'+$stage))
 }
 [void]$bootstrapGate.Release.Set()

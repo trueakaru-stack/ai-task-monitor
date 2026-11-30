@@ -8,7 +8,7 @@ $ProgressPreference='SilentlyContinue'
 # These named checkpoints exist only in explicitly gated synthetic tests.
 # No file, environment value or provider data is written to the checkpoint.
 function Signal-DiscoveryFixtureStage([string]$name){
- if($name -cnotin @('module-start','module-ready','node-start','node-end','kimi-start','kimi-end','context-ready')){return}
+ if($name -cnotin @('module-start','module-path-ready','runtime-enter','strict-ready','provider-enter','provider-ready','module-ready','node-start','node-end','kimi-start','kimi-end','context-ready')){return}
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED -cnotmatch '^Local\\AITM-Discovery-([0-9a-f]{32})-entered$'){return}
  try{
   $signal=[Threading.EventWaitHandle]::OpenExisting('Local\AITM-Discovery-'+$Matches[1]+'-'+$name)
@@ -38,7 +38,9 @@ try{
   try{[void]$entered.Set();if(-not $release.WaitOne(30000)){throw 'Synthetic discovery timed out.'}}finally{$entered.Dispose();$release.Dispose()}
  }
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-start'}
- . (Join-Path (Join-Path $AppRoot 'integrations') $modules[$Provider])
+ $modulePath=Join-Path (Join-Path $AppRoot 'integrations') $modules[$Provider]
+ if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-path-ready'}
+ . $modulePath
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'module-ready'}
  $context=& $names[$Provider] -AppRoot $AppRoot
  if($env:AITM_PROVIDER_DISCOVERY_ENTERED){Signal-DiscoveryFixtureStage 'context-ready'}

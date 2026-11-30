@@ -1,4 +1,6 @@
+if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'runtime-enter'}catch{}}
 Set-StrictMode -Version 2.0
+if($env:AITM_PROVIDER_DISCOVERY_ENTERED){try{Signal-DiscoveryFixtureStage 'strict-ready'}catch{}}
 . (Join-Path $PSScriptRoot 'ProviderDiscovery.ps1')
 
 # Discover only npm installations with an identifiable executable and manifest.
