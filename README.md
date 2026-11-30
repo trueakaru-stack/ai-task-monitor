@@ -6,8 +6,8 @@
 
 AI Task Monitor — бесплатное приложение для Windows 11 и macOS, которое помогает следить за локальными задачами Codex и Claude Code в одном окне.
 
-- Показывает доступные задачи и сведения о действиях; в Windows неподтверждённый статус отмечается отдельно.
-- Объединяет помощников Codex в карточке родительской задачи, когда связь подтверждена. Список помощников и их доступных действий можно раскрыть; в Windows неподтверждённое состояние помечается. Помощник может оставаться в счётчике после завершения, если источник не передал подтверждение.
+- Показывает доступные задачи и сведения об их действиях.
+- Объединяет помощников Codex в карточке родительской задачи, когда связь подтверждена. В полном окне можно раскрыть их последние доступные действия; в компактном показывается количество помощников.
 - Если агент опубликовал план, отображает его этапы и долю выполненных этапов. Одновременно в карточке видно до пяти этапов; остальные можно прокрутить.
 - Без плана показывает доступную активность; процент не выводится, если данных для оценки недостаточно. Приблизительная оценка помечается знаком `≈`.
 - Компактное окно можно держать поверх других окон и переключать задачи; настройки доступны в развёрнутом режиме. В macOS окно становится активным при наведении.
@@ -17,7 +17,7 @@ AI Task Monitor — бесплатное приложение для Windows 11 
 
 Сборки для Windows и macOS доступны в [Releases](https://github.com/trueakaru-stack/ai-task-monitor/releases); перед установкой проверьте прилагаемую контрольную сумму SHA-256.
 
-Установщик Windows не подписан доверенным сертификатом, поэтому SmartScreen может показать предупреждение. Сборка macOS подписана ad hoc и не нотарифицирована Apple; Gatekeeper может предупредить или заблокировать запуск.
+Установщик Windows добавляет приложение в список установленных программ; удаление сохраняет настройки и пользовательские данные. Установщик не подписан доверенным сертификатом, поэтому SmartScreen может показать предупреждение. Сборка macOS подписана ad hoc и не нотарифицирована Apple; Gatekeeper может предупредить или заблокировать запуск.
 
 Исходники Windows находятся в ветке `windows`, macOS — в ветке `macos`. Состояние отдельных веток и опубликованных сборок может различаться.
 
@@ -33,8 +33,8 @@ AI Task Monitor — бесплатное приложение для Windows 11 
 
 AI Task Monitor is a free Windows 11 and macOS app for following local Codex and Claude Code tasks in one window.
 
-- Shows available tasks and activity; Windows marks unconfirmed status separately.
-- Groups Codex assistants under their parent task when the relationship is confirmed. Their list and available activity can be expanded; Windows marks unconfirmed status. An assistant may remain in the count after finishing if the source does not provide confirmation.
+- Shows available tasks and activity.
+- Groups Codex assistants under their parent task when the relationship is confirmed. The expanded window can show their latest available activity; the compact window shows the number of assistants.
 - When an agent publishes a plan, shows its steps and the share of completed steps. Up to five steps are visible per card; the rest can be scrolled.
 - Without a plan, shows available activity and omits the percentage when there is not enough information to estimate it. Estimated values use `≈`.
 - A compact window can stay above other windows and switch between tasks; settings are available in the expanded view. On macOS, hovering over the window activates it.
@@ -44,7 +44,7 @@ AI Task Monitor is a free Windows 11 and macOS app for following local Codex and
 
 Windows and macOS packages are available in [Releases](https://github.com/trueakaru-stack/ai-task-monitor/releases); verify the accompanying SHA-256 checksum before installation.
 
-The Windows installer does not have a trusted code signature, so SmartScreen may display a warning. The macOS build is ad-hoc signed and not notarized by Apple; Gatekeeper may warn or block it.
+The Windows installer registers the app in installed programs; removal preserves settings and user data. The installer does not have a trusted code signature, so SmartScreen may display a warning. The macOS build is ad-hoc signed and not notarized by Apple; Gatekeeper may warn or block it.
 
 Windows source is in the `windows` branch and macOS source is in `macos`. Branch contents and published packages may differ.
 
@@ -58,17 +58,26 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 ## Скриншоты / Screenshots
 
-### Windows 0.2.13
+### Windows 0.2.14
 
-| Развёрнуто / Expanded | Компактно / Compact | Настройки / Settings |
-| --- | --- | --- |
-| ![Windows expanded, dark](screenshots/expanded-dark.png) | ![Windows compact, dark](screenshots/compact-dark.png) | ![Windows settings, dark](screenshots/settings-dark.png) |
-| ![Windows expanded, light](screenshots/expanded-light.png) | ![Windows compact, light](screenshots/compact-light.png) | ![Windows settings, light](screenshots/settings-light.png) |
+| Развёрнуто / Expanded | Компактно / Compact |
+| --- | --- |
+| ![Windows expanded, dark](screenshots/expanded-dark.png) | ![Windows compact, dark](screenshots/compact-dark.png) |
+| ![Windows expanded, light](screenshots/expanded-light.png) | ![Windows compact, light](screenshots/compact-light.png) |
 
-| Помощники / Assistants | Помощники компактно / Compact assistants | Claude Code компактно / Compact Claude Code |
-| --- | --- | --- |
-| ![Windows assistants, dark](screenshots/windows-agents-dark.png) | ![Windows compact assistants, dark](screenshots/windows-compact-agents-dark.png) | ![Windows compact Claude Code, dark](screenshots/windows-compact-claude-dark.png) |
-| ![Windows assistants, light](screenshots/windows-agents-light.png) | ![Windows compact assistants, light](screenshots/windows-compact-agents-light.png) | ![Windows compact Claude Code, light](screenshots/windows-compact-claude-light.png) |
+| Помощники / Assistants | Claude Code компактно / Compact Claude Code |
+| --- | --- |
+| ![Windows assistants, dark](screenshots/windows-agents-dark.png) | ![Windows compact Claude Code, dark](screenshots/windows-compact-claude-dark.png) |
+| ![Windows assistants, light](screenshots/windows-agents-light.png) | ![Windows compact Claude Code, light](screenshots/windows-compact-claude-light.png) |
+
+| Windows expanded (English) | Windows compact (English) |
+| --- | --- |
+| ![Windows expanded, English, dark](screenshots/windows-en-expanded-dark.png) | ![Windows compact, English, dark](screenshots/windows-en-compact-dark.png) |
+| ![Windows expanded, English, light](screenshots/windows-en-expanded-light.png) | ![Windows compact, English, light](screenshots/windows-en-compact-light.png) |
+
+Названия задач и действия приведены для примера. Изображения Windows получены из WPF-превью приложения.
+
+Task titles and activities are examples. The Windows images are WPF previews of the app.
 
 ### macOS 0.3.14
 
@@ -108,10 +117,6 @@ macOS 26: captures of the native test window. Tasks and profiles are examples.
 Превью SwiftUI на macOS 15 с примерными задачами; системное оформление окна может отличаться.
 
 SwiftUI previews on macOS 15 use example tasks; the system window appearance may differ.
-
-Задачи Windows на снимках также показаны для примера.
-
-Windows screenshots also show example tasks.
 
 AI Task Monitor is an independent project and is not affiliated with or endorsed by OpenAI or Anthropic.
 AI Task Monitor — независимый проект, не связанный с OpenAI или Anthropic и не поддерживаемый ими.
