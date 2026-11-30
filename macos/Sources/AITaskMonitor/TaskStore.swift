@@ -296,6 +296,7 @@ final class TaskStore: ObservableObject {
     private var codexParentTitles: [String: String] = [:]
     private var codexParentsForDisplay: [String: String] = [:]
     private var codexRootsForDisplay: Set<String> = []
+    private var verifiedCodexChildrenForProjection: [String: CodexVerifiedAgentIdentity] = [:]
     private var confirmedCodexChildrenForCompact: [String: CodexFileIdentity] = [:] {
         didSet { if oldValue != confirmedCodexChildrenForCompact { compactSnapshotGeneration &+= 1 } }
     }
@@ -1523,7 +1524,8 @@ final class TaskStore: ObservableObject {
         let projection = CodexTaskGrouping.makeRetainedProjection(combined.filter(isLocalCodex),
                                                                   groups: codexAgentGroups, titles: codexParentTitles,
                                                                   retainedCards: codexAgentCardBindings,
-                                                                  fallbackRoots: codexAgentFallbackRoots)
+                                                                  fallbackRoots: codexAgentFallbackRoots,
+                                                                  verifiedChildren: verifiedCodexChildrenForProjection)
         combined = projection.tasks + combined.filter { !isLocalCodex($0) }
         let selectedID = selectedTask?.id
         var mappedSelection = selectedID.flatMap { projection.displayIDBySourceID[$0.lowercased()] }
@@ -1596,6 +1598,7 @@ final class TaskStore: ObservableObject {
         codexParentsForDisplay = [:]
         codexRootsForDisplay = []
         confirmedCodexChildrenForCompact = [:]
+        verifiedCodexChildrenForProjection = [:]
     }
 
     private func updateCodexAgentRetention(snapshot: CodexTaskSnapshot?, previous: [MonitoredTask],
@@ -1656,6 +1659,7 @@ final class TaskStore: ObservableObject {
 
     private func updateCodexParentEvidence(_ snapshot: CodexTaskSnapshot) {
         codexRootsForDisplay = snapshot.confirmedSubagentRoots
+        verifiedCodexChildrenForProjection = snapshot.verifiedAgentIdentities
         let currentTasksByID = Dictionary(grouping: snapshot.tasks, by: { $0.id.lowercased() })
         var confirmedChildren: [String: CodexFileIdentity] = [:]
         var conflictingFiles: Set<String> = []
@@ -1975,6 +1979,11 @@ final class TaskStore: ObservableObject {
     func testClearCompactSnapshot() {
         precondition(diagnosticWorker == nil)
         clearCodexDisplayEvidence()
+    }
+
+    func testRefreshDisplayState() {
+        precondition(diagnosticWorker == nil && !externalProvidersEnabled)
+        refreshState(codexRead: nil)
     }
 
     func testGroupingParent(_ child: String) -> String? { codexParentsForDisplay[child.lowercased()] }

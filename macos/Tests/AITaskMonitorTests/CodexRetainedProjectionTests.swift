@@ -19,7 +19,7 @@ final class CodexRetainedProjectionTests: XCTestCase {
                       lastActivityFileIdentity: CodexFileIdentity(device: 1, inode: inode))
     }
 
-    func testVerifiedGroupRemainsVisibleWithoutParentTitle() throws {
+    func testVerifiedGroupWaitsForKnownParentTitle() throws {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }
         let assistant = task(child, inode: 2)
@@ -30,25 +30,24 @@ final class CodexRetainedProjectionTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(snapshot.groups.first).canAttach)
 
         let projection = CodexTaskGrouping.makeRetainedProjection([assistant], groups: snapshot.groups, titles: [:])
-        let card = try XCTUnwrap(projection.tasks.first)
-        XCTAssertEqual(projection.tasks.count, 1)
-        XCTAssertEqual(card.id, "codex-group:" + root)
-        XCTAssertEqual(card.title, "Codex task")
-        XCTAssertEqual(card.titleIsFallback, true)
-        XCTAssertEqual(card.codexAgentCount, 1)
-        XCTAssertFalse(card.isActive, "An observed child does not prove the parent is running")
-        XCTAssertEqual(card.displayedActivity, "")
-        XCTAssertEqual(projection.displayIDBySourceID[child], card.id)
-        XCTAssertEqual(CodexTaskGrouping.compactVisibleIndices(projection.tasks,
-            confirmedChildren: [child: identity(2, parent: root).file]), [0])
+        XCTAssertTrue(projection.tasks.isEmpty, "A child must not invent an unnamed parent chat")
 
         let named = CodexTaskGrouping.makeRetainedProjection([assistant], groups: snapshot.groups,
                                                               titles: [root: "Actual parent"])
+        let card = try XCTUnwrap(named.tasks.first)
+        XCTAssertEqual(named.tasks.count, 1)
+        XCTAssertEqual(card.id, "codex-group:" + root)
         XCTAssertEqual(named.tasks.first?.title, "Actual parent")
         XCTAssertEqual(named.tasks.first?.titleIsFallback, false)
+        XCTAssertEqual(card.codexAgentCount, 1)
+        XCTAssertFalse(card.isActive, "An observed child does not prove the parent is running")
+        XCTAssertEqual(card.displayedActivity, "")
+        XCTAssertEqual(named.displayIDBySourceID[child], card.id)
+        XCTAssertEqual(CodexTaskGrouping.compactVisibleIndices(named.tasks,
+            confirmedChildren: [child: identity(2, parent: root).file]), [0])
         let excluded = CodexTaskGrouping.makeRetainedProjection([assistant], groups: snapshot.groups,
                                                                  titles: [root: "Guardian review"])
-        XCTAssertFalse(excluded.tasks.contains { $0.id == "codex-group:" + root })
+        XCTAssertTrue(excluded.tasks.isEmpty)
     }
 
     func testKnownCountSurvivesMissingChildWithSeparateUncertainty() throws {
@@ -118,21 +117,204 @@ final class CodexRetainedProjectionTests: XCTestCase {
         XCTAssertNil(result.displayIDBySourceID[child])
     }
 
-    func testMissingFreshRootProofKeepsOldCountSeparatelyUntilRecovery() throws {
-        let parent = task(root, inode: 1), assistant = task(child, inode: 2)
+    func testColdVerifiedChildWaitsForRootWithoutHidingIndependentTasks() throws {
         let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        let neighbor = task("30000000-0000-0000-0000-000000000001", inode: 4)
+        var claude = task(child, inode: 5)
+        claude.provider = .claude
+        let cold = CodexTaskGrouping.makeRetainedProjection([assistant, neighbor, claude], groups: [], titles: [:],
+                                                            verifiedChildren: [child: childProof])
+        XCTAssertFalse(cold.tasks.contains { $0.provider == .codex && $0.id == child })
+        XCTAssertTrue(cold.tasks.contains { $0.provider == .codex && $0.id == neighbor.id && $0.isActive })
+        XCTAssertTrue(cold.tasks.contains { $0.provider == .claude && $0.id == child })
+        XCTAssertNil(cold.displayIDBySourceID[child], "A missing root must not be invented")
+
+        var changedHeader = assistant
+        changedHeader.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        let headerMismatch = CodexTaskGrouping.makeRetainedProjection([changedHeader], groups: [], titles: [:],
+                                                                        verifiedChildren: [child: childProof])
+        XCTAssertEqual(headerMismatch.tasks.map(\.id), [child])
+        var changedFile = assistant
+        changedFile.lastActivityFileIdentity = identity(6, root: true).file
+        let fileMismatch = CodexTaskGrouping.makeRetainedProjection([changedFile], groups: [], titles: [:],
+                                                                      verifiedChildren: [child: childProof])
+        XCTAssertEqual(fileMismatch.tasks.map(\.id), [child])
+        var unverified = assistant
+        unverified.lastActivityIdentityConfirmed = false
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([unverified], groups: [], titles: [:],
+                        verifiedChildren: [child: childProof]).tasks.map(\.id), [child])
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([assistant], groups: [], titles: [:],
+                        verifiedChildren: [root: childProof]).tasks.map(\.id), [child])
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([assistant], groups: [], titles: [:],
+                        verifiedChildren: [child: identity(2, root: true)]).tasks.map(\.id), [child])
+
+        let mixedCaseID = "abcdef00-0000-0000-0000-000000000001"
+        var mixedCaseTask = task(mixedCaseID, inode: 7)
+        let mixedProof = identity(7, parent: root)
+        mixedCaseTask.verifiedTitleHeaderDigest = mixedProof.headerDigest
+        let conflictProof = CodexVerifiedAgentIdentity(file: mixedProof.file, headerDigest: Data(repeating: 8, count: 32),
+                                                        parentID: root, isRoot: false)
+        let conflicting = CodexTaskGrouping.makeRetainedProjection([mixedCaseTask], groups: [], titles: [:],
+            verifiedChildren: [mixedCaseID: mixedProof, mixedCaseID.uppercased(): conflictProof])
+        XCTAssertEqual(conflicting.tasks.map(\.id), [mixedCaseID])
+
+        let parent = task(root, inode: 1)
+        var retention = CodexAgentRetention()
+        let restored = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        let grouped = CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: restored.groups,
+                                                               titles: [:], verifiedChildren: [child: childProof])
+        XCTAssertEqual(grouped.tasks.map(\.id), [root])
+        XCTAssertEqual(grouped.displayIDBySourceID[child], root)
+    }
+
+    @MainActor
+    func testTaskStoreUsesAndClearsColdChildProofForFullProjection() {
+        let childProof = identity(2, parent: root)
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        let neighbor = task("30000000-0000-0000-0000-000000000001", inode: 4)
+        let store = TaskStore(previewTasks: [])
+        store.testSeedCodexTasks([assistant, neighbor])
+        var snapshot = CodexTaskSnapshot()
+        snapshot.tasks = [assistant, neighbor]
+        snapshot.verifiedAgentIdentities = [child: childProof]
+        store.testSetCompactSnapshot(snapshot)
+        store.testRefreshDisplayState()
+        XCTAssertFalse(store.tasks.contains { $0.id == child })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighbor.id && $0.isActive })
+
+        store.testClearCompactSnapshot()
+        store.testRefreshDisplayState()
+        XCTAssertTrue(store.tasks.contains { $0.id == child }, "Cleared proof must not suppress an unclassified task")
+    }
+
+    func testConflictedRootDoesNotTurnVerifiedChildIntoChat() throws {
+        var parent = task(root, inode: 1)
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        let conflicting = retention.observe(tasks: [parent, assistant],
+            identities: [root: identity(3, root: true), child: childProof])
+        let group = try XCTUnwrap(conflicting.groups.first)
+        XCTAssertTrue(group.conflictIDs.contains(root))
+        XCTAssertFalse(try XCTUnwrap(group.members.first { $0.id == child }).conflict)
+        let neighbor = task("30000000-0000-0000-0000-000000000001", inode: 4)
+        let shown = CodexTaskGrouping.makeRetainedProjection([parent, assistant, neighbor], groups: conflicting.groups,
+                                                               titles: [root: "Real chat"], fallbackRoots: [root: parent])
+        XCTAssertEqual(Set(shown.tasks.map(\.id)), Set([root, neighbor.id]))
+        XCTAssertNil(shown.tasks.first { $0.id == root }?.codexAgentCount)
+        XCTAssertFalse(shown.tasks.contains { $0.id.hasPrefix("codex-group:") || $0.id.hasPrefix("codex-retained:") })
+
+        var changedHeader = assistant
+        changedHeader.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([parent, changedHeader, neighbor],
+            groups: conflicting.groups, titles: [:]).tasks.contains { $0.id == child },
+            "A different header must not be hidden using an old child identity")
+        var changedFile = task(child, inode: 5)
+        changedFile.verifiedTitleHeaderDigest = identity(5, parent: root).headerDigest
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([parent, changedFile, neighbor],
+            groups: conflicting.groups, titles: [:]).tasks.contains { $0.id == child },
+            "A replacement file must remain independently visible")
+    }
+
+    func testConflictedFinishedRootDoesNotExposeVerifiedChild() throws {
+        var parent = task(root, inode: 1)
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        let end = CodexTerminalEvidence(file: rootProof.file, startKey: parent.startKey)
+        let ended = retention.observe(tasks: [assistant], identities: [root: rootProof, child: childProof],
+                                      terminalEvidence: [root: end])
+        XCTAssertTrue(try XCTUnwrap(ended.groups.first).rootTurnEnded)
+        let conflicting = retention.observe(tasks: [assistant],
+            identities: [root: identity(3, root: true), child: childProof])
+        let group = try XCTUnwrap(conflicting.groups.first)
+        XCTAssertTrue(group.rootTurnEnded)
+        XCTAssertTrue(group.conflictIDs.contains(root))
+        let neighbor = task("30000000-0000-0000-0000-000000000001", inode: 4)
+        let shown = CodexTaskGrouping.makeRetainedProjection([assistant, neighbor], groups: conflicting.groups,
+                                                               titles: [root: "Real chat"], fallbackRoots: [root: parent])
+        XCTAssertEqual(shown.tasks.map(\.id), [neighbor.id])
+        var changedHeader = assistant
+        changedHeader.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        let changed = CodexTaskGrouping.makeRetainedProjection([changedHeader, neighbor],
+                                                                 groups: conflicting.groups, titles: [:])
+        XCTAssertEqual(Set(changed.tasks.map(\.id)), Set([child, neighbor.id]))
+    }
+
+    func testConflictingChildHeaderNeverAttachesToVerifiedRoot() throws {
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        var parent = task(root, inode: 1)
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        var replacement = assistant
+        replacement.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        replacement.lastKnownActivity = "Different session activity"
+        let snapshot = retention.observe(tasks: [parent, replacement], identities: [root: rootProof, child: childProof])
+        XCTAssertTrue(try XCTUnwrap(snapshot.groups.first?.members.first { $0.id == child }).current)
+        let shown = CodexTaskGrouping.makeRetainedProjection([parent, replacement], groups: snapshot.groups, titles: [:])
+        XCTAssertTrue(shown.tasks.contains { $0.id == child }, "A conflicting session must remain visible")
+        XCTAssertNil(shown.displayIDBySourceID[child])
+        let detail = try XCTUnwrap(shown.tasks.first { $0.id == root }?.codexAgents?.first)
+        XCTAssertNotEqual(detail.activity, "Different session activity")
+    }
+
+    func testConflictingChildHeaderSurvivesVerifiedRootEnding() throws {
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        var parent = task(root, inode: 1)
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        let end = CodexTerminalEvidence(file: rootProof.file, startKey: parent.startKey)
+        let ended = retention.observe(tasks: [assistant], identities: [root: rootProof, child: childProof],
+                                      terminalEvidence: [root: end])
+        let member = try XCTUnwrap(ended.groups.first?.members.first { $0.id == child })
+        XCTAssertTrue(member.current)
+        var replacement = assistant
+        replacement.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        replacement.startKey = "different-turn"
+        let shown = CodexTaskGrouping.makeRetainedProjection([replacement], groups: ended.groups, titles: [:])
+        XCTAssertEqual(shown.tasks.map(\.id), [child])
+
+        replacement.isActive = false
+        replacement.isUnconfirmed = true
+        replacement.lastActivityIdentityConfirmed = false
+        let binding = CodexRetainedAgentCard(file: childProof.file, startKey: replacement.startKey)
+        let carried = CodexTaskGrouping.makeRetainedProjection([replacement], groups: ended.groups,
+                                                                 titles: [:], retainedCards: [child: binding])
+        XCTAssertEqual(carried.tasks.map(\.id), [child], "A carried binding must not override a conflicting header")
+    }
+
+    func testMissingFreshRootProofKeepsOnlyCurrentRootUntilRecovery() throws {
+        let parent = task(root, inode: 1)
+        var assistant = task(child, inode: 2)
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
         var retention = CodexAgentRetention()
         _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
         let missing = retention.observe(tasks: [parent, assistant], identities: [child: childProof], sourcePartial: true)
         XCTAssertFalse(try XCTUnwrap(missing.groups.first).canAttach)
         let shown = CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: missing.groups,
                                                               titles: [:], fallbackRoots: [root: parent])
-        let held = try XCTUnwrap(shown.tasks.first { $0.id == "codex-retained:" + root })
-        XCTAssertTrue(held.isUnconfirmed)
-        XCTAssertEqual(held.codexAgentCount, 1)
-        XCTAssertEqual(held.codexAgentCountUnconfirmed, true)
-        XCTAssertEqual(held.codexAgentsUnconfirmed, true)
+        XCTAssertEqual(shown.tasks.map(\.id), [root])
+        XCTAssertNil(shown.tasks.first?.codexAgentCount, "Do not attach an unverified old group")
+        XCTAssertFalse(shown.tasks.contains { $0.id == "codex-retained:" + root })
         XCTAssertTrue(shown.tasks.contains { $0.id == root }, "The newly unverified root remains separate")
+        XCTAssertFalse(shown.tasks.contains { $0.id == child },
+                       "The verified assistant must not become a separate chat while root proof is unavailable")
 
         let restored = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
         let recovered = CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: restored.groups,
@@ -141,6 +323,223 @@ final class CodexRetainedProjectionTests: XCTestCase {
         XCTAssertEqual(recovered.tasks.first?.id, root)
         XCTAssertEqual(recovered.tasks.first?.codexAgentCount, 1)
         XCTAssertEqual(recovered.displayIDBySourceID["codex-retained:" + root], root)
+    }
+
+    func testDifferentRootIdentityOrTurnDoesNotDuplicateCurrentChat() throws {
+        var parent = task(root, inode: 1)
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        let missing = retention.observe(tasks: [parent, assistant], identities: [child: childProof], sourcePartial: true)
+        XCTAssertFalse(try XCTUnwrap(missing.groups.first).canAttach)
+        let neighbor = task("30000000-0000-0000-0000-000000000001", inode: 4)
+
+        var differentFile = task(root, inode: 3)
+        differentFile.verifiedTitleHeaderDigest = identity(3, root: true).headerDigest
+        differentFile.startKey = "new-turn"
+        let changedFile = CodexTaskGrouping.makeRetainedProjection([differentFile, assistant, neighbor],
+            groups: missing.groups, titles: [:], fallbackRoots: [root: parent])
+        XCTAssertEqual(changedFile.tasks.filter { $0.id == root }.count, 1)
+        XCTAssertFalse(changedFile.tasks.contains { $0.id == "codex-retained:" + root })
+        XCTAssertNil(changedFile.tasks.first { $0.id == root }?.codexAgentCount)
+        XCTAssertEqual(changedFile.tasks.first { $0.id == root }?.lastActivityFileIdentity,
+                       differentFile.lastActivityFileIdentity)
+        XCTAssertTrue(changedFile.tasks.contains { $0.id == neighbor.id && $0.isActive })
+
+        var newTurn = parent
+        newTurn.startKey = "new-turn"
+        let changedTurn = CodexTaskGrouping.makeRetainedProjection([newTurn, assistant, neighbor],
+            groups: missing.groups, titles: [:], fallbackRoots: [root: parent])
+        XCTAssertEqual(changedTurn.tasks.filter { $0.id == root }.count, 1)
+        XCTAssertFalse(changedTurn.tasks.contains { $0.id == "codex-retained:" + root })
+        XCTAssertNil(changedTurn.tasks.first { $0.id == root }?.codexAgentCount)
+        XCTAssertTrue(changedTurn.tasks.contains { $0.id == neighbor.id && $0.isActive })
+
+        let restored = retention.observe(tasks: [newTurn, assistant], identities: [root: rootProof, child: childProof])
+        let grouped = CodexTaskGrouping.makeRetainedProjection([newTurn, assistant], groups: restored.groups, titles: [:])
+        XCTAssertEqual(grouped.tasks.map(\.id), [root])
+        XCTAssertEqual(grouped.tasks.first?.codexAgentCount, 1)
+    }
+
+    func testSleepingChildAloneCannotRecreateFinishedParent() throws {
+        let parent = task(root, inode: 1), assistant = task(child, inode: 2)
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        var sleeping = assistant
+        sleeping.isActive = false
+        sleeping.isUnconfirmed = true
+        sleeping.lastActivityIdentityConfirmed = false
+        let missing = retention.observe(tasks: [sleeping], identities: [:], sourceUnavailable: true)
+        let binding = CodexRetainedAgentCard(file: childProof.file, startKey: assistant.startKey)
+        let projection = CodexTaskGrouping.makeRetainedProjection([sleeping], groups: missing.groups,
+            titles: [root: "Previous chat"], retainedCards: [child: binding], fallbackRoots: [root: parent])
+        XCTAssertTrue(projection.tasks.isEmpty, "A retained open agent is not evidence of a running chat")
+
+        let activeRoot = retention.observe(tasks: [parent], identities: [root: rootProof], sourcePartial: true)
+        let visibleRoot = CodexTaskGrouping.makeRetainedProjection([parent], groups: activeRoot.groups, titles: [:])
+        XCTAssertEqual(visibleRoot.tasks.map(\.id), [root])
+        XCTAssertTrue(try XCTUnwrap(visibleRoot.tasks.first).isActive)
+    }
+
+    func testVerifiedActiveChildPreservesNamedParentDuringRootProofLoss() throws {
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [assistant], identities: [root: rootProof, child: childProof])
+        let missing = retention.observe(tasks: [assistant], identities: [child: childProof], sourcePartial: true)
+        XCTAssertFalse(try XCTUnwrap(missing.groups.first).canAttach)
+
+        let named = CodexTaskGrouping.makeRetainedProjection([assistant], groups: missing.groups,
+                                                             titles: [root: "Real chat"])
+        let card = try XCTUnwrap(named.tasks.first)
+        XCTAssertEqual(named.tasks.count, 1)
+        XCTAssertEqual(card.id, "codex-group:" + root)
+        XCTAssertEqual(card.title, "Real chat")
+        XCTAssertFalse(card.isActive, "The child's activity does not establish parent activity")
+        XCTAssertTrue(try XCTUnwrap(card.codexAgents?.first).isActive)
+        XCTAssertEqual(named.displayIDBySourceID[child], card.id)
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([assistant], groups: missing.groups, titles: [:]).tasks.isEmpty)
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([assistant], groups: missing.groups,
+                                                               titles: [root: "Codex task"]).tasks.isEmpty)
+
+        var waiting = assistant
+        waiting.isActive = false
+        waiting.isWaiting = true
+        let waitingProjection = CodexTaskGrouping.makeRetainedProjection([waiting], groups: missing.groups,
+                                                                          titles: [root: "Real chat"])
+        XCTAssertEqual(waitingProjection.tasks.map(\.id), ["codex-group:" + root])
+        waiting.isUnconfirmed = true
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([waiting], groups: missing.groups,
+                                                               titles: [root: "Real chat"]).tasks.isEmpty,
+                      "An unconfirmed waiting state must not recreate a parent")
+
+        var changed = assistant
+        changed.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        let replacement = CodexTaskGrouping.makeRetainedProjection([changed], groups: missing.groups,
+                                                                    titles: [root: "Real chat"])
+        XCTAssertEqual(replacement.tasks.map(\.id), [child], "A different identity must not inherit the old parent")
+        let restored = retention.observe(tasks: [assistant], identities: [root: rootProof, child: childProof])
+        let regrouped = CodexTaskGrouping.makeRetainedProjection([assistant], groups: restored.groups,
+                                                                 titles: [root: "Real chat"])
+        XCTAssertEqual(regrouped.tasks.map(\.id), ["codex-group:" + root])
+        XCTAssertEqual(regrouped.displayIDBySourceID[child], "codex-group:" + root)
+    }
+
+    func testVerifiedActiveChildKeepsKnownRetainedParentWithoutClaimingRootIsActive() throws {
+        var parent = task(root, inode: 1)
+        parent.title = "Real chat"
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        let missing = retention.observe(tasks: [assistant], identities: [child: childProof], sourcePartial: true)
+        let projection = CodexTaskGrouping.makeRetainedProjection([assistant], groups: missing.groups,
+            titles: [:], fallbackRoots: [root: parent])
+        let card = try XCTUnwrap(projection.tasks.first)
+        XCTAssertEqual(projection.tasks.count, 1)
+        XCTAssertEqual(card.id, "codex-retained:" + root)
+        XCTAssertEqual(card.title, "Real chat")
+        XCTAssertFalse(card.isActive)
+        XCTAssertTrue(try XCTUnwrap(card.codexAgents?.first).isActive)
+        XCTAssertEqual(projection.displayIDBySourceID[child], card.id)
+        XCTAssertEqual(projection.displayIDBySourceID[root], card.id)
+
+        parent.title = "Задача Codex"
+        parent.titleIsFallback = true
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([assistant], groups: missing.groups,
+            titles: [:], fallbackRoots: [root: parent]).tasks.isEmpty)
+    }
+
+    func testKnownFallbackTitlePreservesActiveChildWithCurrentRootProof() throws {
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        var parent = task(root, inode: 1)
+        parent.title = "Saved chat title"
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        let missing = retention.observe(tasks: [assistant], identities: [root: rootProof, child: childProof])
+        XCTAssertTrue(try XCTUnwrap(missing.groups.first).canAttach)
+        let shown = CodexTaskGrouping.makeRetainedProjection([assistant], groups: missing.groups,
+                                                               titles: [:], fallbackRoots: [root: parent])
+        let card = try XCTUnwrap(shown.tasks.first)
+        XCTAssertEqual(shown.tasks.count, 1)
+        XCTAssertEqual(card.id, "codex-group:" + root)
+        XCTAssertEqual(card.title, "Saved chat title")
+        XCTAssertFalse(card.isActive)
+        XCTAssertTrue(try XCTUnwrap(card.codexAgents?.first).isActive)
+
+        var changedHeader = parent
+        changedHeader.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([assistant], groups: missing.groups,
+            titles: [:], fallbackRoots: [root: changedHeader]).tasks.isEmpty)
+        var changedFile = parent
+        changedFile.lastActivityFileIdentity = identity(3, root: true).file
+        XCTAssertTrue(CodexTaskGrouping.makeRetainedProjection([assistant], groups: missing.groups,
+            titles: [:], fallbackRoots: [root: changedFile]).tasks.isEmpty)
+    }
+
+    func testDetachedChildNeedsItsOwnProofAndRestoresAfterNewTurn() throws {
+        let parent = task(root, inode: 1)
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        let missing = retention.observe(tasks: [parent, assistant], identities: [child: childProof], sourcePartial: true)
+        XCTAssertFalse(try XCTUnwrap(missing.groups.first).canAttach)
+
+        func projected(_ candidate: MonitoredTask, retained: [String: CodexRetainedAgentCard] = [:]) -> [MonitoredTask] {
+            CodexTaskGrouping.makeRetainedProjection([parent, candidate], groups: missing.groups,
+                titles: [:], retainedCards: retained, fallbackRoots: [root: parent]).tasks
+        }
+        XCTAssertFalse(projected(assistant).contains { $0.id == child })
+
+        var newTurn = assistant
+        newTurn.startKey = "new-turn"
+        XCTAssertFalse(projected(newTurn).contains { $0.id == child },
+                       "A new turn in the same verified assistant session is still a child")
+
+        var changedFile = task(child, inode: 3)
+        changedFile.verifiedTitleHeaderDigest = identity(3, parent: root).headerDigest
+        XCTAssertTrue(projected(changedFile).contains { $0.id == child },
+                      "A replacement file must not inherit the old child classification")
+        var changedHeader = assistant
+        changedHeader.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        XCTAssertTrue(projected(changedHeader).contains { $0.id == child },
+                      "A changed header must not inherit the old child classification")
+        let independent = task("30000000-0000-0000-0000-000000000001", inode: 4)
+        XCTAssertTrue(projected(independent).contains { $0.id == independent.id },
+                      "An independent task must remain visible")
+
+        var carried = assistant
+        carried.isActive = false
+        carried.isUnconfirmed = true
+        carried.lastActivityIdentityConfirmed = false
+        carried.verifiedTitleHeaderDigest = nil
+        let binding = CodexRetainedAgentCard(file: childProof.file, startKey: assistant.startKey)
+        XCTAssertFalse(projected(carried, retained: [child: binding]).contains { $0.id == child })
+        carried.startKey = "different-turn"
+        XCTAssertTrue(projected(carried, retained: [child: binding]).contains { $0.id == child },
+                      "A carried binding must not identify a different turn")
+        carried.startKey = assistant.startKey
+        carried.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        XCTAssertTrue(projected(carried, retained: [child: binding]).contains { $0.id == child },
+                      "A carried binding must not override a conflicting header")
+
+        let restored = retention.observe(tasks: [parent, newTurn], identities: [root: rootProof, child: childProof])
+        let grouped = CodexTaskGrouping.makeRetainedProjection([parent, newTurn], groups: restored.groups, titles: [:])
+        XCTAssertEqual(grouped.tasks.map(\.id), [root])
+        XCTAssertEqual(grouped.tasks.first?.codexAgentCount, 1)
+        XCTAssertEqual(grouped.displayIDBySourceID[child], root)
     }
 
     func testMatchingFreshHeadersAvoidDuplicateRootDuringAgentProofRotation() throws {
@@ -164,7 +563,8 @@ final class CodexRetainedProjectionTests: XCTestCase {
         let conflict = CodexTaskGrouping.makeRetainedProjection([changed, assistant], groups: missing.groups,
                                                                 titles: [:], fallbackRoots: [root: parent])
         XCTAssertNil(conflict.tasks.first { $0.id == root }?.codexAgentCount)
-        XCTAssertTrue(conflict.tasks.contains { $0.id == child }, "An unproven child must remain separate")
+        XCTAssertFalse(conflict.tasks.contains { $0.id == child },
+                       "An independently verified child must not become a separate chat")
     }
 
     func testFinishedAgentTurnKeepsItsVerifiedLastRecord() throws {
