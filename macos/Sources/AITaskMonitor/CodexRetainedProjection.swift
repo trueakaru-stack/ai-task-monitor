@@ -12,13 +12,18 @@ extension CodexTaskGrouping {
                                        titles: [String: String],
                                        retainedCards: [String: CodexRetainedAgentCard] = [:],
                                        fallbackRoots: [String: MonitoredTask] = [:],
-                                       verifiedChildren: [String: CodexVerifiedAgentIdentity] = [:]) -> Projection {
+                                       verifiedChildren: [String: CodexVerifiedAgentIdentity] = [:],
+                                       confirmedRoots: Set<String> = []) -> Projection {
         let visible = source.filter { $0.isActive || $0.isUnconfirmed || $0.isWaiting }
         let codex = visible.filter { $0.provider == .codex && UUID(uuidString: $0.id) != nil }
         guard codex.count <= 2_048, groups.count <= 256 else {
             return Projection(tasks: visible, displayIDBySourceID: [:])
         }
         let tasksByID = Dictionary(grouping: codex, by: { $0.id.lowercased() })
+        let confirmedRootIDs = Set(confirmedRoots.compactMap { raw -> String? in
+            guard raw.utf8.count == 36, let uuid = UUID(uuidString: raw) else { return nil }
+            return uuid.uuidString.lowercased()
+        })
         var individuallyVerifiedChildren: Set<String> = []
         if verifiedChildren.count <= 2_048 {
             var proofs: [String: CodexVerifiedAgentIdentity] = [:]
@@ -35,7 +40,7 @@ extension CodexTaskGrouping {
                 }
             }
             for (id, proof) in proofs {
-                guard !proof.isRoot, proof.headerDigest.count == 32,
+                guard !confirmedRootIDs.contains(id), !proof.isRoot, proof.headerDigest.count == 32,
                       let rawParent = proof.parentID, rawParent.utf8.count == 36,
                       let parent = UUID(uuidString: rawParent), parent.uuidString.lowercased() != id,
                       let matches = tasksByID[id], matches.count == 1, let task = matches.first,
@@ -59,7 +64,8 @@ extension CodexTaskGrouping {
         }
         func confirmedChild(_ member: CodexAgentRetention.Member) -> MonitoredTask? {
             let matches = tasksByID[member.id] ?? []
-            guard !member.conflict, matches.count == 1, let task = matches.first,
+            guard !confirmedRootIDs.contains(member.id), !member.conflict,
+                  matches.count == 1, let task = matches.first,
                   task.lastActivityIdentityConfirmed == true,
                   task.lastActivityFileIdentity == member.identity.file,
                   task.verifiedTitleHeaderDigest == nil || task.verifiedTitleHeaderDigest == member.identity.headerDigest,
@@ -78,7 +84,7 @@ extension CodexTaskGrouping {
         var displayIDs: [String: String] = [:]
         var finishedChildren: Set<String> = []
         for group in groups where group.rootTurnEnded && group.conflictIDs.isEmpty {
-            for member in group.members where !member.conflict {
+            for member in group.members where !member.conflict && !confirmedRootIDs.contains(member.id) {
                 let matches = tasksByID[member.id] ?? []
                 guard matches.count == 1, let task = matches.first,
                       task.lastActivityFileIdentity == member.identity.file else { continue }
@@ -94,6 +100,8 @@ extension CodexTaskGrouping {
         }
         for group in groups where group.knownCount > 0 && !group.rootTurnEnded {
             let rootID = group.rootID.lowercased()
+            let members = group.members.filter { !confirmedRootIDs.contains($0.id) }
+            guard !members.isEmpty else { continue }
             guard roots[rootID] == nil, (tasksByID[rootID]?.count ?? 0) <= 1 else { continue }
             let currentRoot = tasksByID[rootID]?.first
             let formerRoot = fallbackRoots[rootID]
@@ -118,7 +126,7 @@ extension CodexTaskGrouping {
                 parent = current
             } else {
                 guard hasLiveChild(group), let title = knownTitle(titleByID[rootID]) ?? fallbackTitle else { continue }
-                let updated = group.members.compactMap { tasksByID[$0.id]?.first?.updatedAt }.max() ?? .distantPast
+                let updated = members.compactMap { tasksByID[$0.id]?.first?.updatedAt }.max() ?? .distantPast
                 parent = MonitoredTask(id: "codex-group:" + rootID, provider: .codex, title: title,
                                        activity: tr("Статус не подтверждён", "Status unconfirmed"),
                                        isActive: false, progress: nil, progressKind: .none, steps: [],
@@ -126,11 +134,11 @@ extension CodexTaskGrouping {
                                        titleIsFallback: false)
             }
             var projected = parent
-            projected.codexAgentCount = group.knownCount
+            projected.codexAgentCount = members.count
             projected.codexAgentCountUnconfirmed = group.countUnconfirmed
-            projected.codexAgentsUnconfirmed = group.members.contains(where: \.statusUnconfirmed)
+            projected.codexAgentsUnconfirmed = members.contains(where: \.statusUnconfirmed)
             let targetID = projected.id
-            projected.codexAgents = group.members.map { member in
+            projected.codexAgents = members.map { member in
                 let matches = tasksByID[member.id] ?? []
                 let independentlyMatched = (matchingHeader || synthesizeKnownRoot) && matches.count == 1 &&
                     matches[0].verifiedTitleHeaderDigest == member.identity.headerDigest
@@ -159,7 +167,7 @@ extension CodexTaskGrouping {
         // does not assert that the root is active or attach it to another root.
         var detachedChildren: Set<String> = []
         for group in groups {
-            for member in group.members where childTargets[member.id] == nil && !member.conflict && member.identity.headerDigest.count == 32 {
+            for member in group.members where childTargets[member.id] == nil && !confirmedRootIDs.contains(member.id) && !member.conflict && member.identity.headerDigest.count == 32 {
                 let matches = tasksByID[member.id] ?? []
                 guard matches.count == 1, let task = matches.first,
                       task.lastActivityFileIdentity == member.identity.file else { continue }
@@ -192,12 +200,14 @@ extension CodexTaskGrouping {
         }
         for group in groups where !group.canAttach && group.knownCount > 0 && !group.rootTurnEnded {
             let id = group.rootID.lowercased()
+            let members = group.members.filter { !confirmedRootIDs.contains($0.id) }
             guard roots[id] == nil, tasksByID[id] == nil, hasLiveChild(group),
+                  !members.isEmpty,
                   let old = fallbackRoots[id], old.id.lowercased() == id,
                   old.lastActivityFileIdentity == group.rootIdentity.file,
                   old.verifiedTitleHeaderDigest == group.rootIdentity.headerDigest,
                   old.titleIsFallback != true, knownTitle(old.title) != nil else { continue }
-            let details = group.members.map { member in
+            let details = members.map { member in
                 let current = confirmedChild(member)
                 return CodexAgentDetail(id: member.id, title: member.title.isEmpty ? tr("Агент", "Agent") : member.title,
                                         activity: member.conflict ? "" : (current?.lastKnownActivity ?? member.lastKnownActivity ?? ""),
@@ -208,12 +218,12 @@ extension CodexTaskGrouping {
                 activity: tr("Статус не подтверждён", "Status unconfirmed"), isActive: false,
                 progress: nil, progressKind: .none, steps: old.steps, updatedAt: old.updatedAt,
                 isUnconfirmed: true, startedAt: old.startedAt, startKey: old.startKey, planConfirmed: false,
-                codexAgentCount: group.knownCount, codexAgentCountUnconfirmed: true,
+                codexAgentCount: members.count, codexAgentCountUnconfirmed: true,
                 codexAgentsUnconfirmed: true, codexAgents: details,
                 lastActivityIdentityConfirmed: false, lastActivityFileIdentity: group.rootIdentity.file)
             displayIDs[id] = retained.id
             displayIDs["codex-group:" + id] = retained.id
-            for member in group.members where confirmedChild(member) != nil {
+            for member in members where confirmedChild(member) != nil {
                 displayIDs[member.id] = retained.id
             }
             result.append(retained)

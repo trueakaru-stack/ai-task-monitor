@@ -20,6 +20,11 @@ private struct ClaudeBackgroundRead {
     let selectionGeneration: UInt64
 }
 
+private struct CodexProjectionChildBinding {
+    let identity: CodexVerifiedAgentIdentity
+    let startKey: String
+}
+
 private struct CodexHomeObservation: Equatable {
     let exists: Bool
     let path: String?
@@ -295,8 +300,21 @@ final class TaskStore: ObservableObject {
     private var codexParentConflicts: Set<String> = []
     private var codexParentTitles: [String: String] = [:]
     private var codexParentsForDisplay: [String: String] = [:]
-    private var codexRootsForDisplay: Set<String> = []
-    private var verifiedCodexChildrenForProjection: [String: CodexVerifiedAgentIdentity] = [:]
+    private var codexRootsForDisplay: Set<String> = [] {
+        didSet {
+            func normalized(_ roots: Set<String>) -> Set<String> {
+                Set(roots.compactMap { raw in
+                    guard raw.utf8.count == 36, let uuid = UUID(uuidString: raw) else { return nil }
+                    return uuid.uuidString.lowercased()
+                })
+            }
+            let changed = normalized(oldValue).symmetricDifference(normalized(codexRootsForDisplay))
+            if changed.contains(where: { confirmedCodexChildrenForCompact[$0] != nil || codexAgentCardBindings[$0] != nil }) {
+                compactSnapshotGeneration &+= 1
+            }
+        }
+    }
+    private var verifiedCodexChildrenForProjection: [String: CodexProjectionChildBinding] = [:]
     private var confirmedCodexChildrenForCompact: [String: CodexFileIdentity] = [:] {
         didSet { if oldValue != confirmedCodexChildrenForCompact { compactSnapshotGeneration &+= 1 } }
     }
@@ -306,6 +324,10 @@ final class TaskStore: ObservableObject {
         for (id, binding) in codexAgentCardBindings {
             if let other = result[id], other != binding.file { result.removeValue(forKey: id) }
             else { result[id] = binding.file }
+        }
+        for raw in codexRootsForDisplay {
+            guard raw.utf8.count == 36, let uuid = UUID(uuidString: raw) else { continue }
+            result.removeValue(forKey: uuid.uuidString.lowercased())
         }
         return result
     }
@@ -1525,7 +1547,8 @@ final class TaskStore: ObservableObject {
                                                                   groups: codexAgentGroups, titles: codexParentTitles,
                                                                   retainedCards: codexAgentCardBindings,
                                                                   fallbackRoots: codexAgentFallbackRoots,
-                                                                  verifiedChildren: verifiedCodexChildrenForProjection)
+                                                                  verifiedChildren: verifiedCodexChildrenForProjection.mapValues(\.identity),
+                                                                  confirmedRoots: codexRootsForDisplay)
         combined = projection.tasks + combined.filter { !isLocalCodex($0) }
         let selectedID = selectedTask?.id
         var mappedSelection = selectedID.flatMap { projection.displayIDBySourceID[$0.lowercased()] }
@@ -1658,8 +1681,9 @@ final class TaskStore: ObservableObject {
     }
 
     private func updateCodexParentEvidence(_ snapshot: CodexTaskSnapshot) {
-        codexRootsForDisplay = snapshot.confirmedSubagentRoots
-        verifiedCodexChildrenForProjection = snapshot.verifiedAgentIdentities
+        codexRootsForDisplay = snapshot.confirmedSubagentRoots.union(snapshot.verifiedAgentIdentities.compactMap { entry in
+            entry.value.isRoot && entry.value.parentID == nil ? entry.key.lowercased() : nil
+        })
         let currentTasksByID = Dictionary(grouping: snapshot.tasks, by: { $0.id.lowercased() })
         var confirmedChildren: [String: CodexFileIdentity] = [:]
         var conflictingFiles: Set<String> = []
@@ -1689,6 +1713,36 @@ final class TaskStore: ObservableObject {
             codexParentEvidence[key] = value
             current[key] = value
         }
+        let proofsByID = Dictionary(grouping: snapshot.verifiedAgentIdentities, by: { $0.key.lowercased() })
+        let terminalIDs = Set(snapshot.terminalIDs.map { $0.lowercased() })
+        let rootIDs = Set(codexRootsForDisplay.map { $0.lowercased() })
+        var projectionBindings: [String: CodexProjectionChildBinding] = [:]
+        if snapshot.tasks.count <= 2_048 && snapshot.verifiedAgentIdentities.count <= 2_048 {
+            for (id, matches) in currentTasksByID {
+                guard id.utf8.count == 36, let uuid = UUID(uuidString: id),
+                      uuid.uuidString.lowercased() == id, !terminalIDs.contains(id),
+                      !rootIDs.contains(id),
+                      matches.count == 1, let task = matches.first, task.provider == .codex,
+                      task.lastActivityIdentityConfirmed == true,
+                      let file = task.lastActivityFileIdentity,
+                      let header = task.verifiedTitleHeaderDigest, header.count == 32,
+                      task.startKey.utf8.count <= 512 else { continue }
+                if let candidates = proofsByID[id] {
+                    guard candidates.count == 1, let proof = candidates.first?.value,
+                          !proof.isRoot, proof.file == file, proof.headerDigest == header,
+                          let rawParent = proof.parentID, rawParent.utf8.count == 36,
+                          let parent = UUID(uuidString: rawParent), parent != uuid else { continue }
+                    projectionBindings[id] = CodexProjectionChildBinding(identity: proof, startKey: task.startKey)
+                } else if snapshot.isPartial || snapshot.agentIdentityPartial {
+                    guard !codexParentConflicts.contains(id), !task.startKey.isEmpty,
+                          let old = verifiedCodexChildrenForProjection[id],
+                          old.identity.file == file, old.identity.headerDigest == header,
+                          old.startKey == task.startKey else { continue }
+                    projectionBindings[id] = old
+                }
+            }
+        }
+        verifiedCodexChildrenForProjection = projectionBindings
         for (id, title) in snapshot.subagentTitles {
             let key = id.lowercased()
             if codexParentTitles[key] != nil || codexParentTitles.count < 512 { codexParentTitles[key] = title }

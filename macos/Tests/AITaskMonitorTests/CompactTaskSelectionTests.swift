@@ -114,6 +114,32 @@ final class CompactTaskSelectionTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactShowsConfirmedRootDespiteStaleChildBinding() {
+        let id = "abcdef00-0000-0000-0000-000000000001"
+        let parent = "10000000-0000-0000-0000-000000000001"
+        let file = CodexFileIdentity(device: 1, inode: 10)
+        var current = task(id, title: "Root")
+        current.lastActivityFileIdentity = file
+        current.lastActivityIdentityConfirmed = true
+        let neighbor = task("claude:neighbor", provider: .claude)
+        let store = TaskStore(previewTasks: [current, neighbor])
+        var snapshot = CodexTaskSnapshot()
+        snapshot.tasks = [current]
+        snapshot.verifiedAgentIdentities = [id: CodexVerifiedAgentIdentity(
+            file: file, headerDigest: Data(repeating: 1, count: 32), parentID: parent, isRoot: false)]
+        store.testSetCompactSnapshot(snapshot)
+        XCTAssertEqual(store.compactTasks.map(\.id), [neighbor.id])
+
+        snapshot.confirmedSubagentRoots = [id.uppercased()]
+        store.testSetCompactSnapshot(snapshot)
+        XCTAssertEqual(store.compactTasks.map(\.id), [id, neighbor.id])
+
+        snapshot.confirmedSubagentRoots = []
+        store.testSetCompactSnapshot(snapshot)
+        XCTAssertEqual(store.compactTasks.map(\.id), [neighbor.id], "Unchanged child behavior must be restored")
+    }
+
+    @MainActor
     func testRetainedRootIsNotHiddenByAssistantMetadataForAnotherFile() {
         let id = "019127f4-35ae-7c73-9e72-a10123456780"
         let parent = "019127f4-35ae-7c73-9e72-a10123456789"
