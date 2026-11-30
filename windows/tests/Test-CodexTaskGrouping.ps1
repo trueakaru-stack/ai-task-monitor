@@ -24,6 +24,21 @@ $idleRoot='20000000-0000-0000-0000-000000000001';$idleAgent='20000000-0000-0000-
 $links[$idleRoot]=[PSCustomObject]@{IsRoot=$true};$links[$idleAgent]=[PSCustomObject]@{ParentThreadId=$idleRoot}
 $titles[$idleRoot]='Finished chat'
 $terminations=@{};$terminations[$idleRoot]=$true
+$idleOnly=@(Group-CodexTasks @((Task $idleAgent 'Old assistant')) $links $titles)
+Require ($idleOnly.Count -eq 0) 'An idle open assistant created a parent task without an active parent.'
+$activeOrphan=Task $idleAgent 'Working assistant' $true
+$workingOnly=@(Group-CodexTasks @($activeOrphan) $links $titles)
+Require ($workingOnly.Count -eq 1 -and $workingOnly[0].Id -ceq $idleRoot -and $workingOnly[0].RelatedAgentCount -eq 1) 'A working assistant disappeared while its parent was temporarily unavailable.'
+$pausedOrphan=Task $idleAgent 'Paused assistant';$pausedOrphan.Paused=$true
+$pausedOnly=@(Group-CodexTasks @($pausedOrphan) $links $titles)
+Require ($pausedOnly.Count -eq 1 -and $pausedOnly[0].Id -ceq $idleRoot) 'A paused assistant lost its parent card when the root was temporarily unavailable.'
+$missingRealTitle=@(Group-CodexTasks @($activeOrphan) $links @{})
+Require ($missingRealTitle.Count -eq 0) 'An unnamed missing parent was replaced by a generic task card.'
+$activeGeneric=Task $idleRoot 'Generic task' $true;$activeGeneric.TitleGenerated=$true
+$existingGeneric=@(Group-CodexTasks @($activeGeneric,$activeOrphan) $links @{})
+Require ($existingGeneric.Count -eq 1 -and $existingGeneric[0].Id -ceq $idleRoot -and $existingGeneric[0].Active) 'An existing active parent disappeared while its title was unavailable.'
+$finishedWithWorkingChild=@(Group-CodexTasks @($activeOrphan) $links $titles $terminations)
+Require ($finishedWithWorkingChild.Count -eq 0) 'A working assistant revived a confirmed completed parent.'
 $neighbor=@(Group-CodexTasks @($parent,$first,(Task $idleAgent 'Old assistant')) $links $titles $terminations)
 Require ($neighbor.Count -eq 1 -and $neighbor[0].Id -ceq $p -and $neighbor[0].RelatedAgentCount -eq 1) 'An open assistant revived a confirmed finished chat or hid its active neighbor.'
 $restarted=Task $idleRoot 'Finished chat' $true
@@ -109,13 +124,12 @@ foreach($entry in @(@(1,$agent),@(2,$agentsFew),@(5,$agentsMany),@(11,$agentsMan
  $verb=if($entry[0] -in @(1,21)){$singularVerb}else{$pluralVerb}
  Require ((Related-AgentActionText $sample) -ceq ($verb+' '+$entry[0]+' '+$entry[1])) 'Russian agent action inflection is incorrect.'
 }
-$missing=@(Group-CodexTasks @($first,$nested) $links $titles)
+$missing=@(Group-CodexTasks @($activeAgent,$nested) $links $titles)
 Require ($missing.Count -eq 1 -and $missing[0].Id -ceq $p -and $missing[0].Title -ceq 'Parent' -and
  -not $missing[0].Active -and $missing[0].RelatedAgentCount -eq 2 -and $null -eq $missing[0].Progress) 'A missing parent was attributed an active state or lost its verified title.'
 $guardianTitles=@{};$guardianTitles[$p]='Guardian review'
-$guardian=@(Group-CodexTasks @($first,$nested) $links $guardianTitles)
-Require ($guardian.Count -eq 1 -and $guardian[0].Title -cne 'Guardian review' -and $guardian[0].TitleGenerated -and
- @($guardian[0].RelatedAgents).Count -eq 2) 'An internal Guardian title was exposed or visible descendants were lost.'
+$guardian=@(Group-CodexTasks @($activeAgent,$nested) $links $guardianTitles)
+Require ($guardian.Count -eq 0) 'An internal Guardian title produced a generic task card.'
 $otherParent='20000000-0000-0000-0000-000000000001';$otherChild='20000000-0000-0000-0000-000000000002'
 $links[$otherParent]=[PSCustomObject]@{IsRoot=$true};$links[$otherChild]=[PSCustomObject]@{ParentThreadId=$otherParent};$titles[$otherParent]='Parent'
 $different=@(Group-CodexTasks @($parent,$first,(Task $otherParent 'Parent' $true),(Task $otherChild 'Other')) $links $titles)
@@ -131,6 +145,17 @@ Require ($cycleResult.Count -eq 3 -and @($cycleResult|Where-Object {$null -ne $_
 $conflict=@{};$conflict[$cycleA]=[PSCustomObject]@{Conflict=$true};$conflict[$desc]=[PSCustomObject]@{ParentThreadId=$cycleA}
 $conflictResult=@(Group-CodexTasks @((Task $cycleA 'A'),(Task $desc 'C')) $conflict @{})
 Require ($conflictResult.Count -eq 2) 'An invalid link hid a descendant.'
+$identified=Task $desc 'Parent (agent Example)' $true
+$identified|Add-Member NoteProperty AgentNickname 'Example'
+$unrelated=Task '80000000-0000-0000-0000-000000000001' 'Unrelated active chat' $true
+$conflictedRoot=Task $cycleA 'Parent' $true
+$hiddenAssistant=@(Group-CodexTasks @($conflictedRoot,$identified,$unrelated) $conflict @{})
+Require ($hiddenAssistant.Count -eq 2 -and @($hiddenAssistant|Where-Object Id -ceq $cycleA).Count -eq 1 -and
+ @($hiddenAssistant|Where-Object Id -ceq $unrelated.Id).Count -eq 1 -and @($hiddenAssistant|Where-Object Id -ceq $desc).Count -eq 0) 'An identified assistant appeared as a separate task or an active chat disappeared when the root proof conflicted.'
+$finishedRoot=@{};$finishedRoot[$cycleA]=$true
+Require (@(Group-CodexTasks @($identified) $conflict @{} $finishedRoot).Count -eq 0) 'An identified assistant remained as a separate task after a parent ending.'
+$noRoot=@(Group-CodexTasks @($identified,$unrelated) @{} @{})
+Require ($noRoot.Count -eq 1 -and $noRoot[0].Id -ceq $unrelated.Id) 'An identified assistant was exposed alone when the root relationship was unavailable.'
 $incomplete=@{};$incomplete[$grand]=[PSCustomObject]@{ParentThreadId=$c1}
 $incompleteTitles=@{};$incompleteTitles[$c1]='Missing intermediate'
 $unresolved=@(Group-CodexTasks @($nested) $incomplete $incompleteTitles)

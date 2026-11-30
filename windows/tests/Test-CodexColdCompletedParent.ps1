@@ -46,26 +46,39 @@ $fixtureHome=$args[0];$codexHome=$fixtureHome;$sessionIndex=Join-Path $fixtureHo
 $sessionsDirectory=Join-Path $fixtureHome 'sessions';$lockDirectory=Join-Path $fixtureHome 'thread-writer-locks'
 $dated=Join-Path $sessionsDirectory '2026\11\29';[void][IO.Directory]::CreateDirectory($dated);[void][IO.Directory]::CreateDirectory($lockDirectory)
 [IO.File]::WriteAllText($sessionIndex,'',[Text.UTF8Encoding]::new($false))
-$parent='10000000-0000-0000-0000-000000000001';$child='10000000-0000-0000-0000-000000000002'
+$parent='10000000-0000-0000-0000-000000000001';$child='10000000-0000-0000-0000-000000000002';$neighbor='10000000-0000-0000-0000-000000000003'
 $parentPath=Join-Path $dated ('rollout-2026-11-29T10-00-00-'+$parent+'.jsonl')
 $childPath=Join-Path $dated ('rollout-2026-11-29T10-00-01-'+$child+'.jsonl')
+$neighborPath=Join-Path $dated ('rollout-2026-11-29T10-00-02-'+$neighbor+'.jsonl')
 $parentHeader=@{type='session_meta';payload=@{id=$parent;source='vscode'}}|ConvertTo-Json -Compress -Depth 8
 $childHeader=@{type='session_meta';payload=@{id=$child;parent_thread_id=$parent;agent_nickname='Example';agent_path='/root/example';source=@{subagent=@{thread_spawn=@{parent_thread_id=$parent;agent_nickname='Example';agent_path='/root/example'}}}}}|ConvertTo-Json -Compress -Depth 8
+$neighborHeader=@{type='session_meta';payload=@{id=$neighbor;source='vscode'}}|ConvertTo-Json -Compress -Depth 8
 [IO.File]::WriteAllText($parentPath,($parentHeader+"`n"),[Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText($childPath,($childHeader+"`n"),[Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($neighborPath,($neighborHeader+"`n"),[Text.UTF8Encoding]::new($false))
 $old=[DateTime]::UtcNow.AddMinutes(-5)
 Write-SyntheticEvent $parentPath 'task_started' 'old-turn' $old
+# Reproduce an indexed parent with no lock whose start is over five MiB from
+# its terminal, as in a long completed chat. Each padding record is below the
+# reader's per-record bound and contains no private text.
+$paddingLine='{"type":"synthetic_padding","payload":"'+('x'*131000)+'"}' + "`n"
+[IO.File]::AppendAllText($parentPath,($paddingLine*41),[Text.UTF8Encoding]::new($false))
 Write-SyntheticEvent $parentPath 'task_complete' 'old-turn' $old.AddSeconds(1)
+[IO.File]::AppendAllText($parentPath,(' ' * 1864)+"`n",[Text.UTF8Encoding]::new($false))
 Write-SyntheticEvent $childPath 'task_started' 'child-turn' $old
+Write-SyntheticEvent $childPath 'task_complete' 'child-turn' $old.AddSeconds(1)
+Write-SyntheticEvent $neighborPath 'task_started' 'neighbor-turn' $old
 $parentIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($parentPath,$parent)
 $childIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($childPath,$child)
-Require ([bool]$parentIdentity -and [bool]$childIdentity) 'Synthetic file identities could not be established.'
-$script:fixturePaths=@{};$script:fixturePaths[$parent]=$parentPath;$script:fixturePaths[$child]=$childPath
-$script:fixtureIdentities=@{};$script:fixtureIdentities[$parent]=$parentIdentity;$script:fixtureIdentities[$child]=$childIdentity
+$neighborIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($neighborPath,$neighbor)
+Require ([bool]$parentIdentity -and [bool]$childIdentity -and [bool]$neighborIdentity) 'Synthetic file identities could not be established.'
+$script:fixturePaths=@{};$script:fixturePaths[$parent]=$parentPath;$script:fixturePaths[$child]=$childPath;$script:fixturePaths[$neighbor]=$neighborPath
+$script:fixtureIdentities=@{};$script:fixtureIdentities[$parent]=$parentIdentity;$script:fixtureIdentities[$child]=$childIdentity;$script:fixtureIdentities[$neighbor]=$neighborIdentity
 $script:fixtureIdentityPending=@{}
-$script:fixtureSessions=@([PSCustomObject]@{id=$parent;thread_name='Synthetic parent';updated_at='old'},[PSCustomObject]@{id=$child;thread_name='Synthetic child';updated_at='old'})
+$script:fixtureSessions=@([PSCustomObject]@{id=$parent;thread_name='Synthetic parent';updated_at='old'},[PSCustomObject]@{id=$child;thread_name='Synthetic child';updated_at='old'},[PSCustomObject]@{id=$neighbor;thread_name='Synthetic neighbor';updated_at='old'})
 $script:fixtureReferences=@{};$script:fixtureReferences[$parent]=[PSCustomObject]@{IsRoot=$true;IdentityToken=$parentIdentity}
 $script:fixtureReferences[$child]=[PSCustomObject]@{ParentThreadId=$parent;AgentNickname='Example';IdentityToken=$childIdentity;EdgeStatus='open'}
+$script:fixtureReferences[$neighbor]=[PSCustomObject]@{IsRoot=$true;IdentityToken=$neighborIdentity}
 $script:codexRolloutReader=[PSCustomObject]@{}
 $script:codexRolloutReader|Add-Member ScriptMethod Snapshot {param($syntheticHome,$ids,$revisions)
  $checked=@{};foreach($id in $ids){$checked[$id]=[Diagnostics.Stopwatch]::GetTimestamp()}
@@ -77,6 +90,13 @@ $script:codexRecentEventObserver|Add-Member ScriptMethod Snapshot {param($id,$pa
  $ready=-not $script:fixtureIdentityPending.ContainsKey($id)
  return [PSCustomObject]@{BaselineReady=$ready;IdentityToken=$(if($ready){$script:fixtureIdentities[$id]}else{''});HasEvent=$false}
 }
+$script:fixtureLongProofEnabled=$false;$script:fixtureDeepParent='';$script:fixtureLongProofRequests=0
+$script:codexRecentEventObserver|Add-Member ScriptMethod LongLifecycle {param($id,$path,$identity)
+ if(-not $script:fixtureLongProofEnabled -or $id -cne $script:fixtureDeepParent){return [PSCustomObject]@{Ready=$false}}
+ $script:fixtureLongProofRequests++
+ $file=Get-Item -LiteralPath $path
+ return [PSCustomObject]@{Ready=$true;IdentityToken=$identity;TurnId='deep-turn';Lifecycle='task_complete';FileLength=$file.Length;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks;StartedUtcTicks=([DateTime]::UtcNow.AddMinutes(-5).Ticks)}
+}
 $script:codexRootEvidenceReader=[PSCustomObject]@{}
 $script:codexRootEvidenceReader|Add-Member ScriptMethod Snapshot {param($id,$path,$identity) return [PSCustomObject]@{Complete=$true;RootsAgree=$true}}
 $script:sessionDiscovery=@{Gate=[object]::new();Files=@{};DatedMisses=@{};RolloutMisses=@{};IndexVersions=@{};RetrySeconds=5;HotUntilTicks=0}
@@ -85,6 +105,7 @@ $script:codexRolloutPaths=@{};$script:codexObservedStarts=@{};$script:codexTermi
 $script:lastClaudeTasks=@();$script:lastCodexTasks=@();$script:resolvedLanguage='en';$script:codexCloudModulesAvailable=$false;$script:externalProviderModulesAvailable=$false
 $ClaudeEventFile='';$script:monitorStartedUtc=[DateTime]::UtcNow
 $lock=[IO.File]::Open((Join-Path $lockDirectory ($child+'.lock')),[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+$neighborLock=[IO.File]::Open((Join-Path $lockDirectory ($neighbor+'.lock')),[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 try{
  # The previous parent turn ended before this monitor existed. The open child
  # remains available, but cannot make that completed parent active again.
@@ -92,11 +113,51 @@ try{
  for($i=0;$i -lt 25;$i++){
   $cold=Source-Snapshot
   if(@($cold.Unavailable) -contains 'Codex'){throw 'Synthetic Codex source became unavailable.'}
-  if(@($cold.Tasks|Where-Object {[string]$_.Id -in @($parent,$child)}).Count -eq 0){$settled=$true;break}
+  if(@($cold.Tasks|Where-Object {[string]$_.Id -in @($parent,$child)}).Count -eq 0 -and
+     @($cold.Tasks|Where-Object {[string]$_.Id -ceq $neighbor -and $_.Active}).Count -eq 1 -and
+     $script:codexTerminated.ContainsKey($parent)){$settled=$true;break}
   Start-Sleep -Milliseconds 80
  }
  $coldFailure=if(-not $settled){'A completed parent reappeared from its old open assistant after a cold start.'}else{''}
  if($settled){Require (@($cold.DiagnosticTasks|Where-Object {[string]$_.Id -in @($parent,$child)}).Count -eq 0) 'Diagnostics retained an assistant hidden by a completed parent.'}
+
+ # An even longer referenced root needs the existing background observer once
+ # its start is beyond the synchronous eight-MiB history window.
+ $deepParent='10000000-0000-0000-0000-000000000004';$deepChild='10000000-0000-0000-0000-000000000005'
+ $deepPath=Join-Path $dated ('rollout-2026-11-29T10-00-04-'+$deepParent+'.jsonl')
+ $deepChildPath=Join-Path $dated ('rollout-2026-11-29T10-00-05-'+$deepChild+'.jsonl')
+ $deepHeader=@{type='session_meta';payload=@{id=$deepParent;source='vscode'}}|ConvertTo-Json -Compress -Depth 8
+ $deepChildHeader=@{type='session_meta';payload=@{id=$deepChild;parent_thread_id=$deepParent;agent_nickname='Deep';agent_path='/root/deep';source=@{subagent=@{thread_spawn=@{parent_thread_id=$deepParent;agent_nickname='Deep';agent_path='/root/deep'}}}}}|ConvertTo-Json -Compress -Depth 8
+ [IO.File]::WriteAllText($deepPath,($deepHeader+"`n"),[Text.UTF8Encoding]::new($false))
+ [IO.File]::WriteAllText($deepChildPath,($deepChildHeader+"`n"),[Text.UTF8Encoding]::new($false))
+ Write-SyntheticEvent $deepPath 'task_started' 'deep-turn' $old
+ [IO.File]::AppendAllText($deepPath,($paddingLine*70),[Text.UTF8Encoding]::new($false))
+ Write-SyntheticEvent $deepPath 'task_complete' 'deep-turn' $old.AddSeconds(1)
+ Write-SyntheticEvent $deepChildPath 'task_started' 'deep-child-turn' $old
+ Write-SyntheticEvent $deepChildPath 'task_complete' 'deep-child-turn' $old.AddSeconds(1)
+ [IO.File]::SetLastWriteTimeUtc($deepPath,$old.AddSeconds(1))
+ [IO.File]::SetLastWriteTimeUtc($deepChildPath,$old.AddSeconds(1))
+ $deepIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($deepPath,$deepParent)
+ $deepChildIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($deepChildPath,$deepChild)
+ Require ([bool]$deepIdentity -and [bool]$deepChildIdentity -and ([IO.FileInfo]::new($deepPath).Length -gt 8388608)) 'The synthetic long parent was not prepared.'
+ $script:fixturePaths[$deepParent]=$deepPath;$script:fixturePaths[$deepChild]=$deepChildPath
+ $script:fixtureIdentities[$deepParent]=$deepIdentity;$script:fixtureIdentities[$deepChild]=$deepChildIdentity
+ $script:fixtureReferences[$deepParent]=[PSCustomObject]@{IsRoot=$true;IdentityToken=$deepIdentity}
+ $script:fixtureReferences[$deepChild]=[PSCustomObject]@{ParentThreadId=$deepParent;AgentNickname='Deep';IdentityToken=$deepChildIdentity;EdgeStatus='open'}
+ $script:fixtureSessions+=@([PSCustomObject]@{id=$deepParent;thread_name='Synthetic deep parent';updated_at='old'},[PSCustomObject]@{id=$deepChild;thread_name='Synthetic deep child';updated_at='old'})
+ $script:fixtureDeepParent=$deepParent;$script:fixtureLongProofEnabled=$true;$deepSettled=$false
+ for($i=0;$i -lt 25;$i++){
+  $deep=Source-Snapshot
+  if(@($deep.Tasks|Where-Object {[string]$_.Id -in @($deepParent,$deepChild)}).Count -eq 0 -and
+     @($deep.Tasks|Where-Object {[string]$_.Id -ceq $neighbor -and $_.Active}).Count -eq 1 -and
+     $script:codexTerminated.ContainsKey($deepParent) -and $script:fixtureLongProofRequests -gt 0){$deepSettled=$true;break}
+  Start-Sleep -Milliseconds 80
+ }
+ if(-not $deepSettled){if($coldFailure){$coldFailure+=' | '};$coldFailure+='A deeply completed parent was not resolved through background lifecycle evidence.'}
+ $script:fixtureLongProofEnabled=$false
+ $script:fixtureSessions=@($script:fixtureSessions|Where-Object {[string]$_.id -notin @($deepParent,$deepChild)})
+ foreach($deepId in @($deepParent,$deepChild)){[void]$script:fixturePaths.Remove($deepId);[void]$script:fixtureIdentities.Remove($deepId);[void]$script:fixtureReferences.Remove($deepId)}
+
  Write-SyntheticEvent $parentPath 'task_started' 'new-turn' ([DateTime]::UtcNow.AddSeconds(1))
  $new=$null;$found=$false
  for($i=0;$i -lt 25;$i++){
@@ -110,10 +171,13 @@ try{
  $oldFile=Get-Item -LiteralPath $parentPath
  $oldLength=[int]$oldFile.Length;$oldStamp=$oldFile.LastWriteTimeUtc
  $replacementEvent=@{timestamp=[DateTime]::UtcNow.AddSeconds(2).ToString('o');type='event_msg';payload=@{type='task_started';turn_id='replacement-turn'}}|ConvertTo-Json -Compress
- $replacementBytes=[Text.UTF8Encoding]::new($false).GetBytes($parentHeader+"`n"+$replacementEvent+"`n")
- Require ($replacementBytes.Length -le $oldLength) 'The synthetic replacement cannot preserve the file length.'
- $padded=[byte[]]::new($oldLength);[Array]::Copy($replacementBytes,$padded,$replacementBytes.Length)
- for($index=$replacementBytes.Length;$index -lt $padded.Length;$index++){$padded[$index]=10}
+ $replacementHeader=[Text.UTF8Encoding]::new($false).GetBytes($parentHeader+"`n")
+ $replacementBytes=[Text.UTF8Encoding]::new($false).GetBytes("`n"+$replacementEvent+"`n")
+ Require (($replacementHeader.Length+$replacementBytes.Length) -le $oldLength) 'The synthetic replacement cannot preserve the file length.'
+ $padded=[byte[]]::new($oldLength);[Array]::Copy($replacementHeader,$padded,$replacementHeader.Length)
+ $spaceBlock=[Text.Encoding]::ASCII.GetBytes((' '*65536));$end=$oldLength-$replacementBytes.Length
+ for($index=$replacementHeader.Length;$index -lt $end;){$count=[Math]::Min($spaceBlock.Length,$end-$index);[Array]::Copy($spaceBlock,0,$padded,$index,$count);$index+=$count}
+ [Array]::Copy($replacementBytes,0,$padded,$end,$replacementBytes.Length)
  $replacementPath=Join-Path $dated 'synthetic-replacement.tmp';$savedPath=Join-Path $dated 'synthetic-original.tmp'
  Require (-not [IO.File]::Exists($replacementPath) -and -not [IO.File]::Exists($savedPath)) 'A synthetic replacement path already exists.'
  [IO.File]::WriteAllBytes($replacementPath,$padded);[IO.File]::SetLastWriteTimeUtc($replacementPath,$oldStamp)
@@ -160,7 +224,7 @@ try{
  }
  if($coldFailure){throw $coldFailure}
  Write-Output 'Synthetic cold start: completed parent stayed hidden; new and replaced-file turns became visible.'
-}finally{$lock.Dispose()}
+}finally{$neighborLock.Dispose();$lock.Dispose()}
 '@
  & ([scriptblock]::Create(($definitions -join "`n")+"`n"+$checks)) $fixture
 }finally{

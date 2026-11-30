@@ -70,7 +70,7 @@ $script:fixtureSessions+=@([PSCustomObject]@{id=$fresh;thread_name='Fresh';updat
 $script:fixtureRootProof=$false
 $unproven=Source-Snapshot
 $unprovenParent=@($unproven.Tasks|Where-Object {[string]$_.Id -ceq $script:fixtureParent})
-Expect ($unprovenParent.Count -eq 1 -and [int](Prop $unprovenParent[0] 'RelatedAgentCount' 0) -eq 1 -and @($unproven.Tasks|Where-Object {[string]$_.Id -ceq $fresh}).Count -eq 1) 'A new assistant was grouped without a current complete root proof.'
+Expect ($unprovenParent.Count -eq 1 -and [int](Prop $unprovenParent[0] 'RelatedAgentCount' 0) -eq 1 -and @($unproven.Tasks|Where-Object {[string]$_.Id -ceq $fresh}).Count -eq 0) 'A new unverified assistant was grouped or exposed as a separate task.'
 $script:fixtureSessions=@($script:fixtureSessions|Where-Object {[string]$_.id -cne $fresh})
 [void]$script:fixturePaths.Remove($fresh);[void]$script:fixtureIdentities.Remove($fresh);[void]$script:fixtureReferences.Remove($fresh)
 $script:fixtureFreshChild='';$script:lastCodexTasks=@();$script:fixtureRootProof=$true
@@ -82,11 +82,11 @@ Expect (@($recovered.Tasks).Count -eq 1 -and [int]$recovered.Tasks[0].RelatedAge
 $script:fixtureRootProof=$false;$script:fixtureRootConflict=$true
 $conflict=Source-Snapshot
 $conflictParent=@($conflict.Tasks|Where-Object {[string]$_.Id -ceq $script:fixtureParent})
-Expect ($conflictParent.Count -eq 1 -and [int](Prop $conflictParent[0] 'RelatedAgentCount' 0) -eq 0 -and @($conflict.Tasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 1) 'A confirmed conflicting root kept the group.'
+Expect ($conflictParent.Count -eq 1 -and [int](Prop $conflictParent[0] 'RelatedAgentCount' 0) -eq 0 -and @($conflict.Tasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 0) 'A confirmed conflicting root kept the group or exposed its assistant separately.'
 $script:fixtureRootConflict=$false
 $afterConflict=Source-Snapshot
 $afterConflictParent=@($afterConflict.Tasks|Where-Object {[string]$_.Id -ceq $script:fixtureParent})
-Expect ($afterConflictParent.Count -eq 1 -and [int](Prop $afterConflictParent[0] 'RelatedAgentCount' 0) -eq 0 -and @($afterConflict.Tasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 1) 'A cached group returned after a confirmed conflict and an incomplete recheck.'
+Expect ($afterConflictParent.Count -eq 1 -and [int](Prop $afterConflictParent[0] 'RelatedAgentCount' 0) -eq 0 -and @($afterConflict.Tasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 0) 'An incomplete recheck restored a cached group or exposed the assistant separately.'
 $script:fixtureRootProof=$true
 $recovered=Source-Snapshot
 Expect (@($recovered.Tasks).Count -eq 1 -and [int]$recovered.Tasks[0].RelatedAgentCount -eq 1) 'The group did not recover after a new complete root proof.'
@@ -119,6 +119,22 @@ $script:fixturePaths[$child]='C:\synthetic\replacement';$script:fixtureIdentitie
 $replacement=Source-Snapshot
 $parentCards=@($replacement.Tasks|Where-Object {[string]$_.Id -ceq $script:fixtureParent})
 Expect ($parentCards.Count -eq 1 -and [int](Prop $parentCards[0] 'RelatedAgentCount' 0) -eq 0) 'A replacement file inherited a prior assistant relationship.'
+
+# An already identified assistant remains hidden as an individual card even
+# when no group links are available. Other tasks and sources remain visible.
+$script:singleRoot=[PSCustomObject]@{Id=$script:fixtureParent;Title='Active chat';Provider='codex';Source='local';Active=$true;Paused=$false;TitleGenerated=$false}
+$script:identified=[PSCustomObject]@{Id=$child;Title='Agent';AgentNickname='Example';Provider='codex';Source='local';Active=$true;Paused=$false;TitleGenerated=$false}
+$script:other=[PSCustomObject]@{Id='20000000-0000-0000-0000-000000000001';Title='Other chat';Provider='codex';Source='local';Active=$true;Paused=$false;TitleGenerated=$false}
+$script:fixtureClaude=[PSCustomObject]@{Id='claude-one';Title='Claude';Provider='claude';Source='Claude Code';Active=$true;Paused=$false;TitleGenerated=$false}
+function Codex-Tasks {$script:codexSourcePartial=$false;$script:codexCoverageLimited=$false;$script:codexTerminated=@{};$script:codexGroupLinks=@{};$script:codexGroupTitles=@{};return @($script:singleRoot,$script:identified,$script:other)}
+function Claude-ConnectionState {return 'connected'}
+function Claude-Tasks {return @($script:fixtureClaude)}
+$script:lastCodexTasks=@();$script:lastClaudeTasks=@()
+$noLinks=Source-Snapshot
+Expect (@($noLinks.Tasks).Count -eq 3 -and @($noLinks.Tasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 0 -and
+ @($noLinks.Tasks|Where-Object {[string]$_.Id -ceq $script:singleRoot.Id}).Count -eq 1 -and
+ @($noLinks.Tasks|Where-Object {[string]$_.Id -ceq $script:other.Id}).Count -eq 1 -and
+ @($noLinks.Tasks|Where-Object {[string]$_.Id -ceq $script:fixtureClaude.Id}).Count -eq 1) 'A missing link exposed an identified assistant or hid an unrelated task.'
 if($failures.Count -gt 0){throw ($failures -join ' | ')}
 Write-Output 'Synthetic grouping: proof loss, new assistants, conflicts, replacements, recovery and closure passed.'
 '@

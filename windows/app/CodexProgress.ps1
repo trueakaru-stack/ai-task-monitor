@@ -1,4 +1,4 @@
-﻿param(
+param(
  [string]$ProgressFile = "",
  [string]$SnapshotFile = "",
  [switch]$CompactMode,
@@ -814,7 +814,7 @@ try{
  $script:codexCloudController=New-CodexCloudController
  $script:codexCloudModulesAvailable=$true
 }catch{}
-$script:currentVersion='0.2.14'
+$script:currentVersion='0.2.15'
 $script:availableUpdate=$null
 $script:dismissedUpdate=''
 $script:updateRequest=$null
@@ -3633,6 +3633,9 @@ function Group-CodexTasks($tasks,$links,$titles,$confirmedTerminations=@{}) {
  foreach($id in @($local.Keys)){
   if($members.ContainsKey($id) -or $hiddenRoots.ContainsKey($id)){continue}
   $task=$local[$id]
+  # A verified assistant belongs to a chat even when its complete grouping
+  # proof is temporarily unavailable. Never present it as its own chat.
+  if([string](Prop $task 'AgentNickname' '')){continue}
   if([bool](Prop $task 'TitleGenerated' $false) -and -not [bool](Prop $task 'TitleIdentityPending' $false) -and $titles.ContainsKey($id)){
    $knownTitle=[string]$titles[$id]
    if(-not [string]::IsNullOrWhiteSpace($knownTitle) -and $knownTitle -cne 'Guardian review'){$task=$task.PSObject.Copy();$task.Title=$knownTitle;$task.TitleGenerated=$false}
@@ -3648,8 +3651,16 @@ function Group-CodexTasks($tasks,$links,$titles,$confirmedTerminations=@{}) {
  }
  foreach($parent in @($groups.Keys)){
   if($local.ContainsKey($parent) -or $hiddenRoots.ContainsKey($parent)){continue}
-  $title=if($titles.ContainsKey($parent)){[string]$titles[$parent]}else{''};$generated=([string]::IsNullOrWhiteSpace($title) -or $title -ceq 'Guardian review')
-  if($generated){$title='Задача Codex'}
+  # An open assistant may merely be waiting for another assignment after its
+  # turn ended. It cannot by itself revive a missing parent task.
+  $hasWorkingOrPausedAgent=$false
+  foreach($member in @($groups[$parent].Keys)){
+   if([bool](Prop $local[$member] 'Active' $false) -or [bool](Prop $local[$member] 'Paused' $false)){$hasWorkingOrPausedAgent=$true;break}
+  }
+  if(-not $hasWorkingOrPausedAgent){continue}
+  $title=if($titles.ContainsKey($parent)){[string]$titles[$parent]}else{''}
+  if([string]::IsNullOrWhiteSpace($title) -or $title -ceq 'Guardian review'){continue}
+  $generated=$false
   $agentIds=[string[]]@($groups[$parent].Keys);[Array]::Sort($agentIds,[StringComparer]::OrdinalIgnoreCase)
   $agents=New-Object 'Collections.Generic.List[object]';$unknown=$false
   foreach($member in $agentIds){$agents.Add($local[$member]);if(-not [bool](Prop $local[$member] 'Active' $false) -and -not [bool](Prop $local[$member] 'Paused' $false)){$unknown=$true}}
@@ -3940,7 +3951,15 @@ function Codex-Tasks {
    # Same-size in-place rewrites must not reuse a cached start or plan.
    foreach($cacheName in @('lifecycleState','planCache')){$cache=Get-Variable -Scope Script -Name $cacheName -ErrorAction SilentlyContinue;if($null -ne $cache -and $null -ne $cache.Value){[void]$cache.Value.Remove($watchPath)}}
   }
-  $threadState = Thread-State $id $unindexed
+  # A verified parent referenced by an assistant needs its own lifecycle
+  # checked even when its index entry and journal predate monitor startup.
+  $verifiedReferencedParent=$false
+  if($referencedParents.ContainsKey($id) -and $null -ne $verifiedReferences -and $verifiedReferences.ContainsKey($id) -and $agentPath -and $agentIdentity){
+   $rootReference=$verifiedReferences[$id]
+   $verifiedReferencedParent=[bool](Prop $rootReference 'IsRoot' $false) -and -not [bool](Prop $rootReference 'Conflict' $false) -and
+    [string](Prop $rootReference 'IdentityToken' '') -ceq $agentIdentity
+  }
+  $threadState = Thread-State $id ($unindexed -or $verifiedReferencedParent)
   if($null -ne $retainedWatch -and $null -ne $identityReader){
    $verified=$identityReader::CaptureHeaderIdentity($watchPath,$id)
    if(-not $verified){$script:codexIdentityPending[$id]=$true;continue}
@@ -3955,7 +3974,7 @@ function Codex-Tasks {
    try{
     $selectedPath=Session-File $id
     $longLock=Lock-State (Join-Path $lockDirectory "$id.lock")
-    $eligible=$unindexed -or $longLock -eq 'present' -or $threadState.UpdatedUtc -ge $script:monitorStartedUtc
+    $eligible=$unindexed -or $verifiedReferencedParent -or $longLock -eq 'present' -or $threadState.UpdatedUtc -ge $script:monitorStartedUtc
     if($eligible -and [string]::Equals($selectedPath,$agentPath,[StringComparison]::OrdinalIgnoreCase)){
      $candidateProof=$identityObserver.Value.LongLifecycle($id,$agentPath,$agentIdentity)
      if([bool](Prop $candidateProof 'Ready' $false) -and [string](Prop $candidateProof 'IdentityToken' '') -ceq $agentIdentity -and
@@ -4102,7 +4121,9 @@ function Codex-Tasks {
    $oldPath=[string]$script:unindexedPaths[$id];[void]$script:unindexedPaths.Remove($id)
    foreach($cacheName in @('lifecycleState','planCache')){$item=Get-Variable -Scope Script -Name $cacheName -ErrorAction SilentlyContinue;if($null -ne $item -and $null -ne $item.Value -and $oldPath){[void]$item.Value.Remove($oldPath)}}
   }
-  $agentNickname=if($groupLinks.ContainsKey($id) -and -not [bool](Prop $groupLinks[$id] 'Conflict' $false)){[string](Prop $groupLinks[$id] 'AgentNickname' '')}else{''}
+  # The child identity was verified independently of the full root proof.
+  # Preserve that classification while refusing an unverified grouping.
+  $agentNickname=if($subagentRefs.ContainsKey($id)){[string](Prop $subagentRefs[$id] 'AgentNickname' '')}else{''}
   $activityPath=if($currentPath -and $script:codexRolloutPaths.ContainsKey($id) -and [string]::Equals([string]$script:codexRolloutPaths[$id],$currentPath,[StringComparison]::OrdinalIgnoreCase)){$currentPath}else{''}
   $activityIdentity=if($activityPath -and $activityIdentities.ContainsKey($id)){$activityIdentities[$id]}else{''}
   $lastAvailable=if($activityPath -and $activityIdentity){Codex-LastAgentActivity $id $startKey $activityPath $activityIdentity $activityVersions[$id] $longProof}else{''}
@@ -4305,6 +4326,13 @@ function Source-Snapshot {
   }
   $diagnosticCodex=@($diagnosticCodex | Where-Object {$diagnosticIds.Contains([string](Prop $_ 'Id' ''))})
  }
+ # Grouping may have no usable links at all during a partial refresh. A
+ # previously identified assistant must still not become an individual chat.
+ $codex=@($codex | Where-Object {
+  [string](Prop $_ 'Provider' '') -cne 'codex' -or [string](Prop $_ 'Source' '') -ceq 'Codex Cloud' -or
+  [string](Prop $_ 'Id' '') -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' -or
+  -not [string](Prop $_ 'AgentNickname' '')
+ })
  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'claude-start'}
  try{
   $connectionState=if($ClaudeEventFile){"connected"}else{Claude-ConnectionState}
