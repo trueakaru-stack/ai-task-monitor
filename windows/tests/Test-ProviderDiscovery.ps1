@@ -254,24 +254,36 @@ try{
  Require ($childProbe.WaitForExit(10000)) 'A blocked discovery process was not stopped.'
  $childProbe.Dispose();$cleanupGate.Entered.Dispose();$cleanupGate.Release.Dispose()
  $probePath=Join-Path $fixture 'discovery-exit.ps1'
+ $probeStage=Join-Path $fixture 'discovery-exit-stages.txt'
  $probe=@'
-param($appRoot)
-. (Join-Path $appRoot 'integrations\ProviderDiscovery.ps1')
+param($appRoot,$stagePath)
+function Mark([string]$value){[IO.File]::AppendAllText($stagePath,($value+"`n"))}
+Mark 'start'
+. ([IO.Path]::Combine($appRoot,'integrations','ProviderDiscovery.ps1'))
+Mark 'module-ready'
 $prefix='Local\AITM-Discovery-'+[guid]::NewGuid().ToString('N')
 $gate=[PSCustomObject]@{EnteredName=($prefix+'-entered');ReleaseName=($prefix+'-release');Entered=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-entered'));Release=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-release'))}
 $discovery=Start-ProviderDiscovery -Provider kimi -AppRoot $appRoot -FixtureGate $gate
+Mark 'child-started'
 if(-not $gate.Entered.WaitOne(10000)){exit 2}
+Mark 'child-entered'
 Stop-ProviderDiscovery $discovery
+Mark 'stop-returned'
 exit 0
 '@
  [IO.File]::WriteAllText($probePath,$probe,[Text.UTF8Encoding]::new($false))
  $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'
- $info.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$probePath+'" -appRoot "'+$appRoot+'"'
+ $info.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$probePath+'" -appRoot "'+$appRoot+'" -stagePath "'+$probeStage+'"'
  $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
  $child=[Diagnostics.Process]::Start($info)
  try{
   $out=$child.StandardOutput.ReadToEndAsync();$err=$child.StandardError.ReadToEndAsync()
-  if(-not $child.WaitForExit(12000)){try{if(-not $child.HasExited){$child.Kill()}}catch{};throw 'A blocked discovery kept its synthetic process open.'}
+  if(-not $child.WaitForExit(12000)){
+   $stages=if([IO.File]::Exists($probeStage)){@([IO.File]::ReadAllLines($probeStage) | Where-Object {$_ -cin @('start','module-ready','child-started','child-entered','stop-returned')}) -join ','}else{'none'}
+   $cpu='unavailable';try{$cpu=[string][int64]$child.TotalProcessorTime.TotalMilliseconds}catch{}
+   try{if(-not $child.HasExited){$child.Kill()}}catch{}
+   throw ('A blocked discovery kept its synthetic process open; stages='+$stages+'; cpu-ms='+$cpu+'.')
+  }
   Require ($child.ExitCode -eq 0 -and $out.Wait(2000) -and $err.Wait(2000)) 'The synthetic process did not close cleanly with a blocked discovery.'
  }finally{$child.Dispose()}
  $ownerName='Local\AITM-Owner-'+[guid]::NewGuid().ToString('N')
@@ -279,7 +291,7 @@ exit 0
  $ownerProbe=Join-Path $fixture 'discovery-owner-exit.ps1';$ownerMarker=Join-Path $fixture 'discovery-owner-ready'
  $ownerScript=@'
 param($appRoot,$marker,$releaseName)
-. (Join-Path $appRoot 'integrations\ProviderDiscovery.ps1')
+. ([IO.Path]::Combine($appRoot,'integrations','ProviderDiscovery.ps1'))
 $prefix='Local\AITM-Discovery-'+[guid]::NewGuid().ToString('N')
 $gate=[PSCustomObject]@{EnteredName=($prefix+'-entered');ReleaseName=($prefix+'-release');Entered=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-entered'));Release=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,($prefix+'-release'))}
 $discovery=Start-ProviderDiscovery -Provider kimi -AppRoot $appRoot -FixtureGate $gate

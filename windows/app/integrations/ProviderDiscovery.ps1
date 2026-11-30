@@ -14,7 +14,7 @@ function Start-ProviderDiscovery {
   if($FixtureGate.ReleaseName -cne ('Local\AITM-Discovery-'+$Matches[1]+'-release')){throw 'Invalid synthetic discovery gate.'}
  }
  $root=[IO.Path]::GetFullPath($AppRoot).TrimEnd('\')
- $hostFile=Join-Path (Join-Path $root 'integrations') 'ProviderDiscoveryHost.ps1'
+ $hostFile=[IO.Path]::Combine($root,'integrations','ProviderDiscoveryHost.ps1')
  if($root.Contains('"') -or $hostFile.Contains('"') -or -not [IO.File]::Exists($hostFile)){throw 'Provider discovery host is unavailable.'}
  $start=[Diagnostics.ProcessStartInfo]::new()
  $start.FileName=[IO.Path]::Combine([Environment]::GetFolderPath('System'),'WindowsPowerShell\v1.0\powershell.exe')
