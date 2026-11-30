@@ -1544,6 +1544,99 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertEqual(result?.startKey, "turn:fixture-turn")
     }
 
+    func testWarmLongTurnShowsFreshSummaryAndClearsItForNewTurn() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+
+        func fileSize() throws -> UInt64 {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            return try XCTUnwrap((attributes[.size] as? NSNumber)?.uint64Value)
+        }
+        func appendRecord(_ record: [String: Any]) throws {
+            var data = try JSONSerialization.data(withJSONObject: record)
+            data.append(0x0a)
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: data)
+        }
+        func appendSummary(_ text: String, turn: String) throws {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            try appendRecord(["timestamp": formatter.string(from: Date()), "type": "event_msg",
+                              "payload": ["type": "agent_reasoning", "turn_id": turn,
+                                          "text": "**\(text)**"]])
+        }
+
+        let originalStartEnd = try fileSize()
+        try appendSummary("Old summary", turn: "fixture-turn")
+        var longProofs = 0
+        let reader = CodexTaskReader(codexHome: root, afterLongTurnProofForTests: { id in
+            if id == self.first { longProofs += 1 }
+        })
+        defer { reader.waitForAmbiguousObservationForTests() }
+        let initial = try reader.readSnapshot(observedSince: observedSince)
+        let initialTask = try XCTUnwrap(initial.tasks.first { $0.id == first })
+        XCTAssertTrue(initialTask.isActive)
+        XCTAssertEqual(initialTask.lastKnownActivity, "Old summary")
+
+        func verifiedTask() throws -> MonitoredTask {
+            var found: MonitoredTask?
+            for _ in 0..<20 {
+                let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+                if let task = snapshot.tasks.first(where: { $0.id == first }) {
+                    found = task
+                    break
+                }
+            }
+            return try XCTUnwrap(found, "The long-turn proof must eventually retain the task")
+        }
+
+        var previousSize = try fileSize()
+        for _ in 0..<4 {
+            try appendLongTurnFiller(to: file, lines: 52)
+            let size = try fileSize()
+            XCTAssertLessThan(size - previousSize, UInt64(4_194_304))
+            let task = try verifiedTask()
+            XCTAssertTrue(task.isActive)
+            XCTAssertEqual(task.startKey, "turn:fixture-turn")
+            previousSize = size
+        }
+        XCTAssertGreaterThan(previousSize - originalStartEnd, UInt64(12 * 1_048_576))
+        XCTAssertGreaterThan(longProofs, 0)
+
+        let proofsBeforeUpdate = longProofs
+        try appendSummary("Fresh summary", turn: "fixture-turn")
+        let summaryEnd = try fileSize()
+        try appendRecord(["type": "response_item", "payload": ["type": "message",
+            "text": String(repeating: "x", count: 99 * 1_024 - 128)]])
+        let updatedSize = try fileSize()
+        XCTAssertGreaterThan(updatedSize - summaryEnd, UInt64(98 * 1_024))
+        XCTAssertLessThan(updatedSize - summaryEnd, UInt64(100 * 1_024))
+        XCTAssertLessThan(updatedSize - previousSize, UInt64(4_194_304))
+        let updated = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+        let updatedTask = try XCTUnwrap(updated.tasks.first { $0.id == first })
+        XCTAssertGreaterThan(longProofs, proofsBeforeUpdate)
+        XCTAssertTrue(updatedTask.isActive)
+        XCTAssertEqual(updatedTask.startKey, "turn:fixture-turn")
+        XCTAssertEqual(updatedTask.lastKnownActivity, "Fresh summary")
+
+        try append("task_complete", to: file)
+        try append("task_started", to: file, turn: "new-turn")
+        let next = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+        let nextTask = try XCTUnwrap(next.tasks.first { $0.id == first })
+        XCTAssertTrue(nextTask.isActive)
+        XCTAssertEqual(nextTask.startKey, "turn:new-turn")
+        XCTAssertNil(nextTask.lastKnownActivity)
+
+        try appendSummary("New summary", turn: "new-turn")
+        let afterNewSummary = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+        XCTAssertEqual(afterNewSummary.tasks.first { $0.id == first }?.lastKnownActivity, "New summary")
+    }
+
     func testLongTurnKeepsLastSummaryBeforeLargeOpaqueRecord() throws {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }
