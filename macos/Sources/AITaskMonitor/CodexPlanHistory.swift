@@ -7,9 +7,12 @@ struct CodexPlanSnapshot {
 }
 
 enum CodexPlanParser {
-    static func consume(_ line: Substring, into state: inout CodexPlanSnapshot) {
+    static func consume(_ line: Substring, into state: inout CodexPlanSnapshot, sessionID: String? = nil) {
         guard line.contains("update_plan") || line.contains("task_started") || line.contains("turn_started"),
               let record = FileHelpers.jsonObject(line), let payload = record.object("payload") else { return }
+        if let sessionID, let rawThread = payload["thread_id"] {
+            guard let thread = rawThread as? String, thread.isEmpty || thread == sessionID else { return }
+        }
         let kind = payload.string("type")
         if record.string("type") == "event_msg", ["task_started", "turn_started"].contains(kind) {
             let turn = payload.string("turn_id")
@@ -40,9 +43,9 @@ enum CodexPlanParser {
         if !candidate.isEmpty { state.steps = candidate; state.confirmed = true }
     }
 
-    static func parse(_ text: String) -> CodexPlanSnapshot {
+    static func parse(_ text: String, sessionID: String? = nil) -> CodexPlanSnapshot {
         var state = CodexPlanSnapshot()
-        for line in text.split(whereSeparator: \.isNewline) { consume(line, into: &state) }
+        for line in text.split(whereSeparator: \.isNewline) { consume(line, into: &state, sessionID: sessionID) }
         return state
     }
 
@@ -82,11 +85,12 @@ final class CodexPlanHistoryCache {
         let offset: UInt64
         let anchor: Data
         let snapshot: CodexPlanSnapshot
+        let sessionID: String?
     }
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
 
-    func read(from url: URL) throws -> CodexPlanSnapshot {
+    func read(from url: URL, sessionID: String? = nil) throws -> CodexPlanSnapshot {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         guard let device = (attributes[.systemNumber] as? NSNumber)?.uint64Value,
               let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
@@ -95,14 +99,14 @@ final class CodexPlanHistoryCache {
         lock.lock()
         let previous = entries[url.path]
         lock.unlock()
-        if let previous, previous.device == device, previous.inode == inode,
+        if let previous, previous.sessionID == sessionID, previous.device == device, previous.inode == inode,
            previous.size == size, previous.modified == modified { return previous.snapshot }
 
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var offset: UInt64 = 0
         var state = CodexPlanSnapshot()
-        if let previous, previous.device == device, previous.inode == inode,
+        if let previous, previous.sessionID == sessionID, previous.device == device, previous.inode == inode,
            size > previous.size, try anchor(of: handle, at: previous.offset) == previous.anchor {
             offset = previous.offset
             state = previous.snapshot
@@ -122,7 +126,7 @@ final class CodexPlanHistoryCache {
                 if oversized || line.count + piece.count > maximumLine { throw CocoaError(.fileReadTooLarge) }
                 line.append(contentsOf: piece)
                 let text = String(decoding: line, as: UTF8.self)
-                CodexPlanParser.consume(text[...], into: &state)
+                CodexPlanParser.consume(text[...], into: &state, sessionID: sessionID)
                 line.removeAll(keepingCapacity: true)
                 let next = chunk.index(after: newline)
                 completeOffset = cursor + UInt64(chunk.distance(from: chunk.startIndex, to: next))
@@ -137,7 +141,7 @@ final class CodexPlanHistoryCache {
         }
         let savedAnchor = try anchor(of: handle, at: completeOffset)
         let entry = Entry(device: device, inode: inode, size: size, modified: modified,
-                          offset: completeOffset, anchor: savedAnchor, snapshot: state)
+                          offset: completeOffset, anchor: savedAnchor, snapshot: state, sessionID: sessionID)
         lock.lock()
         if entries.count >= 128 && entries[url.path] == nil { entries.removeAll(keepingCapacity: true) }
         entries[url.path] = entry

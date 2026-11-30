@@ -1345,6 +1345,42 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertTrue(try cache.read(from: file).steps.isEmpty)
     }
 
+    func testPlanHistoryIgnoresForeignThreadAndKeepsMissingThreadCompatible() throws {
+        let root = try makeRoot()
+        let file = try rollout(root, fileID: first, source: "cli")
+        func plan(_ title: String, turn: String, thread: String?) throws -> [String: Any] {
+            let input = try JSONSerialization.data(withJSONObject: ["plan": [["step": title, "status": "in_progress"]]])
+            var payload: [String: Any] = ["type": "function_call", "name": "update_plan", "turn_id": turn,
+                                          "arguments": String(decoding: input, as: UTF8.self)]
+            if let thread { payload["thread_id"] = thread }
+            return ["type": "response_item", "payload": payload]
+        }
+        let foreignStart: [String: Any] = ["type": "event_msg", "payload": [
+            "type": "task_started", "turn_id": "foreign-turn", "thread_id": second
+        ]]
+        let records = [try plan("First", turn: "fixture-turn", thread: nil), foreignStart,
+                       try plan("Foreign", turn: "foreign-turn", thread: second),
+                       try plan("Newest", turn: "fixture-turn", thread: "")]
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        for record in records {
+            var bytes = try JSONSerialization.data(withJSONObject: record)
+            bytes.append(0x0a)
+            try handle.write(contentsOf: bytes)
+        }
+        try handle.close()
+        let cache = CodexPlanHistoryCache()
+        let own = try cache.read(from: file, sessionID: first)
+        XCTAssertEqual(own.currentTurn, "fixture-turn")
+        XCTAssertEqual(own.steps.map(\.title), ["Newest"])
+        XCTAssertTrue(own.confirmed)
+        let other = try cache.read(from: file, sessionID: second)
+        XCTAssertEqual(other.steps.map(\.title), ["Foreign"])
+        XCTAssertEqual(try cache.read(from: file, sessionID: first).steps.map(\.title), ["Newest"])
+        let data = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertEqual(CodexPlanParser.parse(data, sessionID: first).steps.map(\.title), ["Newest"])
+    }
+
     func testPlanHistoryRejectsOversizedCompleteRecord() throws {
         let root = try makeRoot()
         let file = try rollout(root, fileID: first, source: "cli")

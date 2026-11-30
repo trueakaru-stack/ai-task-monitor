@@ -387,7 +387,7 @@ struct CodexTaskReader {
             }
 
             beforePlanReadForTests?(id)
-            let plan = try planCache.read(from: file)
+            let plan = try planCache.read(from: file, sessionID: id)
             afterPlanReadForTests?(id)
             guard currentIdentity(of: file, matches: expectedStamp) else { result.isPartial = true; continue }
             if let fresh, !ambiguousRollouts.acceptFresh(id, hint: fresh) {
@@ -586,7 +586,7 @@ struct CodexTaskReader {
                         sessionID: id, file: CodexFileIdentity(device: record.device, inode: record.inode),
                         startKey: state.startKey)
                 }
-                let plan = CodexPlanParser.parse(record.tail)
+                let plan = CodexPlanParser.parse(record.tail, sessionID: id)
                 let steps = plan.steps
                 let tailActivity = parseActivity(from: record.tail, sessionID: id, preferLatestObservation: true,
                                                  verifiedTurn: longEvidence?.state.turnID)
