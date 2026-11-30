@@ -135,6 +135,9 @@ struct CodexTaskReader {
     private let afterColdTailReadForTests: ((Int) -> Void)?
     private let afterColdProgressForTests: ((String, UInt64) -> Void)?
     private let afterLongChunkReadForTests: ((String, Int) -> Void)?
+    private let afterLongTurnProofForTests: ((String) -> Void)?
+    private let beforePlanReadForTests: ((String) -> Void)?
+    private let afterPlanReadForTests: ((String) -> Void)?
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
@@ -147,7 +150,10 @@ struct CodexTaskReader {
          beforeColdTerminalRecheckForTests: (() -> Void)? = nil,
          afterColdTailReadForTests: ((Int) -> Void)? = nil,
          afterColdProgressForTests: ((String, UInt64) -> Void)? = nil,
-         afterLongChunkReadForTests: ((String, Int) -> Void)? = nil) {
+         afterLongChunkReadForTests: ((String, Int) -> Void)? = nil,
+         afterLongTurnProofForTests: ((String) -> Void)? = nil,
+         beforePlanReadForTests: ((String) -> Void)? = nil,
+         afterPlanReadForTests: ((String) -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
@@ -160,6 +166,9 @@ struct CodexTaskReader {
         self.afterColdTailReadForTests = afterColdTailReadForTests
         self.afterColdProgressForTests = afterColdProgressForTests
         self.afterLongChunkReadForTests = afterLongChunkReadForTests
+        self.afterLongTurnProofForTests = afterLongTurnProofForTests
+        self.beforePlanReadForTests = beforePlanReadForTests
+        self.afterPlanReadForTests = afterPlanReadForTests
         if let codexHome {
             self.codexHome = codexHome
         } else if let configured = ProcessInfo.processInfo.environment["CODEX_HOME"], !configured.isEmpty {
@@ -295,7 +304,7 @@ struct CodexTaskReader {
                 continue
             }
             var historyKnown = cached?.scannedPrior == true || cached?.state.sawStart == true || cached?.state.running == true
-            var state = CodexLifecycleState.parse(tail, seed: cached?.state)
+            var state = CodexLifecycleState.parse(tail, seed: cached?.state, sessionID: id)
             let currentSince = previouslyObserved.contains(id) ? nil : observedSince
             let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
             var longEvidence: LongTurnEvidence?
@@ -377,7 +386,9 @@ struct CodexTaskReader {
                     startKey: state.startKey)
             }
 
+            beforePlanReadForTests?(id)
             let plan = try planCache.read(from: file)
+            afterPlanReadForTests?(id)
             guard currentIdentity(of: file, matches: expectedStamp) else { result.isPartial = true; continue }
             if let fresh, !ambiguousRollouts.acceptFresh(id, hint: fresh) {
                 result.isPartial = true
@@ -503,7 +514,7 @@ struct CodexTaskReader {
                     case .unknown: result.isPartial = true; continue
                     }
                 }
-                var state = CodexLifecycleState.parse(record.tail)
+                var state = CodexLifecycleState.parse(record.tail, sessionID: id)
                 var longEvidence: LongTurnEvidence?
                 // A bounded tail without its start cannot establish which turn a
                 // later event belongs to. Keep the existing card uncertain.
@@ -750,7 +761,7 @@ struct CodexTaskReader {
                         guard let candidate = try? readIndexedTail(file, expected: stamp, maximumBytes: limit),
                               candidate.utf8.last == 0x0a else { readFailed = true; break }
                         tail = candidate
-                        state = CodexLifecycleState.parse(candidate)
+                        state = CodexLifecycleState.parse(candidate, sessionID: id)
                         if state.sawStart || stamp.size <= UInt64(limit) { break }
                     }
                     if readFailed { result.isPartial = true; continue }
@@ -1017,7 +1028,9 @@ struct CodexTaskReader {
             let kind = payload.string("type")
             let eventTurnID = payload.string("turn_id")
             let eventThreadID = payload.string("thread_id")
-            if let sessionID, !eventThreadID.isEmpty, eventThreadID != sessionID { continue }
+            if let sessionID, let rawThread = payload["thread_id"] {
+                guard let thread = rawThread as? String, thread.isEmpty || thread == sessionID else { continue }
+            }
             if recordType == "event_msg", ["task_started", "turn_started"].contains(kind) {
                 turnID = eventTurnID
                 latestSummary = ""
@@ -1069,7 +1082,7 @@ struct CodexTaskReader {
                     var description = ""
                     if let rawDescription = item.object("arguments")?["description"] as? String,
                        rawDescription.utf16.count <= 4_096 {
-                        description = FileHelpers.normalized(rawDescription, limit: 4_096)
+                        description = FileHelpers.safeActivityLabel(rawDescription, limit: 4_096) ?? ""
                     }
                     let result = item.object("result")
                     let errorFlag = result?["isError"]
@@ -1129,7 +1142,7 @@ struct CodexTaskReader {
                        let fields = FileHelpers.jsonObject(Substring(arguments)),
                        let rawTitle = fields["title"] as? String,
                        rawTitle.utf16.count <= 4_096 {
-                        let title = FileHelpers.normalized(rawTitle, limit: 4_096)
+                        let title = FileHelpers.safeActivityLabel(rawTitle, limit: 4_096) ?? ""
                         if !title.isEmpty {
                             callOrder += 1
                             activeCalls[callID] = (title, callOrder, lineIndex)
@@ -1155,16 +1168,20 @@ struct CodexTaskReader {
             } else if recordType == "event_msg", kind == "agent_message", payload.string("phase") == "commentary" {
                 let message = payload.string("message")
                 if !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    latestCommentary = message
-                    latestCommentaryIndex = lineIndex
+                    if let clean = FileHelpers.safeActivityLabel(message) {
+                        latestCommentary = clean
+                        latestCommentaryIndex = lineIndex
+                    } else { latestCommentary = ""; latestCommentaryIndex = -1; latestOpaqueActionIndex = lineIndex }
                 }
             } else if recordType == "response_item", kind == "message", payload.string("phase") == "commentary",
                       payload.string("role") == "assistant" {
                 for part in payload.array("content") where part.string("type") == "output_text" {
                     let text = part.string("text")
                     if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        latestCommentary = text
-                        latestCommentaryIndex = lineIndex
+                        if let clean = FileHelpers.safeActivityLabel(text) {
+                            latestCommentary = clean
+                            latestCommentaryIndex = lineIndex
+                        } else { latestCommentary = ""; latestCommentaryIndex = -1; latestOpaqueActionIndex = lineIndex }
                     }
                 }
             } else if kind == "item_completed", let item = payload.object("item") {
@@ -1176,25 +1193,20 @@ struct CodexTaskReader {
                     for part in item.array("content") where part.string("type") == "Text" {
                         let text = part.string("text")
                         if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            latestCommentary = text
-                            latestCommentaryIndex = lineIndex
+                            if let clean = FileHelpers.safeActivityLabel(text) {
+                                latestCommentary = clean
+                                latestCommentaryIndex = lineIndex
+                            } else { latestCommentary = ""; latestCommentaryIndex = -1; latestOpaqueActionIndex = lineIndex }
                         }
                     }
                 }
             }
             if !summary.isEmpty {
-                let firstLine = summary.split(whereSeparator: \.isNewline)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .first { !$0.isEmpty } ?? ""
-                var extracted = firstLine
-                if firstLine.hasPrefix("**") {
-                    let remainder = firstLine.dropFirst(2)
-                    if let end = remainder.range(of: "**") { extracted = String(remainder[..<end.lowerBound]) }
-                }
-                if !extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let extracted = FileHelpers.reasoningActivity(summary,
+                    requiresHeading: recordType == "event_msg" && kind == "agent_reasoning") {
                     latestSummary = extracted
                     latestSummaryIndex = lineIndex
-                }
+                } else { latestSummary = ""; latestSummaryIndex = -1; latestOpaqueActionIndex = lineIndex }
             }
         }
         if preferLatestObservation {
@@ -1658,7 +1670,7 @@ struct CodexTaskReader {
                         let successful = (item["result"] == nil || result != nil) &&
                             (errorFlag == nil || (errorFlag as? Bool) == false)
                         let raw = item.object("arguments")?["description"] as? String
-                        let clean = raw.map { $0.utf16.count <= 4_096 ? FileHelpers.normalized($0, limit: 600) : "" } ?? ""
+                        let clean = raw.flatMap { FileHelpers.safeActivityLabel($0) } ?? ""
                         let completed = item.string("status") == "completed" &&
                             (item["error"] == nil || item["error"] is NSNull) && successful && !clean.isEmpty
                         let descriptionHash = completed ? Data(SHA256.hash(data: Data(clean.utf8))) : Data()
@@ -1677,17 +1689,14 @@ struct CodexTaskReader {
                 }
             }
             if !summary.isEmpty {
-                let first = summary.split(whereSeparator: \.isNewline)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-                var value = first
-                if first.hasPrefix("**"), let end = first.dropFirst(2).range(of: "**") {
-                    value = String(first.dropFirst(2)[..<end.lowerBound])
-                }
-                let clean = FileHelpers.normalized(value, limit: 600)
-                if !clean.isEmpty { lastAvailableActivity = clean; lastActivityIsFigma = false }
+                lastAvailableActivity = FileHelpers.reasoningActivity(summary,
+                    requiresHeading: recordType == "event_msg" && kind == "agent_reasoning")
+                lastActivityIsFigma = false
             }
-            let cleanCommentary = FileHelpers.normalized(commentary, limit: 600)
-            if !cleanCommentary.isEmpty { lastAvailableActivity = cleanCommentary; lastActivityIsFigma = false }
+            if !commentary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lastAvailableActivity = FileHelpers.safeActivityLabel(commentary)
+                lastActivityIsFigma = false
+            }
         }
 
         private mutating func accept(_ bytes: Data, id: String) {
@@ -1708,7 +1717,10 @@ struct CodexTaskReader {
                 observe(record, payload: payload, id: id)
             }
             guard record.string("type") == "event_msg" else { return }
-            if let thread = payload["thread_id"], (thread as? String) != id { invalidate(); return }
+            if let rawThread = payload["thread_id"] {
+                guard let thread = rawThread as? String else { invalidate(); return }
+                if !thread.isEmpty && thread != id { return }
+            }
             let type = payload.string("type")
             if type == "thread_rolled_back" { invalidate(); return }
             let turn = payload.string("turn_id")
@@ -1727,7 +1739,7 @@ struct CodexTaskReader {
                 if next == nil { inconsistent = true }
                 sawTerminal = true; outcome = next
             }
-            state.consume(record)
+            state.consume(record, sessionID: id)
             observe(record, payload: payload, id: id)
         }
 
@@ -2134,6 +2146,7 @@ struct CodexTaskReader {
                 return part
             }
         guard headerMatches() else { return nil }
+        if evidence != nil { afterLongTurnProofForTests?(id) }
         return evidence
     }
 

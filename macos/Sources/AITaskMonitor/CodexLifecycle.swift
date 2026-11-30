@@ -13,8 +13,11 @@ struct CodexLifecycleState {
     var sawStart = false
     var terminalUncertain = false
 
-    mutating func consume(_ record: [String: Any]) {
+    mutating func consume(_ record: [String: Any], sessionID: String? = nil) {
         guard record.string("type") == "event_msg", let payload = record.object("payload") else { return }
+        if let sessionID, let rawThread = payload["thread_id"] {
+            guard let thread = rawThread as? String, thread.isEmpty || thread == sessionID else { return }
+        }
         let type = payload.string("type")
         let eventTurnID = payload.string("turn_id")
         let date = FileHelpers.isoDate(record["timestamp"])
@@ -57,18 +60,18 @@ struct CodexLifecycleState {
         return lastActiveEvent.map { $0 >= observedSince } ?? false
     }
 
-    static func parse(_ tail: String, seed: CodexLifecycleState? = nil) -> CodexLifecycleState {
+    static func parse(_ tail: String, seed: CodexLifecycleState? = nil, sessionID: String? = nil) -> CodexLifecycleState {
         var state = seed ?? CodexLifecycleState()
         state.sawStart = false
         state.latestEvent = nil
         for line in tail.split(whereSeparator: \.isNewline) where line.contains("\"event_msg\"") {
-            if let record = FileHelpers.jsonObject(line) { state.consume(record) }
+            if let record = FileHelpers.jsonObject(line) { state.consume(record, sessionID: sessionID) }
         }
         return state
     }
 
     // Scan backward with bounded memory; retain only lifecycle markers, never task content.
-    static func previous(in url: URL) throws -> CodexLifecycleState? {
+    static func previous(in url: URL, sessionID: String? = nil) throws -> CodexLifecycleState? {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var position = try handle.seekToEnd()
@@ -86,10 +89,13 @@ struct CodexLifecycleState {
                   ["task_started", "turn_started", "task_complete", "turn_complete", "turn_aborted"].contains(where: { text.contains($0) }),
                   let record = FileHelpers.jsonObject(Substring(text)), record.string("type") == "event_msg",
                   let payload = record.object("payload") else { return false }
+            if let sessionID, let rawThread = payload["thread_id"] {
+                guard let thread = rawThread as? String, thread.isEmpty || thread == sessionID else { return false }
+            }
             let type = payload.string("type")
             if ["task_started", "turn_started"].contains(type) {
                 var state = CodexLifecycleState()
-                state.consume(record)
+                state.consume(record, sessionID: sessionID)
                 for terminal in terminals.reversed() { state.consume(terminal) }
                 result = state
                 return true
