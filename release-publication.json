@@ -1,23 +1,23 @@
 {
-  "tag": "v0.2.14",
+  "tag": "v0.2.15",
   "platform_branch": "windows",
-  "production_commit": "c3172b3c0222f59c8f25503687d88b836855edf9",
-  "candidate_commit": "c3172b3c0222f59c8f25503687d88b836855edf9",
-  "workflow_run_id": 46337552124,
-  "uninstall_workflow_run_id": 46337552173,
-  "artifact": "verified-windows-setup-c3172b3c0222f59c8f25503687d88b836855edf9",
+  "production_commit": "6c33ceb550c3fb32c631b62340fef394cfd3dfe9",
+  "candidate_commit": "6c33ceb550c3fb32c631b62340fef394cfd3dfe9",
+  "workflow_run_id": 46393113152,
+  "uninstall_workflow_run_id": 46393113248,
+  "artifact": "verified-windows-setup-6c33ceb550c3fb32c631b62340fef394cfd3dfe9",
   "asset": "AITaskMonitorSetup.exe",
   "checksum": "SHA256SUMS-windows.txt",
-  "title": "AI Task Monitor 0.2.14 for Windows",
-  "notes": "## Что изменилось\n\n- Улучшено отображение названий и доступной активности локальных задач Codex и Claude Code.\n- Помощники Codex объединяются с родительской задачей при подтверждённой связи; в полном окне можно раскрыть их последние доступные действия. В компактном окне отображается число помощников.\n- Переключение задач в компактном режиме отделено от фонового обновления данных.\n- Установщик обновляет предыдущую версию и добавляет AI Task Monitor в список установленных приложений Windows. Удаление сохраняет настройки и пользовательские данные.\n\n## Установка\n\nСкачайте установщик и проверьте SHA-256. Закройте AI Task Monitor перед обновлением. Установщик не подписан доверенным сертификатом, поэтому SmartScreen может показать предупреждение.\n\n## English\n\n- Improved task titles and available activity for local Codex and Claude Code tasks.\n- Codex assistants are grouped under their parent task when their relationship is confirmed. The expanded window shows their latest available activity; the compact window shows their count.\n- Compact-window task switching is separated from background data updates.\n- The installer updates an existing version and registers AI Task Monitor in Windows installed apps. Removal preserves settings and user data.\n\nDownload the installer and verify its SHA-256 checksum. Close AI Task Monitor before updating. The installer does not have a trusted code signature, so SmartScreen may show a warning.",
+  "title": "AI Task Monitor 0.2.15 for Windows",
+  "notes": "## Что изменилось\n\n- Исправлено отображение завершённых задач Codex: ожидающие помощники не создают отдельные карточки.\n- При повторном запуске задача появляется снова; другие активные задачи остаются видимыми.\n- Улучшена проверка завершения задач в длинных локальных журналах.\n- Исправлена пропажа последнего доступного действия в длинном активном чате Codex, когда начало хода находится далеко в журнале. Источник не всегда подтверждает, что это действие продолжается сейчас.\n\n## Установка\n\nСкачайте установщик и проверьте SHA-256. Закройте AI Task Monitor перед обновлением. Установщик не подписан доверенным сертификатом, поэтому SmartScreen может показать предупреждение.\n\n## English\n\n- Fixed completed Codex tasks remaining visible because of waiting assistants; assistants no longer appear as separate task cards.\n- A restarted task becomes visible again, while unrelated active tasks remain visible.\n- Improved completed-task detection in long local logs.\n- Fixed missing latest available activity in a long active Codex chat when its turn began far back in the log. The source does not always confirm whether that activity is still in progress.\n\nDownload the installer and verify its SHA-256 checksum. Close AI Task Monitor before updating. The installer does not have a trusted code signature, so SmartScreen may show a warning.\n",
   "screenshots": {
     "screenshots/expanded-dark.png": {
       "artifact_file": "showcase-dark-ru-expanded-closed.png",
-      "sha256": "49e78dd64c897b16d1ea675ea4a3d3e580351ddcb6337ea451776bbfd5a51372"
+      "sha256": "706a45be7a3f69ade4ae75a0e6fddf92bd704297027ea8021928e17578d21e1a"
     },
     "screenshots/expanded-light.png": {
       "artifact_file": "showcase-light-ru-expanded-closed.png",
-      "sha256": "5d8f98f48e4a4bdd38ae3216dc4b4c65b53f787724305a90e856b0f9760f5004"
+      "sha256": "3304c35741062e83ae2f35e18643b69a4430b20a5880c0b463b1a3f00d28ff16"
     },
     "screenshots/compact-dark.png": {
       "artifact_file": "showcase-dark-ru-compact-closed.png",
@@ -29,11 +29,11 @@
     },
     "screenshots/windows-agents-dark.png": {
       "artifact_file": "showcase-dark-ru-expanded-open.png",
-      "sha256": "89846784e271d8abc12c986d7be10fe2b138cf563461a36b8293fe88a3727fba"
+      "sha256": "8a227075b541724cfec0f82dbc46f08c1e97bc529736e6836e4295b79e614b30"
     },
     "screenshots/windows-agents-light.png": {
       "artifact_file": "showcase-light-ru-expanded-open.png",
-      "sha256": "1cff2d4a9905e40b2f1a2881c680a8883b3a9bb98072ce647dffeaaac9d8d813"
+      "sha256": "f3fc37db8ced1b27167d4bb5df9b1bd1245860c6a0cc11b7c94fd0b412a15112"
     },
     "screenshots/windows-compact-claude-dark.png": {
       "artifact_file": "showcase-dark-ru-compact-claude.png",
@@ -45,11 +45,11 @@
     },
     "screenshots/windows-en-expanded-dark.png": {
       "artifact_file": "showcase-dark-en-expanded-open.png",
-      "sha256": "f7cdf7e1c715105a3f476c0cebb7fd829a50aa6985de037b57cdd24d5ab80baa"
+      "sha256": "d5bf1aae6ad1b171699c38422f5bc71f738f89c722b758c69be2bfeb3ea6178f"
     },
     "screenshots/windows-en-expanded-light.png": {
       "artifact_file": "showcase-light-en-expanded-open.png",
-      "sha256": "d7880ed9e5f1a90b3977ad85e7ac44d8af3c689ceeb594b3972f06f83325ba72"
+      "sha256": "b3bf0d7d71424f73b414cfabc425a50c5176382b24ec121140f91d441e27e903"
     },
     "screenshots/windows-en-compact-dark.png": {
       "artifact_file": "showcase-dark-en-compact-open.png",
