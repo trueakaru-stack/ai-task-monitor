@@ -246,7 +246,9 @@ final class CompactActivityGapTests: XCTestCase {
                                 let moreFrame = host.convert(moreField.bounds, from: moreField)
                                 XCTAssertGreaterThanOrEqual(moreField.visibleRect.height, moreField.bounds.height - 1)
                                 let dotsWidth = CGFloat(store.compactDots.count * 6 + max(0, store.compactDots.count - 1) * 7)
-                                XCTAssertLessThanOrEqual(moreFrame.maxX, host.bounds.midX - dotsWidth / 2 - 7)
+                                let firstDotHitStart = host.bounds.midX - dotsWidth / 2 - 3.5
+                                XCTAssertLessThanOrEqual(moreFrame.maxX, firstDotHitStart,
+                                                         "The more-tasks label must not overlap the expanded dot hit area")
                             }
                         }
                     }
@@ -267,10 +269,10 @@ final class CompactActivityGapTests: XCTestCase {
                     try codexAtomicFixtureWrite(png, to: output.appendingPathComponent("\(scenario.name)-\(languageName)-\(appearanceName).png"))
                     if scenario.name == "four" {
                         let targets = store.compactDots
-                        for index in [2, 0] {
+                        for (index, edgeOffset) in [(2, CGFloat(0)), (0, CGFloat(-6))] {
                             let target = targets[index]
                             let dotY = host.isFlipped ? host.bounds.maxY - 19 : host.bounds.minY + 19
-                            let x = host.bounds.midX + CGFloat(index - 1) * 13
+                            let x = host.bounds.midX + CGFloat(index - 1) * 13 + edgeOffset
                             let point = host.convert(NSPoint(x: x, y: dotY), to: nil)
                             func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
                                 try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
