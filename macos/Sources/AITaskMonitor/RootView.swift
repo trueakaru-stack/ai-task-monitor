@@ -344,43 +344,7 @@ struct RootView: View {
     private func compactDots(onSelection: @escaping (CompactTaskDot) -> Void) -> some View {
         Group {
             if store.compactTasks.count > 1 {
-                let index = min(store.compactSelectedIndex, store.compactTasks.count - 1)
-                let targets = store.compactDots
-                let hiddenCount = max(0, store.compactTasks.count - targets.count)
-                let dotsWidth = CGFloat(targets.count * 18)
-                HStack(spacing: 0) {
-                    ForEach(Array(targets.enumerated()), id: \.element.id) { item, target in
-                        Button { onSelection(target) } label: {
-                            Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted)
-                                .frame(width: 6, height: 6)
-                                .frame(width: 18, height: 18)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .modifier(PointingHandCursor())
-                        .accessibilityLabel(tr("Задача \(item + 1)", "Task \(item + 1)"))
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .overlay(alignment: .leading) {
-                    if hiddenCount > 0 {
-                        let text = compactHiddenTaskCountLabel(hiddenCount)
-                        TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: .tertiaryLabelColor)
-                            .frame(width: max(0, (372 - dotsWidth) / 2 - 26), height: 14, alignment: .leading)
-                            .padding(.leading, 18)
-                    }
-                }
-                .background {
-                    if compactDotsFrameObserver != nil {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: CompactDotsFrameKey.self,
-                                value: geometry.frame(in: .global))
-                        }
-                    }
-                }
-                .onPreferenceChange(CompactDotsFrameKey.self) { frame in
-                    if frame != .zero { compactDotsFrameObserver?(frame) }
-                }
+                compactDotRow(onSelection: onSelection)
             } else {
                 Color.clear
                     .frame(height: 18)
@@ -389,6 +353,57 @@ struct RootView: View {
             }
         }
     }
+
+    private func compactDotRow(onSelection: @escaping (CompactTaskDot) -> Void) -> some View {
+        let index = min(store.compactSelectedIndex, store.compactTasks.count - 1)
+        let targets = store.compactDots
+        let hiddenCount = max(0, store.compactTasks.count - targets.count)
+        let dotsWidth = CGFloat(targets.count * 18)
+        return HStack(spacing: 0) {
+            ForEach(Array(targets.enumerated()), id: \.element.id) { item, target in
+                compactDotButton(target, item: item, isSelected: item == index, onSelection: onSelection)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .leading) {
+            compactHiddenCountLabel(hiddenCount, dotsWidth: dotsWidth)
+        }
+        .background {
+            if compactDotsFrameObserver != nil {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: CompactDotsFrameKey.self,
+                        value: geometry.frame(in: .global))
+                }
+            }
+        }
+        .onPreferenceChange(CompactDotsFrameKey.self) { frame in
+            if frame != .zero { compactDotsFrameObserver?(frame) }
+        }
+    }
+
+    private func compactDotButton(_ target: CompactTaskDot, item: Int, isSelected: Bool,
+                                  onSelection: @escaping (CompactTaskDot) -> Void) -> some View {
+        Button { onSelection(target) } label: {
+            Circle().fill(isSelected ? Color.accentColor : MonitorTheme.muted)
+                .frame(width: 6, height: 6)
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(PointingHandCursor())
+        .accessibilityLabel(tr("Задача \(item + 1)", "Task \(item + 1)"))
+    }
+
+    @ViewBuilder
+    private func compactHiddenCountLabel(_ count: Int, dotsWidth: CGFloat) -> some View {
+        if count > 0 {
+            let text = compactHiddenTaskCountLabel(count)
+            TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: .secondaryLabelColor)
+                .frame(width: max(0, (372 - dotsWidth) / 2 - 26), height: 14, alignment: .leading)
+                .padding(.leading, 18)
+        }
+    }
+
     private func compactTaskDetails(_ task: MonitoredTask, availableHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
                 Spacer(minLength: 0)

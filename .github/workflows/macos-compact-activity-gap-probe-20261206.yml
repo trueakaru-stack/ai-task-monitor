@@ -323,6 +323,40 @@ jobs:
           test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "$GITHUB_SHA"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
+      - name: Verify optimized compiler on both architectures
+        id: optimized
+        if: ${{ matrix.runner == 'macos-15' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted && test "$RUNNER_OS" = macOS
+          cd "$AITM_TEST_TASK_ROOT/source/macos"
+          shopt -s nullglob
+          task_sources=(Sources/AITaskMonitor/*.swift)
+          test "${#task_sources[@]}" -gt 0
+          test "${#task_sources[@]}" = "$(/usr/bin/find Sources/AITaskMonitor -type f -name '*.swift' -print | /usr/bin/wc -l | /usr/bin/tr -d ' ')"
+          test -z "$(/usr/bin/find Sources/AITaskMonitor -type l -print)"
+          mkdir -p "$AITM_TEST_TASK_ROOT/synthetic-home" "$AITM_TEST_TASK_ROOT/optimized"
+          task_swiftc="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+          task_sdk="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+          task_flags=(-O -whole-module-optimization -swift-version 5 -D SWIFT_PACKAGE -module-name AITaskMonitor -sdk "$task_sdk")
+          for task_arch in arm64 x86_64; do
+            task_binary="$AITM_TEST_TASK_ROOT/optimized/AITaskMonitor-$task_arch"
+            AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
+              /usr/bin/env "CFFIXED_USER_HOME=$AITM_TEST_TASK_ROOT/synthetic-home" "$task_swiftc" "${task_flags[@]}" \
+              -target "$task_arch-apple-macosx13.0" "${task_sources[@]}" -o "$task_binary" 2>&1 | tee "$AITM_TEST_TASK_ROOT/optimized-$task_arch.log"
+            test -s "$task_binary"
+            "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/lipo" "$task_binary" -verify_arch "$task_arch"
+            printf 'Verified optimized build for %s\n' "$task_arch" | tee -a "$AITM_TEST_TASK_ROOT/optimized-$task_arch.log"
+          done
+      - name: Save optimized compiler logs
+        if: ${{ !cancelled() && matrix.runner == 'macos-15' && steps.optimized.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: compact-optimized-compiler-macos-15
+          path: ${{ runner.temp }}/aitm-card-tests.*/optimized-*.log
+          if-no-files-found: error
+          retention-days: 7
       - name: Build synthetic regression tests
         id: build
         shell: bash
