@@ -37,6 +37,24 @@ private struct CompactContentFrameObserverKey: EnvironmentKey {
     static var defaultValue: ((CGRect) -> Void)? = nil
 }
 
+struct CompactDetailFrames: Equatable {
+    var action: CGRect?
+    var note: CGRect?
+}
+
+private struct CompactDetailFramesKey: PreferenceKey {
+    static var defaultValue = CompactDetailFrames()
+    static func reduce(value: inout CompactDetailFrames, nextValue: () -> CompactDetailFrames) {
+        let next = nextValue()
+        if let action = next.action { value.action = action }
+        if let note = next.note { value.note = note }
+    }
+}
+
+private struct CompactDetailFramesObserverKey: EnvironmentKey {
+    static var defaultValue: ((CompactDetailFrames) -> Void)? = nil
+}
+
 private struct CompactEmptyMessageObserverKey: EnvironmentKey {
     static var defaultValue: ((String) -> Void)? = nil
 }
@@ -64,6 +82,11 @@ extension EnvironmentValues {
         get { self[CompactEmptyMessageObserverKey.self] }
         set { self[CompactEmptyMessageObserverKey.self] = newValue }
     }
+
+    var compactDetailFramesObserver: ((CompactDetailFrames) -> Void)? {
+        get { self[CompactDetailFramesObserverKey.self] }
+        set { self[CompactDetailFramesObserverKey.self] = newValue }
+    }
 }
 
 struct RootView: View {
@@ -75,6 +98,7 @@ struct RootView: View {
     @Environment(\.compactDotsFrameObserver) private var compactDotsFrameObserver
     @Environment(\.compactEmptyMessageObserver) private var compactEmptyMessageObserver
     @Environment(\.compactContentFrameObserver) private var compactContentFrameObserver
+    @Environment(\.compactDetailFramesObserver) private var compactDetailFramesObserver
     @State private var compactScreenHeight: CGFloat = 0
 
     var body: some View {
@@ -83,12 +107,14 @@ struct RootView: View {
             if store.isCompact {
                 ScrollViewReader { proxy in
                     VStack(spacing: 0) {
-                        ScrollView(.vertical) {
-                            compactContent
-                                .fixedSize(horizontal: false, vertical: true)
-                                .id(CompactScrollTarget.top)
+                        GeometryReader { viewport in
+                            ScrollView(.vertical) {
+                                compactContent(availableHeight: viewport.size.height)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .id(CompactScrollTarget.top)
+                            }
+                            .scrollIndicators(.hidden)
                         }
-                        .scrollIndicators(.hidden)
                         compactDots { target in
                             let previous = store.compactSelectedIndex
                             store.selectCompactTask(dot: target)
@@ -258,7 +284,7 @@ struct RootView: View {
         .accessibilityAddTraits(store.selectedProvider == filter ? .isSelected : [])
     }
 
-    private var compactContent: some View {
+    private func compactContent(availableHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if store.compactTasks.isEmpty {
                 if let sourceWarning = visibleCompactSourceWarning {
@@ -276,7 +302,7 @@ struct RootView: View {
             } else {
                 let compactTasks = store.compactTasks
                 let index = min(store.compactSelectedIndex, compactTasks.count - 1)
-                compactTaskDetails(compactTasks[index])
+                compactTaskDetails(compactTasks[index], availableHeight: availableHeight)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
             }
@@ -331,13 +357,13 @@ struct RootView: View {
             }
         }
     }
-    private func compactTaskDetails(_ task: MonitoredTask) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private func compactTaskDetails(_ task: MonitoredTask, availableHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 0) {
-                    if store.compactProviders.count > 1 {
-                        Text(task.provider.displayName).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.accentColor)
-                            .padding(.bottom, 6)
-                    }
+                    Text(task.provider.displayName).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.accentColor)
+                        .opacity(store.compactProviders.count > 1 ? 1 : 0)
+                        .accessibilityHidden(store.compactProviders.count <= 1)
+                        .padding(.bottom, 6)
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         if task.codexAgentCountAtTitle, let count = task.codexAgentCountLabel {
                             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -367,24 +393,48 @@ struct RootView: View {
                             }
                         }
                     }
-                    let detailTop: CGFloat = task.compactExtraAgentStepLabel == nil ? 5 : 3
+                }
+                Spacer(minLength: 0)
+                Group {
                     if let sourceWarning = visibleCompactSourceWarning {
                         CompactWarningRow(text: sourceWarning)
-                            .padding(.top, detailTop)
                     } else if task.compactLoopWarning != nil {
                         LoopWarningView(task: task, compact: true)
-                            .padding(.top, detailTop)
                     } else if !task.displayedActivity.isEmpty {
                         ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 11.5)
-                            .padding(.top, detailTop)
+                    } else {
+                        Color.clear.accessibilityHidden(true)
+                    }
+                }
+                .frame(height: 17)
+                .background {
+                    if compactDetailFramesObserver != nil {
+                        GeometryReader { geometry in
+                            Color.clear.allowsHitTesting(false).preference(key: CompactDetailFramesKey.self,
+                                value: CompactDetailFrames(action: geometry.frame(in: .global)))
+                        }
                     }
                 }
                 if let planNote = task.planStatusNote {
                     Text(planNote).font(.system(size: 11.5))
                         .foregroundStyle(colorScheme == .light ? MonitorTheme.primary : MonitorTheme.secondary)
+                        .background {
+                            if compactDetailFramesObserver != nil {
+                                GeometryReader { geometry in
+                                    Color.clear.allowsHitTesting(false).preference(key: CompactDetailFramesKey.self,
+                                        value: CompactDetailFrames(note: geometry.frame(in: .global)))
+                                }
+                            }
+                        }
+                } else {
+                    Text(tr("По известным этапам, возможна неточность", "Based on observed steps; may be inaccurate"))
+                        .font(.system(size: 11.5)).hidden().accessibilityHidden(true)
                 }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: availableHeight, alignment: .topLeading)
+        .onPreferenceChange(CompactDetailFramesKey.self) { frames in
+            compactDetailFramesObserver?(frames)
+        }
     }
 
     private var visibleCompactSourceWarning: String? {
