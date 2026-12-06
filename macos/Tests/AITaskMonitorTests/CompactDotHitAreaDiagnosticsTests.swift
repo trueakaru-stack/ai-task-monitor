@@ -37,11 +37,11 @@ final class CompactDotHitAreaDiagnosticsTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             let targets = store.compactDots
             XCTAssertEqual(targets.count, 3)
-            for offset in [-6.0, -5.0, -4.0, -3.0, -2.0, 0.0, 2.0, 4.0, 6.0] as [CGFloat] {
+            for offset in [-8.5, -6.0, -3.0, 0.0, 3.0, 6.0, 8.5] as [CGFloat] {
                 store.selectCompactTask(dot: targets[2])
                 RunLoop.current.run(until: Date().addingTimeInterval(0.1))
                 let dotY = host.isFlipped ? host.bounds.maxY - 19 : host.bounds.minY + 19
-                let local = NSPoint(x: host.bounds.midX - 13 + offset, y: dotY)
+                let local = NSPoint(x: host.bounds.midX - 18 + offset, y: dotY)
                 let point = host.convert(local, to: nil)
                 let hit = host.hitTest(local).map { String(describing: type(of: $0)) } ?? "nil"
                 func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
@@ -61,7 +61,7 @@ final class CompactDotHitAreaDiagnosticsTests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.15))
                 let selected = store.compactTasks[store.compactSelectedIndex].id
                 print("DOT_HIT count=\(count) offset=\(offset) hit=\(hit) selected=\(selected)")
-                if offset == 0 { XCTAssertEqual(selected, targets[0].task.id, "The visible dot center must work") }
+                XCTAssertEqual(selected, targets[0].task.id, "The entire dot button must work")
             }
         }
     }

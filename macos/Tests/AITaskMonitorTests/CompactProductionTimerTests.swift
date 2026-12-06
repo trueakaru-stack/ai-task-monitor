@@ -174,7 +174,7 @@ final class CompactProductionTimerTests: XCTestCase {
         }
         let before = try bitmap()
         let dotY = hosting.isFlipped ? hosting.bounds.maxY - 19 : hosting.bounds.minY + 19
-        let dotX = hosting.bounds.midX + (targetIndex == 0 ? -6.5 : 6.5)
+        let dotX = hosting.bounds.midX + (targetIndex == 0 ? -9 : 9)
         let point = hosting.convert(NSPoint(x: dotX, y: dotY), to: nil)
         func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],

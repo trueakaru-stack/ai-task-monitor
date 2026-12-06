@@ -79,6 +79,7 @@ final class CompactActivityGapTests: XCTestCase {
             Scenario(name: "empty", tasks: [], selectedID: nil, unavailable: []),
             Scenario(name: "one", tasks: [ordinary], selectedID: ordinary.id, unavailable: []),
             Scenario(name: "two", tasks: [ordinary, second], selectedID: ordinary.id, unavailable: []),
+            Scenario(name: "three", tasks: [ordinary, second, third], selectedID: ordinary.id, unavailable: []),
             Scenario(name: "four", tasks: [ordinary, second, third, fourth], selectedID: ordinary.id, unavailable: []),
             Scenario(name: "plan", tasks: [planned, ordinary], selectedID: planned.id, unavailable: []),
             Scenario(name: "two-line", tasks: [twoLine, ordinary], selectedID: twoLine.id, unavailable: []),
@@ -236,7 +237,8 @@ final class CompactActivityGapTests: XCTestCase {
                             let currentDots = try XCTUnwrap(dots)
                             if let expectedDotsY { XCTAssertEqual(currentDots.midY, expectedDotsY, accuracy: 0.5) }
                             else { expectedDotsY = currentDots.midY }
-                            let gap = currentDots.minY - action.maxY
+                            XCTAssertEqual(currentDots.height, 18, accuracy: 0.5)
+                            let gap = currentDots.midY - 3 - action.maxY
                             print("COMPACT_GAP scenario=\(scenario.name) language=\(languageName) theme=\(appearanceName) action=\(action) note=\(String(describing: current.note)) dots=\(currentDots) gap=\(gap)")
                             XCTAssertGreaterThanOrEqual(gap, 24)
                             XCTAssertLessThanOrEqual(gap, 31, "The action-to-dots gap must match the approved layout")
@@ -245,10 +247,10 @@ final class CompactActivityGapTests: XCTestCase {
                                 let moreField = try XCTUnwrap(fields.first { $0.stringValue == more })
                                 let moreFrame = host.convert(moreField.bounds, from: moreField)
                                 XCTAssertGreaterThanOrEqual(moreField.visibleRect.height, moreField.bounds.height - 1)
-                                let dotsWidth = CGFloat(store.compactDots.count * 6 + max(0, store.compactDots.count - 1) * 7)
-                                let firstDotHitStart = host.bounds.midX - dotsWidth / 2 - 3.5
-                                XCTAssertLessThanOrEqual(moreFrame.maxX, firstDotHitStart,
-                                                         "The more-tasks label must not overlap the expanded dot hit area")
+                                let dotsWidth = CGFloat(store.compactDots.count * 18)
+                                let firstDotStart = host.bounds.midX - dotsWidth / 2
+                                XCTAssertLessThanOrEqual(moreFrame.maxX, firstDotStart,
+                                                         "The more-tasks label must not overlap the dot buttons")
                             }
                         }
                     }
@@ -267,13 +269,19 @@ final class CompactActivityGapTests: XCTestCase {
                         contentFilter: SCContentFilter(desktopIndependentWindow: ownWindow), configuration: config)
                     let png = try XCTUnwrap(NSBitmapImageRep(cgImage: capture).representation(using: .png, properties: [:]))
                     try codexAtomicFixtureWrite(png, to: output.appendingPathComponent("\(scenario.name)-\(languageName)-\(appearanceName).png"))
-                    if scenario.name == "four" {
+                    if ["two", "three", "four"].contains(scenario.name) {
                         let targets = store.compactDots
-                        for (index, edgeOffset) in [(2, CGFloat(0)), (0, CGFloat(-6))] {
-                            let target = targets[index]
+                        let offsets: [(CGFloat, CGFloat)] = [
+                            (0, 0), (-8.5, 0), (8.5, 0), (0, -8.5), (0, 8.5),
+                            (-8.5, -8.5), (-8.5, 8.5), (8.5, -8.5), (8.5, 8.5)
+                        ]
+                        for (index, target) in targets.enumerated() {
+                          for (offsetX, offsetY) in offsets {
+                            store.selectCompactTask(dot: targets[(index + 1) % targets.count])
+                            try await Task.sleep(nanoseconds: 50_000_000)
                             let dotY = host.isFlipped ? host.bounds.maxY - 19 : host.bounds.minY + 19
-                            let x = host.bounds.midX + CGFloat(index - 1) * 13 + edgeOffset
-                            let point = host.convert(NSPoint(x: x, y: dotY), to: nil)
+                            let x = host.bounds.midX + (CGFloat(index) - CGFloat(targets.count - 1) / 2) * 18 + offsetX
+                            let point = host.convert(NSPoint(x: x, y: dotY + offsetY), to: nil)
                             func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
                                 try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -288,10 +296,11 @@ final class CompactActivityGapTests: XCTestCase {
                                 if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
                                 else { NSApplication.shared.postEvent(pending, atStart: true) }
                             }
-                            try await Task.sleep(nanoseconds: 200_000_000)
+                            try await Task.sleep(nanoseconds: 100_000_000)
                             XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, target.task.id,
-                                           "The more-tasks label must not intercept dot clicks")
+                                           "The whole 18-point dot button must respond at offset (\(offsetX), \(offsetY))")
                             XCTAssertEqual(try XCTUnwrap(dots).midY, try XCTUnwrap(expectedDotsY), accuracy: 0.5)
+                          }
                         }
                     }
                 }

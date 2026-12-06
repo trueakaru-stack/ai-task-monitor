@@ -371,7 +371,7 @@ jobs:
           AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CompactActivityGapTests/testCompactActivityPositionAndNativeEvidence "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
           if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo 'Compact spacing test was skipped.' >&2; exit 1; fi
           grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
-          test "$(find "$AITM_TEST_TASK_ROOT/temp" -path '*/aitm-compact-gap-*/*.png' -type f | wc -l | tr -d ' ')" = 56
+          test "$(find "$AITM_TEST_TASK_ROOT/temp" -path '*/aitm-compact-gap-*/*.png' -type f | wc -l | tr -d ' ')" = 60
       - name: Verify existing compact behaviors
         id: existing
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
