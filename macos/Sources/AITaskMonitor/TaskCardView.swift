@@ -334,7 +334,7 @@ struct CodexAgentList: View {
                                 .frame(width: nameWidth, height: 16, alignment: .leading)
                             if let warning = agent.loopWarning {
                                 HStack(spacing: 6) {
-                                    LoopWarningIcon()
+                                    WarningStatusIcon()
                                     TruncatingText(text: warning.description,
                                                    font: .systemFont(ofSize: compact ? 11.5 : 12),
                                                    color: .secondaryLabelColor)
@@ -352,25 +352,6 @@ struct CodexAgentList: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-}
-
-private struct CompactWarningHideFrameKey: PreferenceKey {
-    static var defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        let next = nextValue()
-        if next != .zero { value = next }
-    }
-}
-
-struct CompactWarningBottomOverflowKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct CompactWarningHideFrameObserverKey: EnvironmentKey {
-    static var defaultValue: ((CGRect) -> Void)? = nil
 }
 
 private struct CompactWarningLayoutFrames: Equatable {
@@ -392,26 +373,13 @@ private struct CompactWarningLayoutObserverKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    var compactWarningHideFrameObserver: ((CGRect) -> Void)? {
-        get { self[CompactWarningHideFrameObserverKey.self] }
-        set { self[CompactWarningHideFrameObserverKey.self] = newValue }
-    }
-
     var compactWarningLayoutObserver: ((CGRect, CGRect) -> Void)? {
         get { self[CompactWarningLayoutObserverKey.self] }
         set { self[CompactWarningLayoutObserverKey.self] = newValue }
     }
 }
 
-private struct CompactWarningButtonHitArea: Shape {
-    let verticalOverflow: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        Path(rect.insetBy(dx: 0, dy: -verticalOverflow))
-    }
-}
-
-private struct LoopWarningIcon: View {
+struct WarningStatusIcon: View {
     var body: some View {
         Image(systemName: "exclamationmark.circle")
             .font(.system(size: 16))
@@ -422,25 +390,12 @@ private struct LoopWarningIcon: View {
 }
 
 struct CompactWarningRow: View {
-    @Environment(\.compactWarningHideFrameObserver) private var hideFrameObserver
     @Environment(\.compactWarningLayoutObserver) private var layoutObserver
-    @State private var naturalButtonHeight: CGFloat = 17
     let text: String
-    let isActive: Bool
-    let accessibilityLabel: String
-    var alignsWithAction: Bool = true
-    var isLoopWarning: Bool = false
-    var dismiss: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
-            Group {
-                if isLoopWarning {
-                    LoopWarningIcon()
-                } else {
-                    ActivityIndicator(isActive: isActive)
-                }
-            }
+            WarningStatusIcon()
                 .background {
                     if layoutObserver != nil {
                         GeometryReader { geometry in
@@ -460,34 +415,8 @@ struct CompactWarningRow: View {
                         }
                     }
                 }
-            if let dismiss {
-                Spacer(minLength: 0)
-                Button(tr("Скрыть", "Hide"), action: dismiss)
-                    .controlSize(.large)
-                    .accessibilityLabel(accessibilityLabel)
-                    .fixedSize()
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: CompactWarningHideFrameKey.self,
-                                value: geometry.frame(in: .global))
-                                .preference(key: CompactWarningBottomOverflowKey.self,
-                                    value: alignsWithAction ? (max(0, (geometry.size.height - 17) / 2)).rounded(.up) : 0)
-                        }
-                    }
-                    .onPreferenceChange(CompactWarningHideFrameKey.self) { frame in
-                        if frame != .zero {
-                            if abs(naturalButtonHeight - frame.height) > 0.5 {
-                                naturalButtonHeight = frame.height
-                            }
-                            hideFrameObserver?(frame)
-                        }
-                    }
-                    .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
-                    .contentShape(CompactWarningButtonHitArea(
-                        verticalOverflow: alignsWithAction ? max(0, (naturalButtonHeight - 17) / 2) : 0))
-            }
         }
-        .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
+        .frame(height: 17, alignment: .center)
         .coordinateSpace(name: "compact-warning-row")
         .onPreferenceChange(CompactWarningLayoutFramesKey.self) { frames in
             if let indicator = frames.indicator, let text = frames.text {
@@ -504,11 +433,10 @@ struct LoopWarningView: View {
     var body: some View {
         if let warning = (compact ? task.compactLoopWarning : task.loopWarning) {
             if compact {
-                CompactWarningRow(text: warning.description, isActive: task.isActive && !task.isUnconfirmed,
-                                  accessibilityLabel: "", isLoopWarning: true)
+                CompactWarningRow(text: warning.description)
             } else {
                 HStack(alignment: .top, spacing: PlanStepLayout.markerGap) {
-                    LoopWarningIcon()
+                    WarningStatusIcon()
                         .padding(.top, 1)
                     TruncatingText(text: warning.description, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
                         .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)

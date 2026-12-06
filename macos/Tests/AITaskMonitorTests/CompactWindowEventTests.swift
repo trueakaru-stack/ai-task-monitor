@@ -129,7 +129,8 @@ final class CompactWindowEventTests: XCTestCase {
             title: "Review the first task", activity: "Checking the source", isActive: true,
             progress: 50, progressKind: .exact,
             steps: [TaskStep(title: "Check source", status: .active)],
-            updatedAt: .distantPast)
+            updatedAt: .distantPast, progressBasis: .task, codexAgentCount: 2)
+        XCTAssertNotNil(long.compactExtraAgentStepLabel)
         let short = MonitoredTask(id: "overflow-second", provider: .codex,
             title: "Review the second task", activity: "Checking the second task", isActive: true,
             progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
@@ -219,51 +220,26 @@ final class CompactWindowEventTests: XCTestCase {
         let second = MonitoredTask(id: "warning-neighbor", provider: provider == .claude ? .codex : .claude,
             title: "Review the second task", activity: "Checking the second task", isActive: true,
             progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
+        let sourceIDs: [TaskProvider] = [.kimi, .deepseek, .hermes, .opencode, .codex]
+        let partial: Set<TaskProvider> = [.deepseek]
         let store = TaskStore(previewTasks: [first, second])
-        let now = Date()
-        if provider == .claude {
-            var tracker = ClaudeLoopTracker()
-            for index in 0..<5 {
-                let tool = "synthetic-tool-\(index)"
-                tracker.consume(ClaudeLoopEvent(sessionID: "warning-session", toolID: tool, kind: .start,
-                    fingerprint: String(repeating: "a", count: 64), exitCode: nil, time: now), now: now)
-                tracker.consume(ClaudeLoopEvent(sessionID: "warning-session", toolID: tool, kind: .failed,
-                    fingerprint: String(repeating: "a", count: 64), exitCode: 1, time: now), now: now)
-            }
-            XCTAssertNotNil(tracker.warning)
-            store.testSeedClaudeLoopTracker(tracker, sessionID: "warning-session")
-        } else {
-            var detector = LoopDetector()
-            for index in 0..<5 {
-                _ = detector.consume(CodexToolEvent(id: "synthetic-failure-\(index)", kind: .commandFinished,
-                    time: now, command: ["synthetic"], workingDirectory: "/synthetic",
-                    status: "failed", exitCode: 1), now: now)
-            }
-            XCTAssertNotNil(detector.warning)
-            store.testSeedLoopDetector(detector, taskID: taskID)
-        }
-        store.testSetExternalAvailability(previous: [first, second], unavailable: [.kimi, .deepseek],
-                                          partiallyUnavailable: [.deepseek])
-        let originalSourceWarning = store.compactUnavailableMessage
-        XCTAssertFalse(originalSourceWarning.isEmpty)
+        store.testSetExternalAvailability(previous: [first, second], unavailable: sourceIDs,
+                                          partiallyUnavailable: partial)
+        let sourceText = store.compactUnavailableMessage
+        let loopText = try XCTUnwrap(first.loopWarning).description
+        XCTAssertFalse(sourceText.isEmpty)
         store.isCompact = true
         NSApplication.shared.setActivationPolicy(.prohibited)
-        var hideFrame: CGRect?
         var dotsFrame: CGRect?
-        var contentFrame: CGRect?
         var warningLayout: (CGRect, CGRect)?
         var actionLayout: (CGRect, CGRect)?
         var emptyMessage: String?
-        let hideObserver: (CGRect) -> Void = { hideFrame = $0 }
         let dotsObserver: (CGRect) -> Void = { dotsFrame = $0 }
-        let contentObserver: (CGRect) -> Void = { contentFrame = $0 }
         let warningObserver: (CGRect, CGRect) -> Void = { warningLayout = ($0, $1) }
         let actionObserver: (CGRect, CGRect) -> Void = { actionLayout = ($0, $1) }
         let emptyObserver: (String) -> Void = { emptyMessage = $0 }
         let hosting = NSHostingView(rootView: RootView().environmentObject(store)
-            .environment(\.compactWarningHideFrameObserver, hideObserver)
             .environment(\.compactDotsFrameObserver, dotsObserver)
-            .environment(\.compactContentFrameObserver, contentObserver)
             .environment(\.compactWarningLayoutObserver, warningObserver)
             .environment(\.activityStatusLayoutObserver, actionObserver)
             .environment(\.compactEmptyMessageObserver, emptyObserver))
@@ -280,230 +256,137 @@ final class CompactWindowEventTests: XCTestCase {
         func field(_ text: String) -> TruncatingTextField? {
             descendants(hosting).compactMap { $0 as? TruncatingTextField }.first { $0.stringValue == text }
         }
-        func hostingRect(_ rect: CGRect) -> CGRect {
-            if hosting.isFlipped { return rect }
-            return CGRect(x: rect.minX, y: hosting.bounds.maxY - rect.maxY,
-                          width: rect.width, height: rect.height)
+        func noHideButton() {
+            XCTAssertFalse(descendants(hosting).compactMap { $0 as? NSButton }.contains { $0.title == "Hide" })
         }
-        func clickHide(horizontalFraction: CGFloat = 0.5, verticalFraction: CGFloat) throws {
-            let rect = try XCTUnwrap(hideFrame)
-            let dots = try XCTUnwrap(dotsFrame)
-            XCTAssertGreaterThan(rect.height, 0)
-            XCTAssertLessThanOrEqual(rect.maxY, dots.minY + 0.5, "Hide must remain above the task dots")
-            let globalY = rect.minY + rect.height * verticalFraction
-            let y = hosting.isFlipped ? globalY : hosting.bounds.maxY - globalY
-            let x = rect.minX + rect.width * horizontalFraction
-            let point = hosting.convert(NSPoint(x: x, y: y), to: nil)
-            let receiver = hosting.hitTest(point)
-            var hierarchy: [String] = []
-            var candidate = receiver
-            while let view = candidate {
-                hierarchy.append("\(String(describing: type(of: view))):\(hosting.convert(view.bounds, from: view))")
-                candidate = view.superview
-            }
-            let clipFrame = descendants(hosting).compactMap { $0 as? NSScrollView }.first.map {
-                hosting.convert($0.contentView.bounds, from: $0.contentView)
-            }
-            print("COMPACT_HIT provider=\(provider) xFraction=\(horizontalFraction) yFraction=\(verticalFraction) button=\(rect) content=\(String(describing: contentFrame)) dots=\(dots) windowPoint=\(point) flipped=\(hosting.isFlipped) clip=\(String(describing: clipFrame)) hierarchy=\(hierarchy)")
-            func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
-                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-            }
-            let mouseDown = try mouse(.leftMouseDown)
-            let mouseUp = try mouse(.leftMouseUp)
-            NSApplication.shared.postEvent(mouseUp, atStart: true)
-            window.sendEvent(mouseDown)
-            if let pending = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
-                                                            inMode: .default, dequeue: true) {
-                if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
-                else { NSApplication.shared.postEvent(pending, atStart: true) }
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        func verifyHint(_ field: TruncatingTextField, fullText: String) throws {
             hosting.layoutSubtreeIfNeeded()
+            XCTAssertEqual(field.fullText, fullText)
+            XCTAssertEqual(field.maximumNumberOfLines, 1)
+            XCTAssertEqual(field.lineBreakMode, .byTruncatingTail)
+            XCTAssertEqual(field.accessibilityHelp(), fullText)
+            let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+            func hover(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+            }
+            let before = window.childWindows?.count ?? 0
+            field.mouseEntered(with: try hover(.mouseEntered))
+            XCTAssertEqual(window.childWindows?.count ?? 0, before + 1,
+                           "The complete truncated warning must appear on hover")
+            field.mouseExited(with: try hover(.mouseExited))
         }
 
         let initialDots = try XCTUnwrap(dotsFrame)
-        let loopText = try XCTUnwrap(first.loopWarning).description
-        let loopField = try XCTUnwrap(field(loopText))
-        XCTAssertEqual(loopField.fullText, loopText)
-        let loopRect = hosting.convert(loopField.bounds, from: loopField)
-        XCTAssertNil(hideFrame, "The compact loop warning must not show a hide button")
-        XCTAssertEqual(loopField.maximumNumberOfLines, 1)
-        XCTAssertEqual(loopField.lineBreakMode, .byTruncatingTail)
-        XCTAssertEqual(loopField.accessibilityHelp(), loopText)
-        let loopLayout = try XCTUnwrap(warningLayout)
-        XCTAssertEqual(loopLayout.0.width, 16, accuracy: 0.5)
-        XCTAssertEqual(loopLayout.0.height, 16, accuracy: 0.5)
-        XCTAssertEqual(loopLayout.0.midY, loopLayout.1.midY, accuracy: 1,
-                       "The warning icon must be centered on the warning text")
-        let title = try XCTUnwrap(field(first.title))
-        let titleRect = hosting.convert(title.bounds, from: title)
-        XCTAssertNil(field(first.displayedActivity))
-        XCTAssertNil(field(originalSourceWarning), "Loop warning has priority over source warning")
-
-        let loopPoint = loopField.convert(NSPoint(x: loopField.bounds.midX, y: loopField.bounds.midY), to: nil)
-        func loopHover(_ type: NSEvent.EventType) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: loopPoint, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
-        }
-        let childrenBeforeLoopHint = window.childWindows?.count ?? 0
-        loopField.mouseEntered(with: try loopHover(.mouseEntered))
-        XCTAssertEqual(window.childWindows?.count ?? 0, childrenBeforeLoopHint + 1,
-                       "The full loop warning must appear on hover")
-        loopField.mouseExited(with: try loopHover(.mouseExited))
-
-        store.isCompact = false
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-        let fullLoopField = try XCTUnwrap(field(loopText))
-        XCTAssertEqual(fullLoopField.maximumNumberOfLines, 1)
-        XCTAssertNil(field(first.displayedActivity), "The full-view loop warning must replace the action")
-        store.dismissLoop(for: taskID)
-        XCTAssertNil(store.tasks.first { $0.id == taskID }?.loopWarning)
-        XCTAssertNil(store.testLoopWarning(taskID: taskID), "The detector's warning must be dismissed")
-        store.isCompact = true
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-        hosting.layoutSubtreeIfNeeded()
-        let sourceField = try XCTUnwrap(field(originalSourceWarning))
-        XCTAssertEqual(sourceField.fullText, originalSourceWarning)
+        let initialWindow = window.frame
+        let sourceField = try XCTUnwrap(field(sourceText))
+        try verifyHint(sourceField, fullText: sourceText)
         let sourceRect = hosting.convert(sourceField.bounds, from: sourceField)
-        let restoredTitle = try XCTUnwrap(field(first.title))
-        let sourceTitle = hosting.convert(restoredTitle.bounds, from: restoredTitle)
-        XCTAssertEqual(sourceTitle.minX, titleRect.minX, accuracy: 0.5)
-        XCTAssertEqual(sourceTitle.minY, titleRect.minY, accuracy: 0.5)
-        XCTAssertEqual(sourceTitle.width, titleRect.width, accuracy: 0.5)
-        let sourceButton = hostingRect(try XCTUnwrap(hideFrame))
-        XCTAssertEqual(sourceRect.midY, sourceButton.midY, accuracy: 1)
-        XCTAssertEqual(sourceRect.midY, loopRect.midY, accuracy: 1,
-                       "Source and loop warning text must stay at the same vertical position")
-        XCTAssertFalse(hosting.convert(restoredTitle.bounds, from: restoredTitle).intersects(sourceButton), "Source button overlaps title hit area: button=\(sourceButton)")
+        let sourceLayout = try XCTUnwrap(warningLayout)
+        XCTAssertEqual(sourceLayout.0.width, 16, accuracy: 0.5)
+        XCTAssertEqual(sourceLayout.0.height, 16, accuracy: 0.5)
+        XCTAssertEqual(sourceLayout.0.midY, sourceLayout.1.midY, accuracy: 1)
+        XCTAssertNil(field(loopText), "Source warning has priority while the source is unavailable")
         XCTAssertNil(field(first.displayedActivity))
+        noHideButton()
+
+        for _ in 0..<3 {
+            store.testReplacePreviewTasks(store.tasks)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            XCTAssertNotNil(field(sourceText), "The same source warning must remain visible on refresh")
+            XCTAssertNil(field(loopText))
+            XCTAssertNil(field(first.displayedActivity))
+            XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, initialDots.minY, accuracy: 0.5)
+            XCTAssertEqual(window.frame.height, initialWindow.height, accuracy: 0.5)
+        }
+        store.selectCompactTask(dot: store.compactDots[1])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(store.compactSelectedIndex, 1)
+        XCTAssertNotNil(field(second.title))
+        XCTAssertNotNil(field(sourceText), "Changing tasks must retain the source warning")
         XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, initialDots.minY, accuracy: 0.5)
-        try clickHide(verticalFraction: 0.98)
-        let sourceLowerEdgeWorked = field(originalSourceWarning) == nil
-        print("COMPACT_HIT provider=\(provider) lowerSourceDismissed=\(sourceLowerEdgeWorked)")
-        if !sourceLowerEdgeWorked { try clickHide(verticalFraction: 0.5) }
-        XCTAssertTrue(sourceLowerEdgeWorked, "The lower edge must dismiss a source warning")
-        XCTAssertNil(field(originalSourceWarning))
-        let action = try XCTUnwrap(field(first.displayedActivity))
-        let actionTitle = hosting.convert(restoredTitle.bounds, from: restoredTitle)
-        XCTAssertEqual(actionTitle.minX, titleRect.minX, accuracy: 0.5)
-        XCTAssertEqual(actionTitle.minY, titleRect.minY, accuracy: 0.5)
-        XCTAssertEqual(actionTitle.width, titleRect.width, accuracy: 0.5)
-        XCTAssertEqual(hosting.convert(action.bounds, from: action).midY, loopRect.midY, accuracy: 1,
-                       "The restored action must stay at the warning text's vertical position")
-        let activity = try XCTUnwrap(actionLayout)
-        XCTAssertEqual(activity.0.midY, activity.1.midY, accuracy: 1,
-                       "The indicator must be centered on the action text")
-        XCTAssertEqual(store.unavailableMessage, originalSourceWarning, "Hiding in compact view must not dismiss the full-view warning")
-        store.testReplacePreviewTasks(store.tasks)
+        store.selectCompactTask(dot: store.compactDots[0])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertNil(field(originalSourceWarning), "Refreshing the same warning must not restore it")
-        XCTAssertNotNil(field(first.displayedActivity))
-        let hiddenRevision = store.compactSourceWarningRevision
-        AppLanguage.previewOverride = .ru
-        store.testReplacePreviewTasks(store.tasks)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        let translatedWarning = store.compactUnavailableMessage
-        XCTAssertNotEqual(translatedWarning, originalSourceWarning)
-        XCTAssertEqual(store.compactSourceWarningRevision, hiddenRevision)
-        XCTAssertNil(field(translatedWarning), "Changing language must not restore the same warning")
-        AppLanguage.previewOverride = .en
-        store.testSetExternalAvailability(previous: store.tasks, unavailable: [.deepseek, .kimi],
-                                          partiallyUnavailable: [.deepseek])
-        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertEqual(store.compactSourceWarningRevision, hiddenRevision, "Source ordering must not change the warning identity")
-        XCTAssertNil(field(originalSourceWarning))
+        XCTAssertEqual(store.compactSelectedIndex, 0)
+        XCTAssertNotNil(field(sourceText))
 
         store.isCompact = false
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-        XCTAssertEqual(store.unavailableMessage, originalSourceWarning, "The full view retains the source warning")
+        XCTAssertNotNil(field(loopText), "The expanded task must retain its loop warning")
+        XCTAssertEqual(store.unavailableMessage, sourceText, "The full view must retain the source warning too")
+        XCTAssertNil(field(first.displayedActivity))
+        noHideButton()
         store.isCompact = true
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-        XCTAssertNil(field(originalSourceWarning), "Returning to compact view must preserve the dismissal")
 
-        let beforeRecovery = store.compactSourceWarningRevision
-        store.testSetExternalAvailability(previous: store.tasks, unavailable: [], partiallyUnavailable: [])
-        store.testSetExternalAvailability(previous: store.tasks, unavailable: [.kimi, .deepseek],
-                                          partiallyUnavailable: [.deepseek])
-        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertGreaterThan(store.compactSourceWarningRevision, beforeRecovery)
-        XCTAssertNotNil(field(originalSourceWarning),
-                        "A dismissed warning must return even after a rapid disappearance and reappearance")
-        try clickHide(verticalFraction: 0.5)
-        XCTAssertNil(field(originalSourceWarning))
+        store.testSetExternalAvailability(previous: store.tasks, unavailable: [])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        let loopField = try XCTUnwrap(field(loopText))
+        try verifyHint(loopField, fullText: loopText)
+        XCTAssertNil(field(sourceText))
+        XCTAssertEqual(hosting.convert(loopField.bounds, from: loopField).midY, sourceRect.midY, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, initialDots.minY, accuracy: 0.5)
+        XCTAssertEqual(window.frame.height, initialWindow.height, accuracy: 0.5)
+        noHideButton()
 
-        store.testSetExternalAvailability(previous: store.tasks, unavailable: [.kimi, .hermes],
-                                          partiallyUnavailable: [])
-        let changedWarning = store.compactUnavailableMessage
-        XCTAssertNotEqual(changedWarning, originalSourceWarning)
+        store.testSetExternalAvailability(previous: store.tasks, unavailable: sourceIDs,
+                                          partiallyUnavailable: partial)
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertNotNil(field(changedWarning), "A changed source warning must be shown")
-        store.testSetExternalAvailability(previous: store.tasks, unavailable: [.kimi, .deepseek],
-                                          partiallyUnavailable: [.deepseek])
+        XCTAssertNotNil(field(sourceText), "A returning source problem must take priority again")
+        XCTAssertNil(field(loopText))
+        XCTAssertNotNil(store.tasks.first { $0.id == taskID }?.loopWarning)
+        store.testSetExternalAvailability(previous: store.tasks, unavailable: [])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertNotNil(field(originalSourceWarning), "A warning returning after a change must be shown again")
+        XCTAssertNotNil(field(loopText), "The loop warning must return when the source recovers")
 
-        let hitEdges: [(CGFloat, CGFloat)] = [(0.02, 0.5), (0.98, 0.5), (0.5, 0.02), (0.5, 0.98)]
-        for (horizontal, vertical) in hitEdges {
-            try clickHide(horizontalFraction: horizontal, verticalFraction: vertical)
-            XCTAssertNil(field(originalSourceWarning),
-                         "Every edge of the visible hide button must dismiss the warning")
-            store.testSetExternalAvailability(previous: store.tasks, unavailable: [], partiallyUnavailable: [])
-            store.testSetExternalAvailability(previous: store.tasks, unavailable: [.kimi, .deepseek],
-                                              partiallyUnavailable: [.deepseek])
+        var cleared = store.tasks
+        let index = try XCTUnwrap(cleared.firstIndex { $0.id == taskID })
+        cleared[index].loopWarning = nil
+        store.testReplacePreviewTasks(cleared)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        let action = try XCTUnwrap(field(first.displayedActivity))
+        XCTAssertEqual(hosting.convert(action.bounds, from: action).midY, sourceRect.midY, accuracy: 1)
+        let activity = try XCTUnwrap(actionLayout)
+        XCTAssertEqual(activity.0.midY, activity.1.midY, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, initialDots.minY, accuracy: 0.5)
+
+        if provider == .codex {
+            var agent = CodexAgentDetail(id: "synthetic-agent", title: "Synthetic assistant",
+                                         activity: "Checking details", isActive: true, isUnconfirmed: false)
+            agent.loopWarning = first.loopWarning
+            var withAgent = first
+            withAgent.loopWarning = nil
+            withAgent.codexAgents = [agent]
+            store.testSetExternalAvailability(previous: [withAgent, second], unavailable: [.kimi])
             RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-            XCTAssertNotNil(field(originalSourceWarning))
+            XCTAssertNotNil(field(store.compactUnavailableMessage))
+            XCTAssertNil(field(loopText))
+            store.testSetExternalAvailability(previous: [withAgent, second], unavailable: [])
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertNotNil(field(loopText), "An assistant warning must appear after source recovery")
+            XCTAssertNil(field(agent.title), "The compact warning must not show the assistant name")
+            XCTAssertNil(field(withAgent.displayedActivity))
         }
 
-        var longTasks = store.tasks
-        let firstIndex = try XCTUnwrap(longTasks.firstIndex { $0.id == taskID })
-        let longTitle = "A long synthetic task title for verifying that truncation still shows its complete hint while a source warning is visible"
-        longTasks[firstIndex].title = longTitle
-        store.testReplacePreviewTasks(longTasks)
+        store.testSetExternalAvailability(previous: [], unavailable: [.kimi])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        hosting.layoutSubtreeIfNeeded()
-        let longField = try XCTUnwrap(field(longTitle))
-        XCTAssertEqual(longField.accessibilityHelp(), longTitle)
-        let localPoint = NSPoint(x: min(12, longField.bounds.width / 2), y: longField.bounds.midY)
-        let point = longField.convert(localPoint, to: nil)
-        let receiver = hosting.hitTest(point)
-        XCTAssertTrue(receiver === longField || (receiver?.isDescendant(of: longField) ?? false),
-                      "The uncovered title area must still receive hover events")
-        func hover(_ type: NSEvent.EventType) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
-        }
-        let childrenBefore = window.childWindows?.count ?? 0
-        longField.mouseEntered(with: try hover(.mouseEntered))
-        XCTAssertEqual(window.childWindows?.count ?? 0, childrenBefore + 1,
-                       "The truncated title must show its complete hint")
-        longField.mouseExited(with: try hover(.mouseExited))
-
-        store.testSetExternalAvailability(previous: [], unavailable: [.kimi, .deepseek],
-                                          partiallyUnavailable: [.deepseek])
+        let emptyWarning = store.compactUnavailableMessage
+        XCTAssertNotNil(field(emptyWarning), "The source warning must remain visible with no tasks")
+        XCTAssertNil(emptyMessage, "The empty state must not claim that no task is active while a source is unavailable")
+        noHideButton()
+        store.testSetExternalAvailability(previous: [], unavailable: [])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertEqual(store.compactEmptyMessage, originalSourceWarning)
-        XCTAssertEqual(store.compactEmptyMessage, store.compactUnavailableMessage)
-        XCTAssertNotNil(field(originalSourceWarning), "The source warning must also appear with no tasks")
-        XCTAssertTrue(store.compactDots.isEmpty)
-        try clickHide(verticalFraction: 0.5)
-        XCTAssertNil(field(originalSourceWarning))
-        XCTAssertEqual(emptyMessage, "No tasks to display",
-                       "A dismissed unavailable source must not imply that no task is running")
-        XCTAssertEqual(store.unavailableMessage, originalSourceWarning,
-                       "The full view must retain the warning when the compact empty state dismisses it")
+        XCTAssertEqual(emptyMessage, "No active tasks")
     }
 
     @MainActor
-    func testCodexLoopThenSourceWarningAndDismissal() throws {
+    func testCodexSourceBeforeLoopAndRecovery() throws {
         try exerciseWarningPriority(for: .codex)
     }
 
     @MainActor
-    func testClaudeLoopThenSourceWarningAndDismissal() throws {
+    func testClaudeSourceBeforeLoopAndRecovery() throws {
         try exerciseWarningPriority(for: .claude)
     }
 

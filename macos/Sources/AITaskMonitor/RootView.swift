@@ -76,8 +76,6 @@ struct RootView: View {
     @Environment(\.compactEmptyMessageObserver) private var compactEmptyMessageObserver
     @Environment(\.compactContentFrameObserver) private var compactContentFrameObserver
     @State private var compactScreenHeight: CGFloat = 0
-    @State private var dismissedCompactSourceWarning: UInt64?
-    @State private var compactWarningBottomPadding: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -119,9 +117,6 @@ struct RootView: View {
         .background(WindowConfigurator(isCompact: store.isCompact, compactHeight: compactHeight) { height in
             if height > 0 && abs(compactScreenHeight - height) > 0.5 { compactScreenHeight = height }
         })
-        .onChange(of: store.compactSourceWarningRevision) { revision in
-            if revision != dismissedCompactSourceWarning { dismissedCompactSourceWarning = nil }
-        }
         .preferredColorScheme(preferredScheme)
         .environment(\.locale, Locale(identifier: AppLanguage.resolve(AppLanguage(rawValue: languageRaw) ?? .system, preferredLanguages: Locale.preferredLanguages).rawValue))
     }
@@ -151,11 +146,16 @@ struct RootView: View {
                 .padding(.top, 8)
             if store.providers.count > 1 { providerTabs.padding(.top, 16) }
             if !store.unavailableMessage.isEmpty {
-                Text(store.unavailableMessage)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(MonitorTheme.secondary)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
+                HStack(alignment: .top, spacing: 8) {
+                    WarningStatusIcon()
+                        .padding(.top, 1)
+                    Text(store.unavailableMessage)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(MonitorTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
             }
             if store.filteredTasks.isEmpty {
                 Spacer()
@@ -262,14 +262,7 @@ struct RootView: View {
         VStack(alignment: .leading, spacing: 12) {
             if store.compactTasks.isEmpty {
                 if let sourceWarning = visibleCompactSourceWarning {
-                    CompactWarningRow(text: sourceWarning.text, isActive: false,
-                                      accessibilityLabel: tr("Скрыть предупреждение источника", "Hide source warning"),
-                                      alignsWithAction: false,
-                                      dismiss: {
-                                          if store.compactSourceWarningRevision == sourceWarning.revision {
-                                              dismissedCompactSourceWarning = sourceWarning.revision
-                                          }
-                                      })
+                    CompactWarningRow(text: sourceWarning)
                 } else {
                     let message = store.compactUnavailableMessage.isEmpty
                         ? store.compactEmptyMessage : tr("Нет отображаемых задач", "No tasks to display")
@@ -289,7 +282,6 @@ struct RootView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.bottom, compactWarningBottomPadding)
         .background {
             if compactContentFrameObserver != nil {
                 GeometryReader { geometry in
@@ -301,9 +293,6 @@ struct RootView: View {
         }
         .onPreferenceChange(CompactContentFrameKey.self) { frame in
             if frame != .zero { compactContentFrameObserver?(frame) }
-        }
-        .onPreferenceChange(CompactWarningBottomOverflowKey.self) { overflow in
-            if compactWarningBottomPadding != overflow { compactWarningBottomPadding = overflow }
         }
     }
 
@@ -379,17 +368,11 @@ struct RootView: View {
                         }
                     }
                     let detailTop: CGFloat = task.compactExtraAgentStepLabel == nil ? 5 : 3
-                    if task.compactLoopWarning != nil {
-                        LoopWarningView(task: task, compact: true)
+                    if let sourceWarning = visibleCompactSourceWarning {
+                        CompactWarningRow(text: sourceWarning)
                             .padding(.top, detailTop)
-                    } else if let sourceWarning = visibleCompactSourceWarning {
-                        CompactWarningRow(text: sourceWarning.text, isActive: task.isActive && !task.isUnconfirmed,
-                                          accessibilityLabel: tr("Скрыть предупреждение источника", "Hide source warning"),
-                                          dismiss: {
-                                              if store.compactSourceWarningRevision == sourceWarning.revision {
-                                                  dismissedCompactSourceWarning = sourceWarning.revision
-                                              }
-                                          })
+                    } else if task.compactLoopWarning != nil {
+                        LoopWarningView(task: task, compact: true)
                             .padding(.top, detailTop)
                     } else if !task.displayedActivity.isEmpty {
                         ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 11.5)
@@ -404,12 +387,9 @@ struct RootView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var visibleCompactSourceWarning: (text: String, revision: UInt64)? {
-        guard store.compactSourceWarningKey != nil,
-              store.compactSourceWarningRevision != dismissedCompactSourceWarning else { return nil }
+    private var visibleCompactSourceWarning: String? {
         let message = store.compactUnavailableMessage
-        guard !message.isEmpty else { return nil }
-        return (message, store.compactSourceWarningRevision)
+        return message.isEmpty ? nil : message
     }
 
     private var preferredScheme: ColorScheme? {

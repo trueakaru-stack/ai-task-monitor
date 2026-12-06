@@ -104,14 +104,11 @@ final class CompactWindowLayoutTests: XCTestCase {
         let store = TaskStore(previewTasks: [])
         store.isCompact = true
         var dotsFrame: CGRect?
-        var hideFrame: CGRect?
         var warningLayout: (CGRect, CGRect)?
         let observer: (CGRect) -> Void = { dotsFrame = $0 }
         let warningObserver: (CGRect, CGRect) -> Void = { warningLayout = ($0, $1) }
-        let hideObserver: (CGRect) -> Void = { hideFrame = $0 }
         let host = NSHostingView(rootView: RootView().environmentObject(store)
             .environment(\.compactDotsFrameObserver, observer)
-            .environment(\.compactWarningHideFrameObserver, hideObserver)
             .environment(\.compactWarningLayoutObserver, warningObserver))
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 165),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -179,7 +176,8 @@ final class CompactWindowLayoutTests: XCTestCase {
                                    "The truncated warning must expose its complete text")
                     XCTAssertEqual(detailField.maximumNumberOfLines, 1)
                     XCTAssertEqual(detailField.lineBreakMode, .byTruncatingTail)
-                    XCTAssertNil(hideFrame, "The compact loop warning must not show a hide button")
+                    XCTAssertFalse(descendants(host).compactMap { $0 as? NSButton }.contains { $0.title == "Hide" },
+                                   "The compact loop warning must not show a hide button")
                     let indicator = try XCTUnwrap(warningLayout).0
                     XCTAssertEqual(indicator.width, 16, accuracy: 0.5)
                     XCTAssertEqual(indicator.height, 16, accuracy: 0.5)
@@ -200,7 +198,6 @@ final class CompactWindowLayoutTests: XCTestCase {
             }
         }
 
-        hideFrame = nil
         store.testSetExternalAvailability(previous: [withExtraStep, second], unavailable: [.kimi])
         RunLoop.current.run(until: Date().addingTimeInterval(0.7))
         host.layoutSubtreeIfNeeded()
@@ -209,10 +206,11 @@ final class CompactWindowLayoutTests: XCTestCase {
         let sourceField = try XCTUnwrap(descendants(host).compactMap { $0 as? TruncatingTextField }
             .first { $0.stringValue == source })
         XCTAssertEqual(sourceField.maximumNumberOfLines, 1)
-        let sourceButton = try XCTUnwrap(hideFrame)
-        let sourceGap = try XCTUnwrap(dotsFrame).minY - sourceButton.maxY
-        XCTAssertEqual(sourceGap, 7.5, accuracy: 0.5,
-                       "The source warning button must retain its gap above the dots")
+        XCTAssertFalse(descendants(host).compactMap { $0 as? NSButton }.contains { $0.title == "Hide" })
+        let sourceIndicator = try XCTUnwrap(warningLayout).0
+        XCTAssertEqual(sourceIndicator.width, 16, accuracy: 0.5)
+        XCTAssertEqual(sourceIndicator.height, 16, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, try XCTUnwrap(baselineDots).minY, accuracy: 0.5)
         let sourceScroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
         let sourceDocument = try XCTUnwrap(sourceScroll.documentView)
         XCTAssertLessThanOrEqual(sourceDocument.bounds.height, sourceScroll.contentView.bounds.height + 1,
