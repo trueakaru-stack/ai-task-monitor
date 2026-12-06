@@ -58,7 +58,7 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 ## Скриншоты / Screenshots
 
-### Windows 0.2.16
+### Windows 0.2.17
 
 | Развёрнуто / Expanded | Компактно / Compact |
 | --- | --- |
