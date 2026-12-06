@@ -379,7 +379,7 @@ struct RootView: View {
                         }
                     }
                     let detailTop: CGFloat = task.compactExtraAgentStepLabel == nil ? 5 : 3
-                    if task.loopWarning != nil {
+                    if task.compactLoopWarning != nil {
                         LoopWarningView(task: task, compact: true)
                             .padding(.top, detailTop)
                     } else if let sourceWarning = visibleCompactSourceWarning {

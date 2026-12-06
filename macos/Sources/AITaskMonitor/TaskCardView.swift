@@ -502,7 +502,7 @@ struct LoopWarningView: View {
     let compact: Bool
 
     var body: some View {
-        if let warning = task.loopWarning {
+        if let warning = (compact ? task.compactLoopWarning : task.loopWarning) {
             if compact {
                 CompactWarningRow(text: warning.description, isActive: task.isActive && !task.isUnconfirmed,
                                   accessibilityLabel: "", isLoopWarning: true)

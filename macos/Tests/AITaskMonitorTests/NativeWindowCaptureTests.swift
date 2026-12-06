@@ -125,7 +125,7 @@ final class NativeWindowCaptureTests: XCTestCase {
         var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
         var compactActionFrames: [String: CGRect] = [:]
         var compactHeaderFrames: [String: (title: CGRect, progress: CGRect)] = [:]
-        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "compact-extra-loop", "full-loop", "full-agent-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
+        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "compact-agent-loop", "compact-extra-loop", "full-loop", "full-agent-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
                          "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
             compactHideFrame = nil
             store.isCompact = scenario.hasPrefix("compact")
@@ -135,13 +135,18 @@ final class NativeWindowCaptureTests: XCTestCase {
                     progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
                 store.testReplacePreviewTasks([task, secondTask])
                 XCTAssertEqual(store.providers.count, 2, "The capture must include the provider tabs")
-            } else if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-source" || scenario == "compact-loop" || scenario == "compact-extra-loop" {
+            } else if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-source" || scenario == "compact-loop" || scenario == "compact-agent-loop" || scenario == "compact-extra-loop" {
                 let secondTask = MonitoredTask(id: "second-synthetic-task", provider: .claude,
                     title: "Review access settings", activity: "Checking permissions", isActive: true,
                     progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
                 var selectedTask = task
                 if scenario == "compact-loop" || scenario == "compact-extra-loop" {
                     selectedTask.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+                }
+                if scenario == "compact-agent-loop" {
+                    var agentDetails = agents
+                    agentDetails[0].loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+                    selectedTask.codexAgents = agentDetails
                 }
                 if scenario == "compact-extra-loop" {
                     selectedTask.progressBasis = .task
@@ -202,7 +207,7 @@ final class NativeWindowCaptureTests: XCTestCase {
                     XCTAssertEqual(icon.width, 16, accuracy: 0.5)
                     XCTAssertEqual(icon.height, 16, accuracy: 0.5)
                 }
-                if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-source" || scenario == "compact-loop" {
+                if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-source" || scenario == "compact-loop" || scenario == "compact-agent-loop" {
                     let dots = try XCTUnwrap(compactDotsFrame, "The compact dots must be visible")
                     if scenario == "compact-plan" {
                         compactPlanFrames[label] = (dots: dots, window: window.frame)
@@ -221,8 +226,8 @@ final class NativeWindowCaptureTests: XCTestCase {
                         XCTAssertEqual(window.frame.height, planned.window.height, accuracy: 0.5)
                         XCTAssertEqual(window.frame.maxY, planned.window.maxY, accuracy: 0.5)
                     }
-                    if scenario == "compact-loop" || scenario == "compact-source" {
-                        let message = scenario == "compact-loop"
+                    if scenario == "compact-loop" || scenario == "compact-agent-loop" || scenario == "compact-source" {
+                        let message = scenario != "compact-source"
                             ? LoopWarning(threshold: 5, windowMinutes: 10).description
                             : store.compactUnavailableMessage
                         let field = try XCTUnwrap(findField(message, in: host),
@@ -233,8 +238,12 @@ final class NativeWindowCaptureTests: XCTestCase {
                         let textFrame = host.convert(field.bounds, from: field)
                         let baseline = try XCTUnwrap(compactActionFrames[label])
                         XCTAssertEqual(textFrame.midY, baseline.midY, accuracy: 1)
-                        if scenario == "compact-loop" {
+                        if scenario != "compact-source" {
                             XCTAssertNil(compactHideFrame, "A compact loop warning must not show a hide button")
+                        }
+                        if scenario == "compact-agent-loop" {
+                            XCTAssertNil(findField(agents[0].title, in: host),
+                                         "Compact warnings must not expose the assistant's name")
                         }
                         let title = try XCTUnwrap(findField(task.title, in: host))
                         let titleFrame = host.convert(title.bounds, from: title)
