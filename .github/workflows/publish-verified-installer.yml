@@ -3,14 +3,32 @@ name: Publish verified installer
 on:
   push:
     branches: [main]
-    paths: [release-publication.json, .github/workflows/publish-verified-installer.yml]
+    paths:
+      - release-publication.json
+      - .github/workflows/publish-verified-installer.yml
+      - .github/scripts/release-names.mjs
+      - .github/scripts/release-pointer.mjs
+      - .github/scripts/release-pointer.test.mjs
+      - .github/scripts/versioned-release-assets.mjs
+      - .github/scripts/versioned-release-assets.test.mjs
 
 permissions:
   actions: read
   contents: write
 
 jobs:
+  check-release-naming:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release filenames and update compatibility
+        run: node --test .github/scripts/release-pointer.test.mjs .github/scripts/versioned-release-assets.test.mjs
+
   publish:
+    needs: check-release-naming
     if: contains(github.event.head_commit.message, '[publish-verified]')
     runs-on: ubuntu-latest
     concurrency:
@@ -41,11 +59,11 @@ jobs:
           [[ "$tag" =~ ^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]]
           [[ "$production" =~ ^[0-9a-f]{40}$ && "$candidate" =~ ^[0-9a-f]{40}$ ]]
           [[ "$run_id" =~ ^[0-9]+$ && "$artifact" =~ ^[A-Za-z0-9._-]+$ ]]
-          case "$branch:$asset:$checksum" in
-            windows:AITaskMonitorSetup.exe:SHA256SUMS-windows.txt) ;;
-            macos:AITaskMonitor-macOS-*.dmg:SHA256SUMS-macOS.txt) ;;
-            *) echo 'Unexpected platform or asset names.' >&2; exit 1 ;;
-          esac
+          node .github/scripts/release-names.mjs "$branch" "$tag" > "$RUNNER_TEMP/release-names.json"
+          source_asset="$(jq -er '.sourceAsset' "$RUNNER_TEMP/release-names.json")"
+          source_checksum="$(jq -er '.sourceChecksum' "$RUNNER_TEMP/release-names.json")"
+          test "$asset" = "$(jq -er '.asset' "$RUNNER_TEMP/release-names.json")"
+          test "$checksum" = "$(jq -er '.checksum' "$RUNNER_TEMP/release-names.json")"
           [[ "$asset" =~ ^[A-Za-z0-9._-]+$ && "$checksum" =~ ^[A-Za-z0-9._-]+$ ]]
           run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
           test "$(jq -r '.head_sha' <<< "$run")" = "$candidate"
@@ -186,8 +204,8 @@ jobs:
           output="$RUNNER_TEMP/verified-installer"
           mkdir "$output"
           gh run download "$package_run_id" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$output"
-          mapfile -d '' assets < <(find "$output" -type f -name "$asset" -print0)
-          mapfile -d '' sums < <(find "$output" -type f -name "$checksum" -print0)
+          mapfile -d '' assets < <(find "$output" -type f -name "$source_asset" -print0)
+          mapfile -d '' sums < <(find "$output" -type f -name "$source_checksum" -print0)
           mapfile -d '' sources < <(find "$output" -type f -name "$revision_name" -print0)
           test "${#assets[@]}" = 1 && test "${#sums[@]}" = 1 && test "${#sources[@]}" = 1
           test "$(tr -d '\r\n' < "${sources[0]}")" = "$candidate"
@@ -235,16 +253,18 @@ jobs:
             verified_sum_line="${verified_sum_lines[0]%$'\r'}"
             test "$verified_sum_line" = "$(sha256sum -- "${verified_apps[0]}" | cut -d ' ' -f 1)  AI Task Monitor.app.zip"
             cmp -- "${verified_apps[0]}" "${bundles[0]}"
-            published_assets="$RUNNER_TEMP/macos-published-assets"
-            mkdir "$published_assets"
-            cp -- "${bundles[0]}" "$published_assets/AI.Task.Monitor.app.zip"
-            cmp -- "${bundles[0]}" "$published_assets/AI.Task.Monitor.app.zip"
-            printf '%s  %s\n%s  %s\n' \
-              "$(sha256sum -- "${assets[0]}" | cut -d ' ' -f 1)" "$asset" \
-              "$(sha256sum -- "$published_assets/AI.Task.Monitor.app.zip" | cut -d ' ' -f 1)" 'AI.Task.Monitor.app.zip' \
-              > "$published_assets/$checksum"
-            uploads=("${assets[0]}" "$published_assets/$checksum" "$published_assets/AI.Task.Monitor.app.zip")
           fi
+          published_assets="$RUNNER_TEMP/versioned-published-assets"
+          if [[ "$branch" == macos ]]; then
+            node .github/scripts/versioned-release-assets.mjs "$branch" "$tag" "${assets[0]}" "${sums[0]}" "$published_assets" "${bundles[0]}"
+            bundle="$(jq -er '.bundle' "$RUNNER_TEMP/release-names.json")"
+            cmp -- "${bundles[0]}" "$published_assets/$bundle"
+          else
+            node .github/scripts/versioned-release-assets.mjs "$branch" "$tag" "${assets[0]}" "${sums[0]}" "$published_assets"
+          fi
+          cmp -- "${assets[0]}" "$published_assets/$asset"
+          uploads=("$published_assets/$asset" "$published_assets/$checksum")
+          if [[ "$branch" == macos ]]; then uploads+=("$published_assets/$bundle"); fi
           jq -er '.notes' "$config" > "$RUNNER_TEMP/release-notes.md"
           draft_count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
             jq -s --arg tag "$tag" '[.[][] | select(.draft == true and .tag_name == $tag)] | length')"
@@ -309,12 +329,17 @@ jobs:
           checksum="$(jq -er '.checksum' "$config")"
           [[ "$tag" =~ ^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ && "$candidate" =~ ^[0-9a-f]{40}$ && "$production" =~ ^[0-9a-f]{40}$ ]]
           [[ "$artifact" =~ ^[A-Za-z0-9._-]+$ && "$asset" =~ ^[A-Za-z0-9._-]+$ && "$checksum" =~ ^[A-Za-z0-9._-]+$ ]]
-          case "$branch:$asset:$checksum" in
-            windows:AITaskMonitorSetup.exe:SHA256SUMS-windows.txt)
+          node .github/scripts/release-names.mjs "$branch" "$tag" > "$RUNNER_TEMP/release-names.json"
+          source_asset="$(jq -er '.sourceAsset' "$RUNNER_TEMP/release-names.json")"
+          source_checksum="$(jq -er '.sourceChecksum' "$RUNNER_TEMP/release-names.json")"
+          test "$asset" = "$(jq -er '.asset' "$RUNNER_TEMP/release-names.json")"
+          test "$checksum" = "$(jq -er '.checksum' "$RUNNER_TEMP/release-names.json")"
+          case "$branch" in
+            windows)
               run_id="$(jq -er '.uninstall_workflow_run_id | tostring' "$config")"
               test "$artifact" = "verified-windows-setup-$candidate"
               revision_name=SOURCE-REVISION.txt ;;
-            macos:AITaskMonitor-macOS-*.dmg:SHA256SUMS-macOS.txt)
+            macos)
               run_id="$(jq -er '.workflow_run_id | tostring' "$config")"
               test "$asset" = "AITaskMonitor-macOS-${tag#v}.dmg"
               test "$artifact" = "macos-${tag#v}-candidate-$candidate"
@@ -327,8 +352,8 @@ jobs:
           output="$RUNNER_TEMP/pointer-verified-installer"
           mkdir "$output"
           gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$output"
-          mapfile -d '' assets < <(find "$output" -type f -name "$asset" -print0)
-          mapfile -d '' sums < <(find "$output" -type f -name "$checksum" -print0)
+          mapfile -d '' assets < <(find "$output" -type f -name "$source_asset" -print0)
+          mapfile -d '' sums < <(find "$output" -type f -name "$source_checksum" -print0)
           mapfile -d '' sources < <(find "$output" -type f -name "$revision_name" -print0)
           test "${#assets[@]}" = 1 && test "${#sums[@]}" = 1 && test "${#sources[@]}" = 1
           test "$(dirname "${assets[0]}")" = "$(dirname "${sums[0]}")"
@@ -336,7 +361,7 @@ jobs:
           test "$(tr -d '\r\n' < "${sources[0]}")" = "$candidate"
           installer_digest="$(sha256sum -- "${assets[0]}" | cut -d ' ' -f 1)"
           [[ "$installer_digest" =~ ^[0-9a-f]{64}$ ]]
-          test "$(tr -d '\r' < "${sums[0]}" | grep -Fxc "$installer_digest  $asset")" = 1
+          test "$(tr -d '\r' < "${sums[0]}" | grep -Fxc "$installer_digest  $source_asset")" = 1
           # This job may be rerun independently after release creation. It
           # never alters an existing release or its assets.
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/published-release.json"

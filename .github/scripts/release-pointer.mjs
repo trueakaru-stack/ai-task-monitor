@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { releaseNames } from './release-names.mjs';
 
 const repository = 'trueakaru-stack/ai-task-monitor';
 const versionPattern = /^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$/;
@@ -19,10 +20,7 @@ function compare(left, right) {
 }
 
 function expectedAsset(platform, tag) {
-  version(tag);
-  if (platform === 'windows') return 'AITaskMonitorSetup.exe';
-  if (platform === 'macos') return `AITaskMonitor-macOS-${tag.slice(1)}.dmg`;
-  throw new Error('Invalid release platform');
+  return releaseNames(platform, tag).asset;
 }
 
 function releaseURL(tag, asset) {
@@ -35,8 +33,11 @@ function checkedPointer(value, platform) {
     throw new Error('Invalid current update pointer');
   }
   const tag = value.tag_name;
-  const expected = expectedAsset(platform, tag);
   const asset = value.assets[0];
+  const currentName = expectedAsset(platform, tag);
+  const legacyWindows = platform === 'windows' && compare(tag, 'v0.2.18') <= 0 &&
+    asset && asset.name === 'AITaskMonitorSetup.exe';
+  const expected = legacyWindows ? 'AITaskMonitorSetup.exe' : currentName;
   if (!asset || asset.name !== expected || asset.browser_download_url !== releaseURL(tag, expected) ||
       typeof asset.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) {
     throw new Error('Invalid current update asset');
