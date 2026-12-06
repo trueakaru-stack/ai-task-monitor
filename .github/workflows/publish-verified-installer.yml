@@ -13,9 +13,14 @@ jobs:
   publish:
     if: contains(github.event.head_commit.message, '[publish-verified]')
     runs-on: ubuntu-latest
+    concurrency:
+      group: ai-task-monitor-verified-release
+      queue: max
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Verify update pointer rules
+        run: node --test .github/scripts/release-pointer.test.mjs
       - name: Check source, screenshots and tested artifact
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,7 +38,7 @@ jobs:
           asset="$(jq -er '.asset' "$config")"
           checksum="$(jq -er '.checksum' "$config")"
           title="$(jq -er '.title' "$config")"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$tag" =~ ^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ ]]
           [[ "$production" =~ ^[0-9a-f]{40}$ && "$candidate" =~ ^[0-9a-f]{40}$ ]]
           [[ "$run_id" =~ ^[0-9]+$ && "$artifact" =~ ^[A-Za-z0-9._-]+$ ]]
           case "$branch:$asset:$checksum" in
@@ -241,20 +246,130 @@ jobs:
             uploads=("${assets[0]}" "$published_assets/$checksum" "$published_assets/AI.Task.Monitor.app.zip")
           fi
           jq -er '.notes' "$config" > "$RUNNER_TEMP/release-notes.md"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo 'Release already exists; refusing to replace it.' >&2
+          draft_count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -s --arg tag "$tag" '[.[][] | select(.draft == true and .tag_name == $tag)] | length')"
+          if [[ "$draft_count" != 0 ]]; then
+            echo 'A draft release already exists for this tag; refusing to change it.' >&2
             exit 1
           fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > "$RUNNER_TEMP/existing-tag.json" 2> "$RUNNER_TEMP/tag-error"; then
-            test "$(jq -r '.object.type' "$RUNNER_TEMP/existing-tag.json")" = commit
-            test "$(jq -r '.object.sha' "$RUNNER_TEMP/existing-tag.json")" = "$production"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/existing-release.json" 2> "$RUNNER_TEMP/release-error"; then
+            # A previous attempt can fail after GitHub accepts the release.
+            # Recover only if every already-published asset exactly matches
+            # this verified build. Never edit or replace an existing release.
+            gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > "$RUNNER_TEMP/existing-tag.json"
+            jq -e --arg sha "$production" '.object.type == "commit" and .object.sha == $sha' "$RUNNER_TEMP/existing-tag.json" >/dev/null
+            jq -e --arg tag "$tag" --arg title "$title" --argjson count "${#uploads[@]}" \
+              '.tag_name == $tag and .name == $title and .draft == false and .prerelease == false and (.assets | length) == $count' \
+              "$RUNNER_TEMP/existing-release.json" >/dev/null
+            for binary in "${uploads[@]}"; do
+              name="$(basename "$binary")"
+              digest="$(sha256sum -- "$binary" | cut -d ' ' -f 1)"
+              size="$(stat -c '%s' -- "$binary")"
+              expected_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$name"
+              jq -e --arg name "$name" --arg digest "sha256:$digest" --arg url "$expected_url" --argjson size "$size" \
+                '[.assets[] | select(.name == $name and .digest == $digest and .size == $size and .state == "uploaded" and .browser_download_url == $url)] | length == 1' \
+                "$RUNNER_TEMP/existing-release.json" >/dev/null
+            done
+            echo 'Existing release matches the verified build; it was not modified.'
           else
-            grep -Fq '(HTTP 404)' "$RUNNER_TEMP/tag-error" || { cat "$RUNNER_TEMP/tag-error" >&2; exit 1; }
-            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$production" >/dev/null
+            grep -Fq '(HTTP 404)' "$RUNNER_TEMP/release-error" || { cat "$RUNNER_TEMP/release-error" >&2; exit 1; }
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > "$RUNNER_TEMP/existing-tag.json" 2> "$RUNNER_TEMP/tag-error"; then
+              test "$(jq -r '.object.type' "$RUNNER_TEMP/existing-tag.json")" = commit
+              test "$(jq -r '.object.sha' "$RUNNER_TEMP/existing-tag.json")" = "$production"
+            else
+              grep -Fq '(HTTP 404)' "$RUNNER_TEMP/tag-error" || { cat "$RUNNER_TEMP/tag-error" >&2; exit 1; }
+              gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$production" >/dev/null
+            fi
+            gh release create "$tag" "${uploads[@]}" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --title "$title" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" --latest=false
           fi
-          gh release create "$tag" "${uploads[@]}" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$title" \
-            --notes-file "$RUNNER_TEMP/release-notes.md" --latest=false
+
+  update-pointer:
+    needs: publish
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish verified update pointer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'trueakaru-stack/ai-task-monitor'
+          config=release-publication.json
+          tag="$(jq -er '.tag' "$config")"
+          branch="$(jq -er '.platform_branch' "$config")"
+          candidate="$(jq -er '.candidate_commit' "$config")"
+          production="$(jq -er '.production_commit' "$config")"
+          artifact="$(jq -er '.artifact' "$config")"
+          asset="$(jq -er '.asset' "$config")"
+          checksum="$(jq -er '.checksum' "$config")"
+          [[ "$tag" =~ ^v(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ && "$candidate" =~ ^[0-9a-f]{40}$ && "$production" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$artifact" =~ ^[A-Za-z0-9._-]+$ && "$asset" =~ ^[A-Za-z0-9._-]+$ && "$checksum" =~ ^[A-Za-z0-9._-]+$ ]]
+          case "$branch:$asset:$checksum" in
+            windows:AITaskMonitorSetup.exe:SHA256SUMS-windows.txt)
+              run_id="$(jq -er '.uninstall_workflow_run_id | tostring' "$config")"
+              test "$artifact" = "verified-windows-setup-$candidate"
+              revision_name=SOURCE-REVISION.txt ;;
+            macos:AITaskMonitor-macOS-*.dmg:SHA256SUMS-macOS.txt)
+              run_id="$(jq -er '.workflow_run_id | tostring' "$config")"
+              test "$asset" = "AITaskMonitor-macOS-${tag#v}.dmg"
+              test "$artifact" = "macos-${tag#v}-candidate-$candidate"
+              revision_name=source-commit.txt ;;
+            *) echo 'Unexpected platform or asset names.' >&2; exit 1 ;;
+          esac
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          tag_ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
+          jq -e --arg production "$production" '.object.type == "commit" and .object.sha == $production' <<< "$tag_ref" >/dev/null
+          output="$RUNNER_TEMP/pointer-verified-installer"
+          mkdir "$output"
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$output"
+          mapfile -d '' assets < <(find "$output" -type f -name "$asset" -print0)
+          mapfile -d '' sums < <(find "$output" -type f -name "$checksum" -print0)
+          mapfile -d '' sources < <(find "$output" -type f -name "$revision_name" -print0)
+          test "${#assets[@]}" = 1 && test "${#sums[@]}" = 1 && test "${#sources[@]}" = 1
+          test "$(dirname "${assets[0]}")" = "$(dirname "${sums[0]}")"
+          test "$(dirname "${assets[0]}")" = "$(dirname "${sources[0]}")"
+          test "$(tr -d '\r\n' < "${sources[0]}")" = "$candidate"
+          installer_digest="$(sha256sum -- "${assets[0]}" | cut -d ' ' -f 1)"
+          [[ "$installer_digest" =~ ^[0-9a-f]{64}$ ]]
+          test "$(tr -d '\r' < "${sums[0]}" | grep -Fxc "$installer_digest  $asset")" = 1
+          # This job may be rerun independently after release creation. It
+          # never alters an existing release or its assets.
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/published-release.json"
+          pointer_path="updates/$branch.json"
+          pointer_api="repos/$GITHUB_REPOSITORY/contents/$pointer_path"
+          for attempt in 1 2 3; do
+            previous_sha=''
+            if gh api "$pointer_api?ref=main" > "$RUNNER_TEMP/pointer-response.json" 2> "$RUNNER_TEMP/pointer-read-error"; then
+              previous_sha="$(jq -er '.sha' "$RUNNER_TEMP/pointer-response.json")"
+              jq -er '.content' "$RUNNER_TEMP/pointer-response.json" | base64 --decode > "$RUNNER_TEMP/pointer-previous.json"
+            else
+              grep -Fq '(HTTP 404)' "$RUNNER_TEMP/pointer-read-error" || { cat "$RUNNER_TEMP/pointer-read-error" >&2; exit 1; }
+              printf '[]\n' > "$RUNNER_TEMP/pointer-previous.json"
+            fi
+            pointer_action="$(node .github/scripts/release-pointer.mjs "$config" "$RUNNER_TEMP/published-release.json" \
+              "$RUNNER_TEMP/pointer-previous.json" "$installer_digest" "$RUNNER_TEMP/pointer-next.json")"
+            case "$pointer_action" in
+              newer|unchanged) echo "Update pointer: $pointer_action"; break ;;
+              write) ;;
+              *) echo 'Unexpected update pointer result.' >&2; exit 1 ;;
+            esac
+            pointer_content="$(base64 -w 0 "$RUNNER_TEMP/pointer-next.json")"
+            pointer_args=(-f "message=Update verified $branch release pointer" -f 'branch=main' -f "content=$pointer_content")
+            if [[ -n "$previous_sha" ]]; then pointer_args+=(-f "sha=$previous_sha"); fi
+            if gh api --method PUT "$pointer_api" "${pointer_args[@]}" > /dev/null 2> "$RUNNER_TEMP/pointer-write-error"; then
+              echo 'Verified update pointer published.'
+              break
+            fi
+            if ! grep -Eq '\(HTTP (409|422)\)' "$RUNNER_TEMP/pointer-write-error" || [[ "$attempt" = 3 ]]; then
+              cat "$RUNNER_TEMP/pointer-write-error" >&2
+              exit 1
+            fi
+          done
 
   correct-windows-notes:
     if: contains(github.event.head_commit.message, '[correct-windows-notes-0.2.13]')

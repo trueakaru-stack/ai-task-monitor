@@ -1,0 +1,14 @@
+[
+  {
+    "tag_name": "v0.2.16",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "AITaskMonitorSetup.exe",
+        "browser_download_url": "https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.16/AITaskMonitorSetup.exe",
+        "digest": "sha256:613d18017aad8989e2760bd0b750d699a0a7f2db7abc492bfbf6763930fcb830"
+      }
+    ]
+  }
+]

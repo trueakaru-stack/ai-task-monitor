@@ -1,0 +1,14 @@
+[
+  {
+    "tag_name": "v0.3.16",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "AITaskMonitor-macOS-0.3.16.dmg",
+        "browser_download_url": "https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.3.16/AITaskMonitor-macOS-0.3.16.dmg",
+        "digest": "sha256:68b8a78196a323f2d3aa7accc82816331bc73b338bdee21987fa47baee5ca07e"
+      }
+    ]
+  }
+]
