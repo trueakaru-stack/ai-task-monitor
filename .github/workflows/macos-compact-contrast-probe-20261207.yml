@@ -2,7 +2,7 @@ name: Isolated macOS compact count contrast
 on:
   push:
     branches: ['codex/macos-compact-contrast-20261207']
-    paths: ['.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
+    paths: ['.github/workflows/macos-compact-contrast-probe-20261207.yml', '.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
 permissions:
   contents: read
 jobs:
