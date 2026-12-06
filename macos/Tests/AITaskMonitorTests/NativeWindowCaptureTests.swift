@@ -125,7 +125,7 @@ final class NativeWindowCaptureTests: XCTestCase {
         var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
         var compactActionFrames: [String: CGRect] = [:]
         var compactHeaderFrames: [String: (title: CGRect, progress: CGRect)] = [:]
-        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "compact-extra-loop", "full-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
+        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "compact-extra-loop", "full-loop", "full-agent-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
                          "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
             compactHideFrame = nil
             store.isCompact = scenario.hasPrefix("compact")
@@ -155,6 +155,12 @@ final class NativeWindowCaptureTests: XCTestCase {
                 var loopTask = task
                 loopTask.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
                 store.testSetExternalAvailability(previous: [loopTask], unavailable: [], partiallyUnavailable: [])
+            } else if scenario == "full-agent-loop" {
+                var agentTask = task
+                var agentDetails = agents
+                agentDetails[0].loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+                agentTask.codexAgents = agentDetails
+                store.testSetExternalAvailability(previous: [agentTask], unavailable: [], partiallyUnavailable: [])
             } else if scenario == "full-source-warning" {
                 store.testSetExternalAvailability(previous: [task], unavailable: [.kimi, .deepseek],
                                                   partiallyUnavailable: [.deepseek])
@@ -271,6 +277,28 @@ final class NativeWindowCaptureTests: XCTestCase {
                     let layout = try XCTUnwrap(compactWarningLayout)
                     XCTAssertEqual(layout.0.width, 16, accuracy: 0.5)
                     XCTAssertEqual(layout.0.height, 16, accuracy: 0.5)
+                }
+                if scenario == "full-loop" {
+                    let message = LoopWarning(threshold: 5, windowMinutes: 10).description
+                    let field = try XCTUnwrap(findField(message, in: host))
+                    XCTAssertEqual(field.maximumNumberOfLines, 1)
+                    XCTAssertNil(findField(task.displayedActivity, in: host),
+                                 "The full-view warning must replace the current task action")
+                }
+                if scenario == "full-agent-loop" {
+                    let message = LoopWarning(threshold: 5, windowMinutes: 10).description
+                    let warning = try XCTUnwrap(findField(message, in: host))
+                    let name = try XCTUnwrap(findField(agents[0].title, in: host))
+                    XCTAssertEqual(warning.maximumNumberOfLines, 1)
+                    XCTAssertNil(findField(agents[0].displayedActivity, in: host),
+                                 "The assistant warning must replace that assistant's action")
+                    XCTAssertNotNil(findField(agents[1].displayedActivity, in: host),
+                                    "Other assistants must retain their actions")
+                    let warningFrame = host.convert(warning.bounds, from: warning)
+                    let nameFrame = host.convert(name.bounds, from: name)
+                    XCTAssertGreaterThanOrEqual(warningFrame.minX, nameFrame.maxX,
+                                                "The warning belongs beside its assistant")
+                    XCTAssertEqual(warningFrame.midY, nameFrame.midY, accuracy: 1.5)
                 }
                 if scenario.hasPrefix("full-overflow-") {
                     let active = try XCTUnwrap(findField("Check data processing", in: host))

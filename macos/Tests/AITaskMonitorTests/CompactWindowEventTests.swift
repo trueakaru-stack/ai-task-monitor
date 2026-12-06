@@ -125,16 +125,18 @@ final class CompactWindowEventTests: XCTestCase {
               environment["RUNNER_ENVIRONMENT"] == "github-hosted", environment["RUNNER_OS"] == "macOS" else {
             throw CocoaError(.fileWriteNoPermission)
         }
-        let long = MonitoredTask(id: "overflow-first", provider: .codex,
+        let long = MonitoredTask(id: "overflow-first", provider: .claude,
             title: "Review the first task", activity: "Checking the source", isActive: true,
             progress: 50, progressKind: .exact,
             steps: [TaskStep(title: "Check source", status: .active)],
-            updatedAt: .distantPast, loopWarning: LoopWarning(threshold: 5, windowMinutes: 10),
-            planConfirmed: false)
-        let short = MonitoredTask(id: "overflow-second", provider: .claude,
+            updatedAt: .distantPast)
+        let short = MonitoredTask(id: "overflow-second", provider: .codex,
             title: "Review the second task", activity: "Checking the second task", isActive: true,
             progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
         let store = TaskStore(previewTasks: [long, short])
+        store.testSetExternalAvailability(previous: [long, short], unavailable: [.kimi])
+        XCTAssertNotNil(long.planStatusNote)
+        XCTAssertFalse(store.compactUnavailableMessage.isEmpty)
 
         store.isCompact = true
         NSApplication.shared.setActivationPolicy(.prohibited)
@@ -192,10 +194,10 @@ final class CompactWindowEventTests: XCTestCase {
         XCTAssertEqual(scroll.contentView.bounds.origin.y, selectedTop, accuracy: 0.5,
                        "Selecting a different task must restore the top of its card")
         let fields = descendants(hosting).compactMap { $0 as? TruncatingTextField }
-        for value in [updatedShort.title, updatedShort.displayedActivity] {
+        for value in [updatedShort.title, store.compactUnavailableMessage] {
             let field = try XCTUnwrap(fields.first { $0.stringValue == value })
             XCTAssertGreaterThanOrEqual(field.visibleRect.height, field.bounds.height - 1,
-                                         "The newly selected task title and action must be visible")
+                                         "The newly selected task title and warning must be visible")
         }
     }
 
@@ -354,6 +356,9 @@ final class CompactWindowEventTests: XCTestCase {
 
         store.isCompact = false
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        let fullLoopField = try XCTUnwrap(field(loopText))
+        XCTAssertEqual(fullLoopField.maximumNumberOfLines, 1)
+        XCTAssertNil(field(first.displayedActivity), "The full-view loop warning must replace the action")
         store.dismissLoop(for: taskID)
         XCTAssertNil(store.tasks.first { $0.id == taskID }?.loopWarning)
         XCTAssertNil(store.testLoopWarning(taskID: taskID), "The detector's warning must be dismissed")
