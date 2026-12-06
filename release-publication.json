@@ -1,95 +1,103 @@
 {
-  "tag": "v0.2.18",
+  "tag": "v0.2.19",
   "platform_branch": "windows",
-  "production_commit": "19071440639a43246b2d9d4147d527d0c921ecaa",
-  "candidate_commit": "19071440639a43246b2d9d4147d527d0c921ecaa",
-  "workflow_run_id": 47685965190,
-  "uninstall_workflow_run_id": 47685965098,
-  "artifact": "verified-windows-setup-19071440639a43246b2d9d4147d527d0c921ecaa",
-  "asset": "AITaskMonitorSetup.exe",
-  "checksum": "SHA256SUMS-windows.txt",
-  "title": "AI Task Monitor 0.2.18 for Windows",
-  "notes": "## Что изменилось\n\n- Компактное окно стало ниже: лишний отступ под точками задач уменьшен. Его высота остаётся постоянной при разном числе задач.\n- Счётчик дополнительных задач сохранён рядом с точками. Название, текущее действие, предупреждения и план помещаются без прокрутки в проверенных состояниях.\n- Проверены установка, повторная установка и удаление из списка приложений Windows.\n\n## Установка\n\nПолностью закройте AI Task Monitor, скачайте установщик и проверьте SHA-256. Установщик не подписан доверенным сертификатом, поэтому SmartScreen может показать предупреждение.\n\n## English\n\n- The compact window is shorter, with less space below the task dots. Its height remains fixed as the task count changes.\n- The additional-task counter remains next to the dots. The title, current action, warnings and plan fit without scrolling in the checked states.\n- Installation, reinstallation and removal from Windows installed apps were verified.\n\nClose AI Task Monitor before updating and verify the SHA-256 checksum. The installer does not have a trusted code signature, so SmartScreen may show a warning.\n",
+  "production_commit": "95e8482965611562084042961e2d1c2be64b0448",
+  "candidate_commit": "95e8482965611562084042961e2d1c2be64b0448",
+  "workflow_run_id": 47693055653,
+  "uninstall_workflow_run_id": 47693055603,
+  "artifact": "verified-windows-setup-95e8482965611562084042961e2d1c2be64b0448",
+  "asset": "AITaskMonitorSetup-0.2.19.exe",
+  "checksum": "SHA256SUMS-windows-0.2.19.txt",
+  "title": "AI Task Monitor 0.2.19 for Windows",
+  "notes": "## Что изменилось\n\n- Уменьшен отступ между текущим действием и точками переключения в компактном окне.\n- Сохранены фиксированная высота окна и положение точек при переключении задач.\n- Номер версии добавлен в имя установщика и файла контрольных сумм.\n\n## Установка\n\nПолностью закройте AI Task Monitor и запустите установщик. Перед запуском можно проверить SHA-256. Установщик не подписан доверенным сертификатом, поэтому SmartScreen может показать предупреждение.\n\n## English\n\n- Reduced the space between the current activity and task-switching dots in the compact window.\n- Kept the window height and dots in a fixed position when switching tasks.\n- Added the version number to installer and checksum filenames.\n\nClose AI Task Monitor before installing. You can verify the SHA-256 checksum before running the installer. The installer does not have a trusted code signature, so SmartScreen may show a warning.\n",
   "screenshots": {
     "screenshots/expanded-dark.png": {
       "artifact_file": "showcase-dark-ru-expanded-closed.png",
-      "sha256": "a498b582492c353b5c5d5e3785c43e611d6250ede431f460bb4d95c46f75ba51"
+      "sha256": "60ad36900ea55e85e3de7c8a7a1361c3d765dd56bac3232697c7f79bb91d9453"
     },
     "screenshots/expanded-light.png": {
       "artifact_file": "showcase-light-ru-expanded-closed.png",
-      "sha256": "2eea0114a486c920ce68f290619656367941790703f2a799c979774a66dbb693"
+      "sha256": "9ed3507aa9384fcc2290cd647c049757140271ed7a7d02bf0c8a866cc1177a35"
     },
     "screenshots/compact-dark.png": {
       "artifact_file": "showcase-dark-ru-compact-closed.png",
-      "sha256": "25befc1d330775acb2020467b22ea57a8a04c6deda28568a64429bb909ec5082"
+      "sha256": "6e520459f6574d8db34ed65abd7a73982639b9c02e708eb9b30debb2e92e5ccf"
     },
     "screenshots/compact-light.png": {
       "artifact_file": "showcase-light-ru-compact-closed.png",
-      "sha256": "15d350598aaa854375ce53ede08b318213ea1a77691f9dc69b929ac0a1dffa24"
+      "sha256": "b03f042d8296f9d7bf9d3ccb937f0ecf19c894ff0ef75fa7a248c186b55d0ce3"
     },
     "screenshots/windows-agents-dark.png": {
       "artifact_file": "showcase-dark-ru-expanded-open.png",
-      "sha256": "d12a591e4082e414064b7ebd491a69e5f981d7e5f99f20841f8e5ec48c0f4f68"
+      "sha256": "254f24c32159d634ea7a9cd98755811d56f9b5db479139a1b75c2458989301bf"
     },
     "screenshots/windows-agents-light.png": {
       "artifact_file": "showcase-light-ru-expanded-open.png",
-      "sha256": "c28bf3c9334582c97f971971c03e448193f04e8948b3085ac118f5b64ee04367"
+      "sha256": "3991c2b3a19d90a873842f1618f0c411f7106f9a1e09a39d92f7167fbf34da28"
     },
     "screenshots/windows-compact-claude-dark.png": {
       "artifact_file": "showcase-dark-ru-compact-claude.png",
-      "sha256": "4ba38b0c53bef98141399502fab09db4b59039a44729c24e3cf716cff0855143"
+      "sha256": "4147c8a0a2da480be45551b8babe1678aa932ae78a7dedd2920b3ee99b87cb78"
     },
     "screenshots/windows-compact-claude-light.png": {
       "artifact_file": "showcase-light-ru-compact-claude.png",
-      "sha256": "762a6f4ad43ef48b2e19768d637e5d137b89a0c44fb7d3d2f2d83a47e48be160"
+      "sha256": "fd6d1a0ff3b0842aa13856cf7a0ce923b0173667ab8994fd2d4869b6c5e4c730"
     },
     "screenshots/windows-en-expanded-dark.png": {
       "artifact_file": "showcase-dark-en-expanded-open.png",
-      "sha256": "bd955eeb211634c06309e6f3d7bdaf9a8e246bb699baf0fb94805b80b070ecd4"
+      "sha256": "120b5f3f9d80e033ee52b5465936972c9115935339dd388252f13883f11a2084"
     },
     "screenshots/windows-en-expanded-light.png": {
       "artifact_file": "showcase-light-en-expanded-open.png",
-      "sha256": "c0e0b901cba11017f02f3d01c4e1c7461c3333340da2fa95a26edbe5e28c8ead"
+      "sha256": "16a5b06d906afb8431a2db551053c208dea4f184dc6bfa5373a79aa4722d911d"
     },
     "screenshots/windows-en-compact-dark.png": {
       "artifact_file": "showcase-dark-en-compact-open.png",
-      "sha256": "ffbe60176b039344ea34a33cfa45201e0c97f5952d3a85db299edb819a46deee"
+      "sha256": "0a5b99639ff77359104d90773d63544dceb5af0a2a80fae5b002e71b41a3fd43"
     },
     "screenshots/windows-en-compact-light.png": {
       "artifact_file": "showcase-light-en-compact-open.png",
-      "sha256": "63fad7f70f1c7918325d2c9b927e6b12b422b8d2c825ea18b167417dc57036cb"
+      "sha256": "3b6a056f0fade3a41fa8d650490b78ec7bdc09bda0296480364e7e160f3c850f"
     },
     "screenshots/windows-compact-loop-dark.png": {
       "artifact_file": "showcase-compact-loop-dark-ru.png",
-      "sha256": "cd4138af915fd56d29575733034dd32b1af80f1cea2e1d98d02921de95793cec"
+      "sha256": "b1c6d6b2727730bf9a7896242b5bb381228f01e3ffcf4141d11a18860604a3d0"
     },
     "screenshots/windows-compact-source-dark.png": {
       "artifact_file": "showcase-compact-source-dark-ru.png",
-      "sha256": "5deea87989c1938a0cd952fd444f0188dc9a8612bfaf414fb20b745326ebf23c"
+      "sha256": "d75f0379a429ed669e86983b88e102867c4f72c193be1b212fc3638055d90008"
     },
     "screenshots/windows-expanded-loop-dark.png": {
       "artifact_file": "showcase-expanded-loop-dark-ru.png",
-      "sha256": "4e834d2d045e9fef443e704bca8659393ad228333df77994fd50ee0845f24021"
+      "sha256": "930ca41e5f42a0e76e84c18ed05db7c9470e27ce495ce9bc1eb22940ab025b6a"
     },
     "screenshots/windows-expanded-source-dark.png": {
       "artifact_file": "showcase-expanded-source-dark-ru.png",
-      "sha256": "8af23a08f4a3c7ae1562718b285d02d4202642c2c09ab2870cab8a5850a66f33"
+      "sha256": "38ea52a7e6b33dfff2d96cd65276331e21afd02023667a1cebbc568f249d3bd4"
     },
     "screenshots/windows-compact-loop-light.png": {
       "artifact_file": "showcase-compact-loop-light-ru.png",
-      "sha256": "cdda73f4ed9638330d81438d385d170bf6f6fb3bf990e18af898834dd3845976"
+      "sha256": "c70ed1b1ce02c470269e8a0b38fd0d1fd486dd3813c60610176781fe1e72fc7f"
     },
     "screenshots/windows-compact-source-light.png": {
       "artifact_file": "showcase-compact-source-light-ru.png",
-      "sha256": "7fcb2492d33b2f3d053ac1a3fe3edcc47c1fa87d4965f579ad64cc83d634e2f9"
+      "sha256": "546edac5ad11e650fc5155ff37db3a487eb335a5845cad48cdfc865b2f97b122"
     },
     "screenshots/windows-expanded-loop-light.png": {
       "artifact_file": "showcase-expanded-loop-light-ru.png",
-      "sha256": "c8dd899b4ca639be34561cf83eb6b77c9e5cdb10305dee76ddcf2be2c172fdb0"
+      "sha256": "27287623ca81a49ce4e82945ee6447e4c339583f740f7b0b88a48b03a6f5d0fc"
     },
     "screenshots/windows-expanded-source-light.png": {
       "artifact_file": "showcase-expanded-source-light-ru.png",
-      "sha256": "fe0ef04addeb78911e819e1ce7d2b70d107aa21de8ef6bd0f631659800c36a9c"
+      "sha256": "f08b250f21bdaf815c1fe5d59f373b8f1d8cecb0e6ad4637aa1fb4455d60e9a5"
+    },
+    "screenshots/windows-compact-same-source-dark.png": {
+      "artifact_file": "showcase-compact-same-source-dark-ru.png",
+      "sha256": "9871699322916815738e1f341adf5de9862ce2b82586fd446e2865348523f956"
+    },
+    "screenshots/windows-compact-same-source-light.png": {
+      "artifact_file": "showcase-compact-same-source-light-ru.png",
+      "sha256": "345157b0554680b1370e3638da2f1c40ea010dac616be7deb9223937cd9dedb6"
     }
   }
 }

@@ -58,12 +58,16 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 ## Скриншоты / Screenshots
 
-### Windows 0.2.18
+### Windows 0.2.19
 
 | Развёрнуто / Expanded | Компактно / Compact |
 | --- | --- |
 | ![Windows expanded, dark](screenshots/expanded-dark.png) | ![Windows compact, dark](screenshots/compact-dark.png) |
 | ![Windows expanded, light](screenshots/expanded-light.png) | ![Windows compact, light](screenshots/compact-light.png) |
+
+| Компактно: один источник, тёмная тема / Compact: single source, dark | Компактно: один источник, светлая тема / Compact: single source, light |
+| --- | --- |
+| ![Windows compact, one source, dark](screenshots/windows-compact-same-source-dark.png) | ![Windows compact, one source, light](screenshots/windows-compact-same-source-light.png) |
 
 | Возможная петля: развёрнуто / Possible loop: expanded | Возможная петля: компактно / Possible loop: compact |
 | --- | --- |
