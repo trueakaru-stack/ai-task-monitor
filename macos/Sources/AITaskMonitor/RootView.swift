@@ -57,8 +57,10 @@ struct RootView: View {
     @Environment(\.settingsIconSizeObserver) private var settingsIconSizeObserver
     @Environment(\.compactDotsFrameObserver) private var compactDotsFrameObserver
     @Environment(\.compactEmptyMessageObserver) private var compactEmptyMessageObserver
+    @Environment(\.compactWarningHideFrameObserver) private var outerCompactWarningHideFrameObserver
     @State private var compactScreenHeight: CGFloat = 0
     @State private var dismissedCompactSourceWarning: UInt64?
+    @State private var compactWarningButtonWidth: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -82,6 +84,12 @@ struct RootView: View {
                         .padding(.bottom, 16)
                     }
                 }
+                .environment(\.compactWarningHideFrameObserver, { frame in
+                    if frame.width > 0 && abs(compactWarningButtonWidth - frame.width) > 0.5 {
+                        compactWarningButtonWidth = frame.width
+                    }
+                    outerCompactWarningHideFrameObserver?(frame)
+                })
             }
             else if store.showsJournal { JournalView() }
             else if store.showsAbout { AboutView() }
@@ -263,15 +271,8 @@ struct RootView: View {
             } else {
                 let compactTasks = store.compactTasks
                 let index = min(store.compactSelectedIndex, compactTasks.count - 1)
-                ZStack(alignment: .topLeading) {
-                    ForEach(Array(compactTasks.prefix(3).enumerated()), id: \.offset) { candidate, task in
-                        compactTaskDetails(task)
-                            .opacity(candidate == index ? 1 : 0)
-                            .accessibilityHidden(candidate != index)
-                            .allowsHitTesting(candidate == index)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                compactTaskDetails(compactTasks[index])
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
             }
         }
@@ -349,6 +350,8 @@ struct RootView: View {
                             }
                         }
                     }
+                    .padding(.trailing, task.loopWarning != nil || visibleCompactSourceWarning != nil
+                             ? compactWarningButtonWidth : 0)
                     let detailTop: CGFloat = task.compactExtraAgentStepLabel == nil ? 2 : 0
                     if task.loopWarning != nil {
                         LoopWarningView(task: task, compact: true)

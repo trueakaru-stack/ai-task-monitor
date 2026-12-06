@@ -146,7 +146,6 @@ final class CompactWindowEventTests: XCTestCase {
         let document = try XCTUnwrap(scroll.documentView)
         let maximum = document.bounds.height - scroll.contentView.bounds.height
         XCTAssertGreaterThan(maximum, 1, "The initial task must really overflow")
-        let top: CGFloat = document.isFlipped ? 0 : maximum
         let bottom: CGFloat = document.isFlipped ? maximum : 0
         scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.origin.x, y: bottom))
         scroll.reflectScrolledClipView(scroll.contentView)
@@ -173,7 +172,10 @@ final class CompactWindowEventTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, updatedShort.id)
-        XCTAssertEqual(scroll.contentView.bounds.origin.y, top, accuracy: 0.5,
+        let selectedDocument = try XCTUnwrap(scroll.documentView)
+        let selectedMaximum = max(0, selectedDocument.bounds.height - scroll.contentView.bounds.height)
+        let selectedTop: CGFloat = selectedDocument.isFlipped ? 0 : selectedMaximum
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, selectedTop, accuracy: 0.5,
                        "Selecting a different task must restore the top of its card")
         let fields = descendants(hosting).compactMap { $0 as? TruncatingTextField }
         for value in [updatedShort.title, updatedShort.displayedActivity] {
@@ -295,8 +297,9 @@ final class CompactWindowEventTests: XCTestCase {
         XCTAssertEqual(loopLayout.0.midY, loopLayout.1.midY, accuracy: 1,
                        "The indicator must be centered on the warning text")
         let title = try XCTUnwrap(field(first.title))
-        XCTAssertFalse(hosting.convert(title.bounds, from: title).intersects(loopButton),
-                       "The hide button must not overlap the task title")
+        let titleRect = hosting.convert(title.bounds, from: title)
+        XCTAssertFalse(titleRect.intersects(loopButton),
+                       "The hide button must not overlap the task title: title=\(titleRect), button=\(loopButton)")
         XCTAssertNil(field(first.displayedActivity))
         XCTAssertNil(field(originalSourceWarning), "Loop warning has priority over source warning")
         try clickHide(verticalFraction: 0.15)
@@ -309,7 +312,7 @@ final class CompactWindowEventTests: XCTestCase {
         XCTAssertEqual(sourceRect.midY, sourceButton.midY, accuracy: 1)
         XCTAssertEqual(sourceRect.midY, loopRect.midY, accuracy: 1,
                        "Source and loop warning text must stay at the same vertical position")
-        XCTAssertFalse(hosting.convert(title.bounds, from: title).intersects(sourceButton))
+        XCTAssertFalse(hosting.convert(title.bounds, from: title).intersects(sourceButton), "Source button overlaps title: button=\(sourceButton)")
         XCTAssertNil(field(first.displayedActivity))
         XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, initialDots.minY, accuracy: 0.5)
         try clickHide(verticalFraction: 0.85)

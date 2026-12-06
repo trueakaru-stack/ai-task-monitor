@@ -343,6 +343,7 @@ jobs:
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; import Darwin; guard let root = ProcessInfo.processInfo.environment["AITM_SYNTHETIC_TEST_ROOT"], let suppliedTemp = ProcessInfo.processInfo.environment["TMPDIR"], let denied = ProcessInfo.processInfo.environment["AITM_CI_DENIED_FILE"] else { exit(1) }; let base = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path; let envPath = URL(fileURLWithPath: suppliedTemp, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path; guard envPath == base, URL(fileURLWithPath: base).lastPathComponent == "temp" else { exit(2) }; let fd = denied.withCString { open($0, O_RDONLY | O_CLOEXEC | O_NOFOLLOW) }; if fd >= 0 { close(fd); exit(3) }; guard errno == EACCES || errno == EPERM else { exit(4) }; let foundation = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path; print("Verified synthetic root and denied profile; Foundation temp inside root: \(foundation == base || foundation.hasPrefix(base + "/"))")'
       - name: Verify fixed compact layout
         id: compact_ui
+        timeout-minutes: 3
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         shell: bash
         run: |
@@ -353,6 +354,7 @@ jobs:
           grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$task_log"
       - name: Verify compact event transitions
         id: compact_events
+        timeout-minutes: 3
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         shell: bash
         run: |
@@ -370,6 +372,7 @@ jobs:
           if-no-files-found: error
       - name: Capture the isolated native window when available
         id: native_capture
+        timeout-minutes: 3
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         shell: bash
         run: |

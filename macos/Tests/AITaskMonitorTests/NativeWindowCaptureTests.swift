@@ -218,7 +218,14 @@ final class NativeWindowCaptureTests: XCTestCase {
                                      width: button.width, height: button.height)
                         XCTAssertEqual(textFrame.midY, buttonFrame.midY, accuracy: 1)
                         let title = try XCTUnwrap(findField(task.title, in: host))
-                        XCTAssertFalse(host.convert(title.bounds, from: title).intersects(buttonFrame))
+                        let titleFrame = host.convert(title.bounds, from: title)
+                        XCTAssertFalse(titleFrame.intersects(buttonFrame),
+                                       "Warning button overlaps title: title=\(titleFrame), button=\(buttonFrame)")
+                        let progressLabel = try XCTUnwrap(task.compactProgressLabel)
+                        let progress = try XCTUnwrap(findField(progressLabel, in: host))
+                        let progressFrame = host.convert(progress.bounds, from: progress)
+                        XCTAssertFalse(progressFrame.intersects(buttonFrame),
+                                       "Warning button overlaps step: step=\(progressFrame), button=\(buttonFrame)")
                         let layout = try XCTUnwrap(compactWarningLayout)
                         XCTAssertEqual(layout.0.midY, layout.1.midY, accuracy: 1)
                     }
