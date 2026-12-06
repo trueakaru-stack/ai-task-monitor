@@ -93,7 +93,7 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 Task titles and activities are examples. The Windows images are WPF previews of the app.
 
-### macOS 0.3.17
+### macOS 0.3.18
 
 #### Нативные окна / Native windows
 
@@ -101,6 +101,11 @@ Task titles and activities are examples. The Windows images are WPF previews of 
 | --- | --- | --- |
 | ![macOS native expanded, dark](screenshots/macos-native-expanded-dark.png) | ![macOS native compact with plan, dark](screenshots/macos-native-compact-plan-dark.png) | ![macOS native compact without plan, dark](screenshots/macos-native-compact-no-plan-dark.png) |
 | ![macOS native expanded, light](screenshots/macos-native-expanded-light.png) | ![macOS native compact with plan, light](screenshots/macos-native-compact-plan-light.png) | ![macOS native compact without plan, light](screenshots/macos-native-compact-no-plan-light.png) |
+
+| Две задачи / Two tasks | Этап и агенты / Step and agents | Четыре задачи / Four tasks |
+| --- | --- | --- |
+| ![macOS compact, two tasks, dark](screenshots/macos-native-compact-two-dark.png) | ![macOS compact, agents, dark](screenshots/macos-native-compact-agents-dark.png) | ![macOS compact, four tasks, dark](screenshots/macos-native-compact-four-dark.png) |
+| ![macOS compact, two tasks, light](screenshots/macos-native-compact-two-light.png) | ![macOS compact, agents, light](screenshots/macos-native-compact-agents-light.png) | ![macOS compact, four tasks, light](screenshots/macos-native-compact-four-light.png) |
 
 | Возможная петля: развёрнуто / Possible loop: expanded | Возможная петля: компактно / Possible loop: compact |
 | --- | --- |
