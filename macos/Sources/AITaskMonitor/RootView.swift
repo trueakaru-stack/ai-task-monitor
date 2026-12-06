@@ -61,6 +61,9 @@ private struct CompactDetailFramesObserverKey: EnvironmentKey {
 private struct CompactFixtureScreenHeightKey: EnvironmentKey {
     static var defaultValue: CGFloat? = nil
 }
+private struct CompactCountTestHighContrastKey: EnvironmentKey {
+    static var defaultValue: Bool? = nil
+}
 #endif
 
 private struct CompactEmptyMessageObserverKey: EnvironmentKey {
@@ -101,7 +104,40 @@ extension EnvironmentValues {
         get { self[CompactFixtureScreenHeightKey.self] }
         set { self[CompactFixtureScreenHeightKey.self] = newValue }
     }
+    var compactCountTestHighContrast: Bool? {
+        get { self[CompactCountTestHighContrastKey.self] }
+        set { self[CompactCountTestHighContrastKey.self] = newValue }
+    }
     #endif
+}
+
+private struct CompactHiddenCountLabel: View {
+    @Environment(\.colorSchemeContrast) private var systemContrast
+    #if DEBUG
+    @Environment(\.compactCountTestHighContrast) private var testHighContrast
+    #endif
+    let count: Int
+    let dotsWidth: CGFloat
+
+    init(count: Int, dotsWidth: CGFloat) {
+        self.count = count
+        self.dotsWidth = dotsWidth
+    }
+
+    private var useHighContrast: Bool {
+        #if DEBUG
+        if let testHighContrast { return testHighContrast }
+        #endif
+        return systemContrast == .increased
+    }
+
+    var body: some View {
+        let text = compactHiddenTaskCountLabel(count)
+        TruncatingText(text: text, font: .systemFont(ofSize: 11.5),
+                       color: useHighContrast ? .labelColor : MonitorTheme.compactHiddenCountText)
+            .frame(width: max(0, (372 - dotsWidth) / 2 - 26), height: 14, alignment: .leading)
+            .padding(.leading, 18)
+    }
 }
 
 struct RootView: View {
@@ -397,10 +433,7 @@ struct RootView: View {
     @ViewBuilder
     func compactHiddenCountLabel(_ count: Int, dotsWidth: CGFloat) -> some View {
         if count > 0 {
-            let text = compactHiddenTaskCountLabel(count)
-            TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: MonitorTheme.compactHiddenCountText)
-                .frame(width: max(0, (372 - dotsWidth) / 2 - 26), height: 14, alignment: .leading)
-                .padding(.leading, 18)
+            CompactHiddenCountLabel(count: count, dotsWidth: dotsWidth)
         }
     }
 
