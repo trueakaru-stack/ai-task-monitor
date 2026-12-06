@@ -40,6 +40,7 @@ private struct CompactContentFrameObserverKey: EnvironmentKey {
 struct CompactDetailFrames: Equatable {
     var action: CGRect?
     var note: CGRect?
+    var progress: CGRect?
 }
 
 private struct CompactDetailFramesKey: PreferenceKey {
@@ -48,6 +49,7 @@ private struct CompactDetailFramesKey: PreferenceKey {
         let next = nextValue()
         if let action = next.action { value.action = action }
         if let note = next.note { value.note = note }
+        if let progress = next.progress { value.progress = progress }
     }
 }
 
@@ -342,8 +344,11 @@ struct RootView: View {
         Group {
             if store.compactTasks.count > 1 {
                 let index = min(store.compactSelectedIndex, store.compactTasks.count - 1)
+                let targets = store.compactDots
+                let hiddenCount = max(0, store.compactTasks.count - targets.count)
+                let dotsWidth = CGFloat(targets.count * 6 + max(0, targets.count - 1) * 7)
                 HStack(spacing: 7) {
-                    ForEach(Array(store.compactDots.enumerated()), id: \.element.id) { item, target in
+                    ForEach(Array(targets.enumerated()), id: \.element.id) { item, target in
                         Button { onSelection(target) } label: {
                             Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted).frame(width: 6, height: 6)
                         }
@@ -354,6 +359,14 @@ struct RootView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .overlay(alignment: .leading) {
+                    if hiddenCount > 0 {
+                        let text = compactHiddenTaskCountLabel(hiddenCount)
+                        TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: .tertiaryLabelColor)
+                            .frame(width: max(0, (372 - dotsWidth) / 2 - 26), height: 14, alignment: .leading)
+                            .padding(.leading, 18)
+                    }
+                }
                 .background {
                     if compactDotsFrameObserver != nil {
                         GeometryReader { geometry in
@@ -377,10 +390,10 @@ struct RootView: View {
         VStack(alignment: .leading, spacing: 0) {
                 Spacer(minLength: 0)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(task.provider.displayName).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.accentColor)
-                        .opacity(store.compactProviders.count > 1 ? 1 : 0)
-                        .accessibilityHidden(store.compactProviders.count <= 1)
-                        .padding(.bottom, 6)
+                    if store.compactProviders.count > 1 {
+                        Text(task.provider.displayName).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.accentColor)
+                            .padding(.bottom, 6)
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         if task.codexAgentCountAtTitle, let count = task.codexAgentCountLabel {
                             HStack(alignment: .firstTextBaseline, spacing: 0) {
@@ -393,21 +406,11 @@ struct RootView: View {
                             TruncatingText(text: task.title, font: .systemFont(ofSize: 13.5, weight: .semibold), color: .labelColor)
                                 .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
                         }
-                        if let extra = task.compactExtraAgentStepLabel {
-                            VStack(alignment: .trailing, spacing: 0) {
-                                if let label = task.compactProgressLabel {
-                                    Text(label).font(.system(size: 13.5, weight: .semibold)).monospacedDigit()
-                                }
-                                TruncatingText(text: extra, font: .systemFont(ofSize: 11.5), color: .secondaryLabelColor, alignment: .right)
-                                    .frame(width: compactProgressWidth(extra, font: .systemFont(ofSize: 11.5)), height: 16, alignment: .trailing)
-                            }
-                        } else if let label = task.compactProgressLabel {
-                            if task.compactAgentStepLabel == label {
-                                TruncatingText(text: label, font: .systemFont(ofSize: 13.5, weight: .semibold), color: .labelColor, alignment: .right)
-                                    .frame(width: compactProgressWidth(label, font: .systemFont(ofSize: 13.5, weight: .semibold)), height: 18, alignment: .trailing)
-                            } else {
-                                Text(label).font(.system(size: 13.5, weight: .semibold)).monospacedDigit()
-                            }
+                        if let label = task.compactProgressLabel {
+                            TruncatingText(text: label, font: .systemFont(ofSize: 13.5, weight: .semibold),
+                                           color: .labelColor, alignment: .right,
+                                           additionalHint: task.compactExtraAgentStepLabel)
+                                .frame(width: compactProgressWidth(label, font: .systemFont(ofSize: 13.5, weight: .semibold)), height: 18, alignment: .trailing)
                         }
                     }
                 }
@@ -431,22 +434,36 @@ struct RootView: View {
                         }
                     }
                 }
-                .padding(.top, task.compactExtraAgentStepLabel == nil ? 5 : 2)
-                if let planNote = task.planStatusNote {
-                    Text(planNote).font(.system(size: 11.5))
-                        .foregroundStyle(colorScheme == .light ? MonitorTheme.primary : MonitorTheme.secondary)
-                        .background {
-                            if compactDetailFramesObserver != nil {
-                                GeometryReader { geometry in
-                                    Color.clear.allowsHitTesting(false).preference(key: CompactDetailFramesKey.self,
-                                        value: CompactDetailFrames(note: geometry.frame(in: .global)))
+                .padding(.top, 2)
+                ZStack(alignment: .topLeading) {
+                    if let planNote = task.planStatusNote {
+                        TruncatingText(text: planNote, font: .systemFont(ofSize: 11.5),
+                                       color: colorScheme == .light ? .labelColor : .secondaryLabelColor)
+                            .frame(maxWidth: .infinity, minHeight: 14, maxHeight: 14, alignment: .leading)
+                            .background {
+                                if compactDetailFramesObserver != nil {
+                                    GeometryReader { geometry in
+                                        Color.clear.allowsHitTesting(false).preference(key: CompactDetailFramesKey.self,
+                                            value: CompactDetailFrames(note: geometry.frame(in: .global)))
+                                    }
                                 }
                             }
-                        }
-                } else {
-                    Text(tr("По известным этапам, возможна неточность", "Based on observed steps; may be inaccurate"))
-                        .font(.system(size: 11.5)).hidden().accessibilityHidden(true)
+                    }
+                    if let progress = compactProgressValue(task) {
+                        TaskProgressBar(progress: progress)
+                            .background {
+                                if compactDetailFramesObserver != nil {
+                                    GeometryReader { geometry in
+                                        Color.clear.allowsHitTesting(false).preference(key: CompactDetailFramesKey.self,
+                                            value: CompactDetailFrames(progress: geometry.frame(in: .global)))
+                                    }
+                                }
+                            }
+                            .padding(.top, task.planStatusNote == nil ? 4 : 17)
+                    }
                 }
+                .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20, alignment: .topLeading)
+                .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity, minHeight: availableHeight, alignment: .topLeading)
         .onPreferenceChange(CompactDetailFramesKey.self) { frames in
@@ -457,6 +474,12 @@ struct RootView: View {
     private var visibleCompactSourceWarning: String? {
         let message = store.compactUnavailableMessage
         return message.isEmpty ? nil : message
+    }
+
+    private func compactProgressValue(_ task: MonitoredTask) -> Int? {
+        guard !task.isUnconfirmed, task.progressKind != .none, let progress = task.progress else { return nil }
+        if (task.provider == .codex || task.provider == .claude) && !task.planConfirmed { return nil }
+        return progress
     }
 
     private var preferredScheme: ColorScheme? {

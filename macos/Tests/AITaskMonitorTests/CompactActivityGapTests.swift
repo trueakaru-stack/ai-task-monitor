@@ -23,6 +23,15 @@ final class CompactActivityGapTests: XCTestCase {
         _ = NSApplication.shared
         NSApplication.shared.setActivationPolicy(.prohibited)
         defer { AppLanguage.previewOverride = nil }
+        AppLanguage.previewOverride = .ru
+        for (count, expected) in [(1, "Ещё 1 задача"), (2, "Ещё 2 задачи"), (5, "Ещё 5 задач"),
+                                  (11, "Ещё 11 задач"), (21, "Ещё 21 задача")] {
+            XCTAssertEqual(compactHiddenTaskCountLabel(count), expected)
+        }
+        AppLanguage.previewOverride = .en
+        for count in [1, 2, 5, 11, 21] {
+            XCTAssertEqual(compactHiddenTaskCountLabel(count), "\(count) more \(count == 1 ? "task" : "tasks")")
+        }
 
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 
@@ -63,6 +72,9 @@ final class CompactActivityGapTests: XCTestCase {
         XCTAssertNotNil(claudeTwoLineWarning.planStatusNote)
         var claudeUnconfirmed = claude
         claudeUnconfirmed.planConfirmed = false
+        var long = ordinary
+        long.title = "Review a deliberately long task title that cannot fit in the compact window"
+        long.activity = "Checking a deliberately long current action that cannot fit in the compact window"
         let scenarios = [
             Scenario(name: "empty", tasks: [], selectedID: nil, unavailable: []),
             Scenario(name: "one", tasks: [ordinary], selectedID: ordinary.id, unavailable: []),
@@ -76,7 +88,8 @@ final class CompactActivityGapTests: XCTestCase {
             Scenario(name: "claude-note-two-line-warning", tasks: [claudeTwoLineWarning, ordinary], selectedID: claudeTwoLineWarning.id, unavailable: []),
             Scenario(name: "claude-unconfirmed-note", tasks: [claudeUnconfirmed, ordinary], selectedID: claudeUnconfirmed.id, unavailable: []),
             Scenario(name: "claude-note-source-warning", tasks: [claude, ordinary], selectedID: claude.id, unavailable: [.kimi]),
-            Scenario(name: "source-warning", tasks: [planned, ordinary], selectedID: planned.id, unavailable: [.kimi])
+            Scenario(name: "source-warning", tasks: [planned, ordinary], selectedID: planned.id, unavailable: [.kimi]),
+            Scenario(name: "long", tasks: [long, second], selectedID: long.id, unavailable: [])
         ]
 
         for (language, languageName) in [(AppLanguage.ru, "ru"), (AppLanguage.en, "en")] {
@@ -132,13 +145,8 @@ final class CompactActivityGapTests: XCTestCase {
                         let titleFrame = host.convert(title.bounds, from: title)
                         let current = try XCTUnwrap(details)
                         let action = try XCTUnwrap(current.action)
-                        if selected.compactExtraAgentStepLabel == nil {
-                            if let expectedTitleY { XCTAssertEqual(titleFrame.midY, expectedTitleY, accuracy: 1) }
-                            else { expectedTitleY = titleFrame.midY }
-                        } else if let expectedTitleY {
-                            XCTAssertGreaterThan(abs(titleFrame.midY - expectedTitleY), 1,
-                                                 "The extra step may move the heading, but not the action")
-                        }
+                        if let expectedTitleY { XCTAssertEqual(titleFrame.midY, expectedTitleY, accuracy: 0.5) }
+                        else { expectedTitleY = titleFrame.midY }
                         if let expectedActionY { XCTAssertEqual(action.midY, expectedActionY, accuracy: 0.5) }
                         else { expectedActionY = action.midY }
                         let shownText = store.compactUnavailableMessage.isEmpty
@@ -148,16 +156,45 @@ final class CompactActivityGapTests: XCTestCase {
                         XCTAssertGreaterThanOrEqual(actionField.visibleRect.height, actionField.bounds.height - 1)
                         let actionFrame = host.convert(actionField.bounds, from: actionField)
                         XCTAssertFalse(actionFrame.intersects(titleFrame))
-                        if let extra = selected.compactExtraAgentStepLabel {
-                            let stepField = try XCTUnwrap(fields.first { $0.stringValue == extra })
-                            XCTAssertGreaterThanOrEqual(stepField.visibleRect.height, stepField.bounds.height - 1)
-                            XCTAssertFalse(host.convert(stepField.bounds, from: stepField)
-                                .intersects(actionFrame))
-                        } else {
-                            let gap = max(actionFrame.minY - titleFrame.maxY, titleFrame.minY - actionFrame.maxY)
-                            print("COMPACT_HEADER_GAP scenario=\(scenario.name) gap=\(gap)")
-                            // The original 5 pt SwiftUI padding measures 8 pt between NSTextFields.
-                            XCTAssertLessThanOrEqual(gap, 8.5, "The task title and action must remain a close group")
+                        let headingGap = max(actionFrame.minY - titleFrame.maxY, titleFrame.minY - actionFrame.maxY)
+                        print("COMPACT_HEADER_GAP scenario=\(scenario.name) gap=\(headingGap)")
+                        XCTAssertLessThanOrEqual(headingGap, 6, "The task title and action must remain a close group")
+                        if let label = selected.compactProgressLabel {
+                            let progressField = try XCTUnwrap(fields.first { $0.stringValue == label })
+                            XCTAssertEqual(progressField.maximumNumberOfLines, 1)
+                            XCTAssertGreaterThanOrEqual(progressField.visibleRect.height, progressField.bounds.height - 1)
+                            if let extra = selected.compactExtraAgentStepLabel {
+                                progressField.layoutSubtreeIfNeeded()
+                                XCTAssertTrue((progressField.accessibilityHelp() ?? "").contains(extra),
+                                              "The complete active step must be available in the hint")
+                                XCTAssertFalse(fields.contains { $0.stringValue == extra },
+                                               "The active step must not create a second header row")
+                                if scenario.name == "two-line" {
+                                    let point = progressField.convert(NSPoint(x: progressField.bounds.midX,
+                                                                              y: progressField.bounds.midY), to: nil)
+                                    func hover(_ type: NSEvent.EventType) throws -> NSEvent {
+                                        try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
+                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                            context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+                                    }
+                                    let before = window.childWindows?.count ?? 0
+                                    progressField.mouseEntered(with: try hover(.mouseEntered))
+                                    XCTAssertEqual(window.childWindows?.count ?? 0, before + 1)
+                                    let hint = try XCTUnwrap(window.childWindows?.last?.contentView)
+                                    XCTAssertTrue(descendants(hint).compactMap { $0 as? NSTextField }
+                                        .contains { $0.stringValue.contains(extra) },
+                                        "Hover must reveal the full stage")
+                                    progressField.mouseExited(with: try hover(.mouseExited))
+                                }
+                            }
+                        }
+                        if scenario.name == "long" {
+                            for field in [title, actionField] {
+                                field.layoutSubtreeIfNeeded()
+                                XCTAssertEqual(field.maximumNumberOfLines, 1)
+                                XCTAssertEqual(field.lineBreakMode, .byTruncatingTail)
+                                XCTAssertEqual(field.accessibilityHelp(), field.fullText)
+                            }
                         }
                         if selected.compactLoopWarning != nil || !store.compactUnavailableMessage.isEmpty {
                             let warning = try XCTUnwrap(warningLayout)
@@ -165,6 +202,10 @@ final class CompactActivityGapTests: XCTestCase {
                         }
                         if let note = selected.planStatusNote {
                             XCTAssertFalse(note.isEmpty)
+                            let noteField = try XCTUnwrap(fields.first { $0.stringValue == note })
+                            XCTAssertEqual(noteField.maximumNumberOfLines, 1)
+                            XCTAssertEqual(noteField.lineBreakMode, .byTruncatingTail)
+                            XCTAssertEqual(noteField.fullText, note)
                             let noteFrame = try XCTUnwrap(current.note)
                             XCTAssertGreaterThan(noteFrame.height, 0)
                             XCTAssertLessThanOrEqual(action.maxY, noteFrame.minY + 0.1,
@@ -174,14 +215,39 @@ final class CompactActivityGapTests: XCTestCase {
                                                          "The plan note and task dots must not overlap")
                             }
                         }
+                        let expectsProgress = !selected.isUnconfirmed && selected.progressKind != .none &&
+                            selected.progress != nil &&
+                            (!([.codex, .claude].contains(selected.provider)) || selected.planConfirmed)
+                        if expectsProgress {
+                            let bar = try XCTUnwrap(current.progress)
+                            XCTAssertEqual(bar.height, 3, accuracy: 0.5)
+                            XCTAssertGreaterThan(bar.width, 0)
+                            if let note = current.note {
+                                XCTAssertLessThanOrEqual(note.maxY, bar.minY + 0.1,
+                                                         "The plan note and progress bar must not overlap")
+                            }
+                            if scenario.tasks.count > 1 {
+                                XCTAssertLessThanOrEqual(bar.maxY, try XCTUnwrap(dots).minY + 0.1)
+                            }
+                        } else {
+                            XCTAssertNil(current.progress, "Unavailable progress must not be drawn")
+                        }
                         if scenario.tasks.count > 1 {
                             let currentDots = try XCTUnwrap(dots)
                             if let expectedDotsY { XCTAssertEqual(currentDots.midY, expectedDotsY, accuracy: 0.5) }
                             else { expectedDotsY = currentDots.midY }
                             let gap = currentDots.minY - action.maxY
                             print("COMPACT_GAP scenario=\(scenario.name) language=\(languageName) theme=\(appearanceName) action=\(action) note=\(String(describing: current.note)) dots=\(currentDots) gap=\(gap)")
-                            XCTAssertGreaterThanOrEqual(gap, 0)
-                            XCTAssertLessThanOrEqual(gap, 20, "Unused space beneath the action must stay bounded")
+                            XCTAssertGreaterThanOrEqual(gap, 24)
+                            XCTAssertLessThanOrEqual(gap, 31, "The action-to-dots gap must match the approved layout")
+                            if scenario.tasks.count > 3 {
+                                let more = compactHiddenTaskCountLabel(scenario.tasks.count - 3)
+                                let moreField = try XCTUnwrap(fields.first { $0.stringValue == more })
+                                let moreFrame = host.convert(moreField.bounds, from: moreField)
+                                XCTAssertGreaterThanOrEqual(moreField.visibleRect.height, moreField.bounds.height - 1)
+                                let dotsWidth = CGFloat(store.compactDots.count * 6 + max(0, store.compactDots.count - 1) * 7)
+                                XCTAssertLessThanOrEqual(moreFrame.maxX, host.bounds.midX - dotsWidth / 2 - 7)
+                            }
                         }
                     }
 
@@ -199,6 +265,33 @@ final class CompactActivityGapTests: XCTestCase {
                         contentFilter: SCContentFilter(desktopIndependentWindow: ownWindow), configuration: config)
                     let png = try XCTUnwrap(NSBitmapImageRep(cgImage: capture).representation(using: .png, properties: [:]))
                     try codexAtomicFixtureWrite(png, to: output.appendingPathComponent("\(scenario.name)-\(languageName)-\(appearanceName).png"))
+                    if scenario.name == "four" {
+                        let targets = store.compactDots
+                        for index in [2, 0] {
+                            let target = targets[index]
+                            let dotY = host.isFlipped ? host.bounds.maxY - 19 : host.bounds.minY + 19
+                            let x = host.bounds.midX + CGFloat(index - 1) * 13
+                            let point = host.convert(NSPoint(x: x, y: dotY), to: nil)
+                            func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+                                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                            }
+                            let down = try mouse(.leftMouseDown)
+                            let up = try mouse(.leftMouseUp)
+                            NSApplication.shared.postEvent(up, atStart: true)
+                            window.sendEvent(down)
+                            if let pending = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
+                                                                            inMode: .default, dequeue: true) {
+                                if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
+                                else { NSApplication.shared.postEvent(pending, atStart: true) }
+                            }
+                            try await Task.sleep(nanoseconds: 200_000_000)
+                            XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, target.task.id,
+                                           "The more-tasks label must not intercept dot clicks")
+                            XCTAssertEqual(try XCTUnwrap(dots).midY, try XCTUnwrap(expectedDotsY), accuracy: 0.5)
+                        }
+                    }
                 }
                 window.close()
             }

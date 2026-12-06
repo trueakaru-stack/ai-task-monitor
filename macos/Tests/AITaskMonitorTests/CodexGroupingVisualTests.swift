@@ -39,7 +39,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         task.codexAgentsUnconfirmed = true
 
         task.progressBasis = .task
-        XCTAssertEqual(task.compactProgressLabel, "50%")
+        XCTAssertEqual(task.compactProgressLabel, "50% (3 агента)")
         XCTAssertEqual(task.compactExtraAgentStepLabel, "Этап 2 из 3 (3 агента)")
         task.steps[1].status = .done
         XCTAssertTrue(task.codexAgentCountAtTitle)
@@ -66,6 +66,9 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertEqual(task.codexAgentWorkingLabel, "1 agent working")
         task.codexAgentCount = 2
         XCTAssertEqual(task.compactProgressLabel, "Step 3 of 3 (2 agents)")
+        task.progressBasis = .task
+        XCTAssertEqual(task.compactProgressLabel, "50% (2 agents)")
+        XCTAssertEqual(task.compactExtraAgentStepLabel, "Step 3 of 3 (2 agents)")
         AppLanguage.previewOverride = .ru
         task.codexAgentCount = 21
         XCTAssertEqual(task.codexAgentWorkingLabel, "Работает 21 агент")
@@ -660,7 +663,7 @@ final class CodexGroupingVisualTests: XCTestCase {
                         XCTAssertEqual(item.codexAgentCountAtTitle,
                                        ["no-active", "plan-unconfirmed", "task-unconfirmed"].contains(scenario))
                         if scenario == "percent" {
-                            XCTAssertEqual(item.compactProgressLabel, "50%")
+                            XCTAssertEqual(item.compactProgressLabel, tr("50% (3 агента)", "50% (3 agents)"))
                             XCTAssertNotNil(item.compactExtraAgentStepLabel)
                         }
                         XCTAssertEqual(item.codexAgents?.first?.activity,

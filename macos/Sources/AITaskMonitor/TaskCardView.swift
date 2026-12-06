@@ -31,6 +31,20 @@ enum CodexAgentListPlacement: Equatable {
     }
 }
 
+struct TaskProgressBar: View {
+    let progress: Int
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(MonitorTheme.track).frame(height: 3)
+                Capsule().fill(Color.accentColor).frame(width: proxy.size.width * CGFloat(progress) / 100, height: 3)
+            }
+        }
+        .frame(height: 3)
+    }
+}
+
 struct TaskCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @EnvironmentObject private var store: TaskStore
@@ -90,14 +104,7 @@ struct TaskCardView: View {
                     .padding(.leading, PlanStepLayout.textInset)
             }
             if let progress = task.progress, task.progressKind != .none, !hidesUnconfirmedProgress {
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(MonitorTheme.track).frame(height: 3)
-                        Capsule().fill(Color.accentColor).frame(width: proxy.size.width * CGFloat(progress) / 100, height: 3)
-                    }
-                }
-                .frame(height: 3)
-                .padding(.top, 16)
+                TaskProgressBar(progress: progress).padding(.top, 16)
             }
             if !task.steps.isEmpty {
                 ScrollView(.vertical) {
