@@ -121,8 +121,12 @@ enum ReleaseRequestStartError: Error {
     case alreadyStartedOrCancelled
 }
 
-// One unauthenticated, bounded request. All mutable state is protected by lock.
+// An unauthenticated, bounded lookup with at most one fixed fallback.
+// All mutable state is protected by lock.
 final class ReleaseRequest: NSObject, URLSessionDataDelegate, ReleaseRequesting, @unchecked Sendable {
+    static let pointerEndpoint = URL(string: "https://raw.githubusercontent.com/trueakaru-stack/ai-task-monitor/main/updates/macos.json")!
+    static let apiEndpoint = URL(string: "https://api.github.com/repos/trueakaru-stack/ai-task-monitor/releases?per_page=100")!
+
     private let lock = NSLock()
     private var data = Data()
     private var started = false
@@ -133,18 +137,22 @@ final class ReleaseRequest: NSObject, URLSessionDataDelegate, ReleaseRequesting,
     private var httpFailure: ReleaseHTTPResponse?
     private var session: URLSession?
     private let endpoint: URL
+    private let fallbackEndpoint: URL?
+    private var usedFallback = false
     private let makeConfiguration: () -> URLSessionConfiguration
     private let completion: (ReleaseRequestOutcome) -> Void
 
     init(completion: @escaping (ReleaseRequestOutcome) -> Void) {
-        endpoint = URL(string: "https://api.github.com/repos/trueakaru-stack/ai-task-monitor/releases?per_page=100")!
+        endpoint = Self.pointerEndpoint
+        fallbackEndpoint = Self.apiEndpoint
         makeConfiguration = { .ephemeral }
         self.completion = completion
     }
 
     #if DEBUG
-    init(testURL: URL, configuration: URLSessionConfiguration, completion: @escaping (ReleaseRequestOutcome) -> Void) {
+    init(testURL: URL, fallbackURL: URL? = nil, configuration: URLSessionConfiguration, completion: @escaping (ReleaseRequestOutcome) -> Void) {
         endpoint = testURL
+        fallbackEndpoint = fallbackURL
         makeConfiguration = { configuration }
         self.completion = completion
     }
@@ -171,13 +179,17 @@ final class ReleaseRequest: NSObject, URLSessionDataDelegate, ReleaseRequesting,
         let queue = OperationQueue(); queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
         self.session = session
+        let task = session.dataTask(with: Self.urlRequest(endpoint))
+        lock.unlock()
+        task.resume()
+    }
+
+    private static func urlRequest(_ endpoint: URL) -> URLRequest {
         var request = URLRequest(url: endpoint)
         request.httpShouldHandleCookies = false
         request.setValue("AI-Task-Monitor/0.3", forHTTPHeaderField: "User-Agent")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let task = session.dataTask(with: request)
-        lock.unlock()
-        task.resume()
+        return request
     }
 
     static func challengeDisposition(_ method: String, isProxy: Bool) -> URLSession.AuthChallengeDisposition {
@@ -230,13 +242,40 @@ final class ReleaseRequest: NSObject, URLSessionDataDelegate, ReleaseRequesting,
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
         guard !finished else { lock.unlock(); return }
-        finished = true
         let result: ReleaseRequestOutcome
         if cancelled { result = .cancelled }
         else if let httpFailure { result = .httpFailure(httpFailure) }
         else if exceededLimit { result = .oversized }
         else if error != nil || !sawSuccess { result = .transportFailure }
         else { result = .success(data) }
+
+        // Never bypass a redirect, size limit, cancellation, or a server's
+        // rate-limit/retry hint. The existing scheduler handles those outcomes.
+        let mayFallback: Bool
+        switch result {
+        case .transportFailure:
+            mayFallback = true
+        case .httpFailure(let response):
+            let remaining = response.remaining?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let exhausted = remaining.map { !$0.isEmpty && $0.utf8.allSatisfy { $0 == 48 } } ?? false
+            mayFallback = response.status >= 400 && response.status != 403 && response.status != 429 &&
+                response.retryAfter == nil && !exhausted && !response.oversizedHeader
+        case .success, .oversized, .cancelled:
+            mayFallback = false
+        }
+        if mayFallback, !usedFallback, let fallbackEndpoint {
+            usedFallback = true
+            data.removeAll()
+            sawSuccess = false
+            exceededLimit = false
+            httpFailure = nil
+            let fallback = session.dataTask(with: Self.urlRequest(fallbackEndpoint))
+            lock.unlock()
+            fallback.resume()
+            return
+        }
+
+        finished = true
         let oldSession = self.session
         self.session = nil
         data.removeAll()

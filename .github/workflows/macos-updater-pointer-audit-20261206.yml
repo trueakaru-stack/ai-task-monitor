@@ -1,0 +1,150 @@
+name: macOS updater pointer synthetic audit
+
+on:
+  push:
+    branches: [codex/macos-update-pointer-ci-20261206]
+    paths:
+      - ".github/workflows/macos-updater-pointer-audit-20261206.yml"
+      - "macos/Sources/AITaskMonitor/ReleaseUpdates.swift"
+      - "macos/Sources/AITaskMonitor/ReleaseRetrySchedule.swift"
+      - "macos/Sources/AITaskMonitor/ReleaseScheduleFileStore.swift"
+      - "macos/Sources/AITaskMonitor/ReleaseUpdateCoordinator.swift"
+      - "macos/Sources/AITaskMonitor/TaskStore.swift"
+      - "macos/Tests/AITaskMonitorTests/ReleaseUpdatesTests.swift"
+      - "macos/Tests/AITaskMonitorTests/ReleaseRetryScheduleTests.swift"
+      - "macos/Tests/AITaskMonitorTests/ReleaseUpdateCoordinatorTests.swift"
+      - "macos/Tests/AITaskMonitorTests/ReleaseRequestSyntheticTests.swift"
+      - "macos/Tests/AITaskMonitorTests/ReleaseRedirectDiagnosticTests.swift"
+      - "macos/integration-tests/release-lease-fixture/main.swift"
+
+permissions:
+  contents: read
+
+jobs:
+  updater-direct-head:
+    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[tests-only]') && contains(github.event.head_commit.message, '[updater-pointer-audit]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            developer: /Applications/Xcode_16.1.app/Contents/Developer
+          - runner: macos-26
+            developer: /Applications/Xcode.app/Contents/Developer
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: ${{ matrix.developer }}
+    steps:
+      - name: Verify disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+
+      - name: Checkout the exact triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: updater-direct-head
+          persist-credentials: false
+          clean: true
+
+      - name: Verify exact checkout and tested updater files
+        shell: bash
+        working-directory: updater-direct-head
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          printf '%s  %s\n' \
+            'aeaf20111f01df68dd2a7ef5f3517ede272cda7be0b6b09705fd5789e911b74c' macos/Sources/AITaskMonitor/ReleaseUpdates.swift \
+            '3188b353d4a7b8e5228bce8b49b9b40f74a3f17acb7f60c50adfd61f087c03b1' macos/Sources/AITaskMonitor/ReleaseRetrySchedule.swift \
+            '391596013fcd0cd8b5766df4fb41e90202fb42ba67b8e0b6d3703278c557d297' macos/Sources/AITaskMonitor/ReleaseScheduleFileStore.swift \
+            'ff34a7e2bc38e85c122806d866ca683869c6bbc73788310c1b127be9969c5af8' macos/Sources/AITaskMonitor/ReleaseUpdateCoordinator.swift \
+            'b4a89b93fec1e809dd692dfd4c0b4fbdad7619c34f9ae4411e5cabe8a1c779d4' macos/Sources/AITaskMonitor/TaskStore.swift \
+            'bc77f995cc2b8d660ba9273c3c6de91734784ce1dfcb01bf6edd6be2fd9dcbd1' macos/Sources/AITaskMonitor/AppVersion.swift \
+            'a6f43bb319fb0113f5addfd06bdc9e6893b96d34da8f1da3d42c70f4b3fdf210' macos/Info.plist \
+            'af3f2d92d469ed3227a6bdceffc84bfdcdabac2842039ca053c7ba99c5af6dbb' macos/Package.swift \
+            '5e35db9407fecfd2f80e343df7737e05c89ee51dc4162334932e19eb1de7773c' macos/Tests/AITaskMonitorTests/ReleaseUpdatesTests.swift \
+            '0deca4bfbee521c8680b3ddda2d591b9f52611e5fdb1838442b77a2c47bf1af0' macos/Tests/AITaskMonitorTests/ReleaseRetryScheduleTests.swift \
+            '16b36f9d19df4c6b8a246a532b5ded339e938b980981a6a678680b003280a887' macos/Tests/AITaskMonitorTests/ReleaseUpdateCoordinatorTests.swift \
+            'e9b2160f6769ce672db3e9dee0b0815574ee73f75fbb0e266c5336e2e2d479c0' macos/Tests/AITaskMonitorTests/ReleaseRequestSyntheticTests.swift \
+            '5f1d4c865e72bc9e490ca17770a614e5fa1fc38da8e7c5589ce27fc546d600a5' macos/Tests/AITaskMonitorTests/ReleaseRedirectDiagnosticTests.swift \
+            '5a6ad25a3f4105e2285cf7caef22a930f2c5ff8038c9cab8066cc2919809e675' macos/integration-tests/release-lease-fixture/main.swift \
+            | shasum -a 256 -c -
+
+      - name: Run offline synthetic suites and two-process fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          TREE="$GITHUB_WORKSPACE/updater-direct-head"
+          mkdir -p "$RUNNER_TEMP/aitm-direct-tmp" "$RUNNER_TEMP/aitm-direct-support" "$RUNNER_TEMP/aitm-direct-home"
+          DEVELOPER="$DEVELOPER_DIR"
+          test -d "$DEVELOPER"
+          PROFILE='(version 1) (allow default) (deny network*)'
+          run_isolated() {
+            /usr/bin/env -i "PATH=/usr/bin:/bin" "DEVELOPER_DIR=$DEVELOPER" \
+              "CFFIXED_USER_HOME=$RUNNER_TEMP/aitm-direct-home" \
+              "TMPDIR=$RUNNER_TEMP/aitm-direct-tmp/" \
+              "AI_TASK_MONITOR_SUPPORT_DIR=$RUNNER_TEMP/aitm-direct-support" \
+              /usr/bin/sandbox-exec -p "$PROFILE" "$@"
+          }
+          cat > "$RUNNER_TEMP/aitm-direct-network-probe.py" <<'PY'
+          import errno
+          import socket
+          import sys
+
+          try:
+              sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+          except OSError as error:
+              if error.errno not in (errno.EPERM, errno.EACCES):
+                  raise
+              print("Synthetic network-deny probe passed: socket creation denied")
+              sys.exit(0)
+          try:
+              result = sock.connect_ex(("127.0.0.1", 0))
+          finally:
+              sock.close()
+          if result not in (errno.EPERM, errno.EACCES):
+              sys.exit("Synthetic network-deny probe failed: loopback was not denied")
+          print("Synthetic network-deny probe passed: loopback connection denied")
+          PY
+          run_isolated /usr/bin/python3 -I -S -B "$RUNNER_TEMP/aitm-direct-network-probe.py"
+          run_isolated /usr/bin/which codesign
+          cd "$TREE/macos"
+          run_isolated /usr/bin/xcrun swift --version
+          audit_status=0
+          for entry in ReleaseUpdatesTests:6 ReleaseRetryScheduleTests:11 ReleaseUpdateCoordinatorTests:17 ReleaseRequestSyntheticTests:13 ReleaseRedirectDiagnosticTests:3; do
+            suite="${entry%:*}"
+            count="${entry#*:}"
+            log="$RUNNER_TEMP/aitm-direct-$suite.log"
+            printf '%s\n' "Running synthetic suite: $suite (expected $count tests)"
+            if ! run_isolated /usr/bin/xcrun swift test --disable-sandbox --filter "$suite" 2>&1 | /usr/bin/tee "$log"; then
+              audit_status=1
+            fi
+            if /usr/bin/grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then
+              printf '%s\n' "Synthetic test skipped: $suite"
+              audit_status=1
+            fi
+            if ! /usr/bin/grep -Eq "Executed $count tests?, with 0 failures" "$log"; then
+              printf '%s\n' "Missing successful expected test count: $suite"
+              audit_status=1
+            fi
+          done
+          printf '%s\n' 'Running synthetic two-process lease fixture'
+          if run_isolated /usr/bin/xcrun swiftc Sources/AITaskMonitor/ReleaseScheduleFileStore.swift \
+            integration-tests/release-lease-fixture/main.swift -o "$RUNNER_TEMP/aitm-direct-lease-fixture"; then
+            if ! run_isolated "$RUNNER_TEMP/aitm-direct-lease-fixture"; then audit_status=1; fi
+          else
+            audit_status=1
+          fi
+          exit "$audit_status"
+
+      - name: Record scope
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          printf '%s\n' 'Synthetic updater checks against the exact triggering commit only. No live updater endpoint, real profiles, installer or publication.' >> "$GITHUB_STEP_SUMMARY"

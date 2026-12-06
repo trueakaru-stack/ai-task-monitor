@@ -152,6 +152,25 @@ final class ReleaseRetryScheduleTests: XCTestCase {
         XCTAssertLessThan(ReleaseRetryHeaders.minimumDelay(for: relative, now: now), 7_201)
     }
 
+    func testNonRateLimitStatusHonoursExhaustedBudgetResetAcrossRestart() throws {
+        try withDefaults { defaults in
+            let time = SyntheticReleaseClock()
+            let schedule = ReleaseRetrySchedule(defaults: defaults, clock: time.clock)
+            XCTAssertTrue(schedule.beginIfDue())
+            let response = ReleaseHTTPResponse(status: 503, remaining: "0", reset: "259200",
+                                               serverDate: "Thu, 01 Jan 1970 00:00:00 GMT")
+            schedule.failed(response)
+            XCTAssertGreaterThanOrEqual(schedule.delay, 259_200)
+            time.advance(3_600)
+            let restarted = ReleaseRetrySchedule(defaults: defaults, clock: time.clock)
+            XCTAssertFalse(restarted.beginIfDue())
+            XCTAssertGreaterThanOrEqual(restarted.delay, 255_600)
+            let available = ReleaseHTTPResponse(status: 503, remaining: "1", reset: "259200",
+                                                serverDate: "Thu, 01 Jan 1970 00:00:00 GMT")
+            XCTAssertEqual(ReleaseRetryHeaders.minimumDelay(for: available, now: time.wall), 0)
+        }
+    }
+
     func testSharedLeasePreservesRateLimitAcrossIndependentSchedules() throws {
         try withDefaults { defaults in
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("release-synthetic-" + UUID().uuidString)

@@ -57,4 +57,21 @@ final class ReleaseUpdatesTests: XCTestCase {
         XCTAssertNil(ReleaseSelector.select(data: Data(repeating: 0, count: ReleaseSelector.maximumBytes + 1), currentVersion: "0.1.0"))
         XCTAssertNil(ReleaseSelector.trustedURL("https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v1.0.0/app.dmg?x=1", tag: "v1.0.0", asset: "app.dmg", platform: "macos"))
     }
+
+    func testTrustedURLRejectsAlteredDownloadAddresses() {
+        let base = "https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v1.0.0/app.dmg"
+        XCTAssertNotNil(ReleaseSelector.trustedURL(base, tag: "v1.0.0", asset: "app.dmg", platform: "macos"))
+        for untrusted in [
+            base.replacingOccurrences(of: "https://", with: "http://"),
+            base.replacingOccurrences(of: "github.com", with: "github.com.evil.example"),
+            base.replacingOccurrences(of: "github.com", with: "user@github.com"),
+            base.replacingOccurrences(of: "github.com", with: "github.com:443"),
+            base.replacingOccurrences(of: "ai-task-monitor", with: "other-repo"),
+            base.replacingOccurrences(of: "v1.0.0", with: "v2.0.0"),
+            base + "?download=1", base + "#fragment"
+        ] {
+            XCTAssertNil(ReleaseSelector.trustedURL(untrusted, tag: "v1.0.0", asset: "app.dmg", platform: "macos"), untrusted)
+        }
+        XCTAssertNil(ReleaseSelector.trustedURL(base, tag: "v1.0.0", asset: "app.dmg", platform: "windows"))
+    }
 }

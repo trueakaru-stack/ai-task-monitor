@@ -109,7 +109,8 @@ enum ReleaseRetryHeaders {
         let remaining = response.remaining.map(trimmed)
         let validRemaining = remaining.map { !$0.isEmpty && $0.utf8.allSatisfy({ (48...57).contains($0) }) }
         let remainingIsZero = remaining.map { !$0.isEmpty && $0.utf8.allSatisfy({ $0 == 48 }) } == true
-        if isLimitResponse, let raw = response.reset, remaining == nil || remainingIsZero || validRemaining == false {
+        if let raw = response.reset,
+           remainingIsZero || (isLimitResponse && (remaining == nil || validRemaining == false)) {
             if let value = decimal(trimmed(raw)) {
                 let interval = value - reference.timeIntervalSince1970
                 if date == nil { wait = max(wait, fallback) }
