@@ -124,7 +124,7 @@ struct RootView: View {
             titleBar
             if store.isCompact {
                 ScrollViewReader { proxy in
-                    VStack(spacing: 0) {
+                    ZStack(alignment: .bottom) {
                         GeometryReader { viewport in
                             ScrollView(.vertical) {
                                 compactContent(availableHeight: viewport.size.height)
@@ -133,6 +133,7 @@ struct RootView: View {
                             }
                             .scrollIndicators(.hidden)
                         }
+                        .padding(.bottom, 22)
                         compactDots { target in
                             let previous = store.compactSelectedIndex
                             store.selectCompactTask(dot: target)
@@ -140,7 +141,7 @@ struct RootView: View {
                                 proxy.scrollTo(CompactScrollTarget.top, anchor: .top)
                             }
                         }
-                        .padding(.bottom, 16)
+                        .padding(.bottom, 10)
                     }
                 }
 
@@ -346,14 +347,16 @@ struct RootView: View {
                 let index = min(store.compactSelectedIndex, store.compactTasks.count - 1)
                 let targets = store.compactDots
                 let hiddenCount = max(0, store.compactTasks.count - targets.count)
-                let dotsWidth = CGFloat(targets.count * 6 + max(0, targets.count - 1) * 7)
-                HStack(spacing: 7) {
+                let dotsWidth = CGFloat(targets.count * 18)
+                HStack(spacing: 0) {
                     ForEach(Array(targets.enumerated()), id: \.element.id) { item, target in
                         Button { onSelection(target) } label: {
-                            Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted).frame(width: 6, height: 6)
+                            Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted)
+                                .frame(width: 6, height: 6)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .contentShape(Rectangle().inset(by: -3.5))
                         .modifier(PointingHandCursor())
                         .accessibilityLabel(tr("Задача \(item + 1)", "Task \(item + 1)"))
                     }
@@ -380,7 +383,7 @@ struct RootView: View {
                 }
             } else {
                 Color.clear
-                    .frame(height: 6)
+                    .frame(height: 18)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

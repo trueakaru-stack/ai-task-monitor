@@ -87,10 +87,10 @@ final class CompactWindowEventTests: XCTestCase {
         guard targets.count == 2 else { return }
         let targetIndex = store.compactSelectedIndex == 0 ? 1 : 0
         let target = targets[targetIndex].task.id
-        // RootView places two 6-point dots 7 points apart, centered above its
-        // 16-point bottom inset. This sends AppKit events to the real window.
+        // RootView centers two 18-point buttons over the existing dot row.
+        // This sends AppKit events to the real window.
         let dotY = hosting.isFlipped ? hosting.bounds.maxY - 19 : hosting.bounds.minY + 19
-        let dotX = hosting.bounds.midX + (targetIndex == 0 ? -6.5 : 6.5)
+        let dotX = hosting.bounds.midX + (targetIndex == 0 ? -9 : 9)
         let point = hosting.convert(NSPoint(x: dotX, y: dotY), to: nil)
         func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
@@ -175,7 +175,7 @@ final class CompactWindowEventTests: XCTestCase {
                        "A background refresh must not reset the user's scroll")
 
         let dotY = hosting.isFlipped ? hosting.bounds.maxY - 19 : hosting.bounds.minY + 19
-        let point = hosting.convert(NSPoint(x: hosting.bounds.midX + 6.5, y: dotY), to: nil)
+        let point = hosting.convert(NSPoint(x: hosting.bounds.midX + 9, y: dotY), to: nil)
         func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

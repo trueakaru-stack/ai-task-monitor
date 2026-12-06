@@ -496,7 +496,7 @@ jobs:
           AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CompactActivityGapTests/testCompactActivityPositionAndNativeEvidence "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/compact-activity-gap.log"
           if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$AITM_TEST_TASK_ROOT/compact-activity-gap.log"; then echo 'Compact activity spacing test skipped.' >&2; exit 1; fi
           grep -Eq 'Executed 1 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/compact-activity-gap.log"
-          test "$(find "$AITM_TEST_TASK_ROOT/temp" -path '*/aitm-compact-gap-*/*.png' -type f | wc -l | tr -d ' ')" = 56
+          test "$(find "$AITM_TEST_TASK_ROOT/temp" -path '*/aitm-compact-gap-*/*.png' -type f | wc -l | tr -d ' ')" = 60
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CodexGroupingVisualTests/testAgentCountFollowsConfirmedStepAndPause "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/count-placement.log"
           grep -Eq 'Executed 1 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/count-placement.log"
       - name: Verify Codex loop isolation offline
