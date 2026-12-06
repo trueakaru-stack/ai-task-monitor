@@ -499,6 +499,18 @@ jobs:
           test "$(find "$AITM_TEST_TASK_ROOT/temp" -path '*/aitm-compact-gap-*/*.png' -type f | wc -l | tr -d ' ')" = 60
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CodexGroupingVisualTests/testAgentCountFollowsConfirmedStepAndPause "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/count-placement.log"
           grep -Eq 'Executed 1 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/count-placement.log"
+      - name: Verify compact count contrast and native appearances
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
+          log="$AITM_TEST_TASK_ROOT/compact-count-contrast.log"
+          AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CompactCountContrastTests/testCompactCountContrastAndNativeEvidence "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
+          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo 'Compact count contrast test skipped.' >&2; exit 1; fi
+          grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
+          test "$(grep -c 'COMPACT_COUNT_CONTRAST ' "$log")" = 32
+          test "$(find "$AITM_TEST_TASK_ROOT/temp" -path '*/aitm-compact-count-contrast-*/*.png' -type f | wc -l | tr -d ' ')" = 32
       - name: Verify Codex loop isolation offline
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         shell: bash
@@ -654,6 +666,7 @@ jobs:
           path: |
             ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-native-window-*/*.png
             ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-compact-gap-*/*.png
+            ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-compact-count-contrast-*/*.png
           if-no-files-found: error
       - name: Measure current settings alignment
         id: settings_alignment
