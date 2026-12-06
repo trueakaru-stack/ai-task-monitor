@@ -93,7 +93,7 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 Task titles and activities are examples. The Windows images are WPF previews of the app.
 
-### macOS 0.3.18
+### macOS 0.3.19
 
 #### Нативные окна / Native windows
 
