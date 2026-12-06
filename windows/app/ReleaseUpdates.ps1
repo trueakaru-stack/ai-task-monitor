@@ -6,6 +6,8 @@ function Initialize-UpdateTransport {
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -15,14 +17,19 @@ using System.Threading.Tasks;
 namespace AITaskMonitor.Updates {
  public sealed class TransportResult {
   public bool Success;
+  public bool TransportFailure;
+  public bool InvalidBody;
   public string Json;
   public int StatusCode;
+  public TransportResult Previous;
   public string[] RetryAfter = new string[0];
   public string[] RateLimitReset = new string[0];
+  public string[] RateLimitRemaining = new string[0];
   public string[] ServerDate = new string[0];
  }
  public static class Transport {
   public const int MaximumBytes = 1048576;
+  public const string PointerUrl = "https://raw.githubusercontent.com/trueakaru-stack/ai-task-monitor/main/updates/windows.json";
   private const string Url = "https://api.github.com/repos/trueakaru-stack/ai-task-monitor/releases?per_page=100";
   public static HttpClientHandler NewHandler() {
    return new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false, UseDefaultCredentials = false, Credentials = null };
@@ -32,20 +39,24 @@ namespace AITaskMonitor.Updates {
   // Synchronously blocking handlers or disposal can delay completion; a
   // completion observed after the monotonic deadline cannot be successful.
   public static Task<TransportResult> Start(CancellationToken cancellation, int timeoutMilliseconds, HttpMessageHandler handler) {
+   return StartCore(cancellation, timeoutMilliseconds, handler, false);
+  }
+  public static Task<TransportResult> StartWithFallback(CancellationToken cancellation, int timeoutMilliseconds, HttpMessageHandler handler) {
+   return StartCore(cancellation, timeoutMilliseconds, handler, true);
+  }
+  private static Task<TransportResult> StartCore(CancellationToken cancellation, int timeoutMilliseconds, HttpMessageHandler handler, bool usePointer) {
    if (timeoutMilliseconds < 1 || timeoutMilliseconds > 120000) throw new ArgumentOutOfRangeException("timeoutMilliseconds");
    var elapsed = Stopwatch.StartNew();
    return Task.Run(async delegate {
-    TransportResult result = await Fetch(cancellation, timeoutMilliseconds, handler, elapsed).ConfigureAwait(false);
+    TransportResult result = await Fetch(cancellation, timeoutMilliseconds, handler, elapsed, usePointer).ConfigureAwait(false);
     if (cancellation.IsCancellationRequested || elapsed.Elapsed >= TimeSpan.FromMilliseconds(timeoutMilliseconds)) {
      result.Success = false; result.Json = null;
     }
     return result;
    });
   }
-  private static async Task<TransportResult> Fetch(CancellationToken cancellation, int timeoutMilliseconds, HttpMessageHandler handler, Stopwatch elapsed) {
-   var result = new TransportResult();
-   HttpResponseMessage response = null;
-   Task<HttpResponseMessage> request = null;
+  private static async Task<TransportResult> Fetch(CancellationToken cancellation, int timeoutMilliseconds, HttpMessageHandler handler, Stopwatch elapsed, bool usePointer) {
+   TransportResult result;
    using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation)) {
     int remaining = (int)Math.Max(1L, timeoutMilliseconds - elapsed.ElapsedMilliseconds);
     deadline.CancelAfter(remaining);
@@ -54,25 +65,21 @@ namespace AITaskMonitor.Updates {
      client.MaxResponseContentBufferSize = MaximumBytes;
      client.DefaultRequestHeaders.UserAgent.ParseAdd("AI-Task-Monitor/0.2");
      client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-     try {
-      ThrowIfExpired(deadline.Token, elapsed, timeoutMilliseconds);
-      request = client.GetAsync(Url, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-      response = await Wait(request, deadline.Token, elapsed, timeoutMilliseconds).ConfigureAwait(false);
-      result.StatusCode = (int)response.StatusCode;
-      result.RetryAfter = Values(response.Headers, "Retry-After");
-      result.RateLimitReset = Values(response.Headers, "X-RateLimit-Reset");
-      result.ServerDate = Values(response.Headers, "Date");
-      if (!response.IsSuccessStatusCode || response.Content == null) return result;
-      await Wait(response.Content.LoadIntoBufferAsync(MaximumBytes), deadline.Token, elapsed, timeoutMilliseconds).ConfigureAwait(false);
-      result.Json = await Wait(response.Content.ReadAsStringAsync(), deadline.Token, elapsed, timeoutMilliseconds).ConfigureAwait(false);
-      ThrowIfExpired(deadline.Token, elapsed, timeoutMilliseconds);
-      result.Success = true;
-     } catch (Exception) {
-      // Failure is returned without response content or exception text.
-      result.Success = false; result.Json = null;
-     } finally {
-      if (response != null) response.Dispose();
-      else if (request != null) DisposeLateResponse(request);
+     if (!usePointer) result = await FetchEndpoint(client, Url, deadline.Token, elapsed, timeoutMilliseconds).ConfigureAwait(false);
+     else {
+      // Reserve time for the fallback when the pointer host does not respond.
+      using (var pointerDeadline = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token)) {
+       pointerDeadline.CancelAfter(Math.Max(1, timeoutMilliseconds / 2));
+       result = await FetchEndpoint(client, PointerUrl, pointerDeadline.Token, elapsed, timeoutMilliseconds).ConfigureAwait(false);
+      }
+      // Do not retry a redirect or override an explicit server rate limit.
+      // A successful HTTP response with an invalid body also fails closed.
+      if (CanFallback(result) &&
+          !deadline.IsCancellationRequested && elapsed.ElapsedMilliseconds < timeoutMilliseconds) {
+       var previous = result;
+       result = await FetchEndpoint(client, Url, deadline.Token, elapsed, timeoutMilliseconds).ConfigureAwait(false);
+       result.Previous = previous;
+      }
      }
     }
     if (deadline.IsCancellationRequested || elapsed.Elapsed >= TimeSpan.FromMilliseconds(timeoutMilliseconds)) {
@@ -80,6 +87,106 @@ namespace AITaskMonitor.Updates {
     }
    }
    return result;
+  }
+  private static async Task<TransportResult> FetchEndpoint(HttpClient client, string url, CancellationToken cancellation, Stopwatch elapsed, int timeoutMilliseconds) {
+   var result = new TransportResult();
+   HttpResponseMessage response = null;
+   Task<HttpResponseMessage> request = null;
+   BoundedBuffer body = null;
+   bool bodyComplete = false;
+   try {
+    ThrowIfExpired(cancellation, elapsed, timeoutMilliseconds);
+    request = client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellation);
+    response = await Wait(request, cancellation, elapsed, timeoutMilliseconds).ConfigureAwait(false);
+    result.StatusCode = (int)response.StatusCode;
+    result.RetryAfter = Values(response.Headers, "Retry-After");
+    result.RateLimitReset = Values(response.Headers, "X-RateLimit-Reset");
+    result.RateLimitRemaining = Values(response.Headers, "X-RateLimit-Remaining");
+    result.ServerDate = Values(response.Headers, "Date");
+    if (!response.IsSuccessStatusCode) return result;
+    if (response.Content == null || response.Content.Headers.ContentLength > MaximumBytes) {
+     result.InvalidBody = true; return result;
+    }
+    body = new BoundedBuffer();
+    await Wait(response.Content.CopyToAsync(body), cancellation, elapsed, timeoutMilliseconds).ConfigureAwait(false);
+    bodyComplete = true;
+    using (var content = new ByteArrayContent(body.ToArray())) {
+     if (response.Content.Headers.ContentType != null) content.Headers.ContentType = response.Content.Headers.ContentType;
+     result.Json = await Wait(content.ReadAsStringAsync(), cancellation, elapsed, timeoutMilliseconds).ConfigureAwait(false);
+    }
+    ThrowIfExpired(cancellation, elapsed, timeoutMilliseconds);
+    result.Success = true;
+   } catch (Exception) {
+    // An incomplete transfer may use the fallback; an oversized or fully
+    // received but undecodable body must fail closed.
+    result.InvalidBody = bodyComplete || (body != null && body.Exceeded);
+    result.TransportFailure = !result.InvalidBody;
+    result.Success = false; result.Json = null;
+   } finally {
+    if (body != null) body.Dispose();
+    if (response != null) response.Dispose();
+    else if (request != null) DisposeLateResponse(request);
+   }
+   return result;
+  }
+  private static bool CanFallback(TransportResult result) {
+   if (result.Success || result.InvalidBody || (result.StatusCode >= 300 && result.StatusCode < 400) ||
+       result.StatusCode == 403 || result.StatusCode == 429 || result.RetryAfter.Length != 0) return false;
+   foreach (string value in result.RateLimitRemaining) {
+    long remaining;
+    if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out remaining) && remaining == 0) return false;
+   }
+   return result.TransportFailure || result.StatusCode == 0 || result.StatusCode >= 400;
+  }
+  // HttpContent.CopyToAsync writes into this capped buffer. A separate flag
+  // distinguishes size violations from an interrupted or timed-out transfer.
+  private sealed class BoundedBuffer : MemoryStream {
+   private readonly object sync = new object();
+   private long written;
+   public volatile bool Exceeded;
+   private void Reserve(int count) {
+    if (count < 0) throw new ArgumentOutOfRangeException("count");
+    if (base.Position > MaximumBytes || count > MaximumBytes - base.Position || count > MaximumBytes - written) {
+     Exceeded = true; throw new InvalidDataException("Update response is too large.");
+    }
+    written += count;
+   }
+   public override void Write(byte[] buffer, int offset, int count) {
+    lock (sync) { Reserve(count); base.Write(buffer, offset, count); }
+   }
+   public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellation) {
+    cancellation.ThrowIfCancellationRequested();
+    Write(buffer, offset, count);
+    return Task.FromResult(0);
+   }
+   public override void WriteByte(byte value) {
+    lock (sync) { Reserve(1); base.WriteByte(value); }
+   }
+   public override void SetLength(long value) {
+    lock (sync) {
+     if (value > MaximumBytes) { Exceeded = true; throw new InvalidDataException("Update response is too large."); }
+     base.SetLength(value);
+    }
+   }
+   public override long Position {
+    get { lock (sync) { return base.Position; } }
+    set {
+     lock (sync) {
+      if (value > MaximumBytes) { Exceeded = true; throw new InvalidDataException("Update response is too large."); }
+      base.Position = value;
+     }
+    }
+   }
+   public override long Seek(long offset, SeekOrigin origin) {
+    lock (sync) {
+     long position = base.Seek(offset, origin);
+     if (position > MaximumBytes) { Exceeded = true; throw new InvalidDataException("Update response is too large."); }
+     return position;
+    }
+   }
+   protected override void Dispose(bool disposing) {
+    lock (sync) { base.Dispose(disposing); }
+   }
   }
   private static string[] Values(HttpResponseHeaders headers, string name) {
    IEnumerable<string> values;
@@ -130,7 +237,7 @@ namespace AITaskMonitor.Updates {
 }
 
 function Start-UpdateTransport([Threading.CancellationToken]$cancellation) {
- return [AITaskMonitor.Updates.Transport]::Start($cancellation,12000,$null)
+ return [AITaskMonitor.Updates.Transport]::StartWithFallback($cancellation,12000,$null)
 }
 
 # Delays are kept in memory and measured with Stopwatch, not the wall clock.
@@ -198,6 +305,14 @@ function Set-UpdateRetryResult($state,[bool]$success,$result,[long]$now,[DateTim
  if($success){$state.Failures=0;$step=6}
  else{$state.Failures=[Math]::Min(6,[int]$state.Failures+1);$step=$state.Failures}
  $delay=Get-UpdateRetryDelay $step $after $reset $date $utcNow
+ # Each server's absolute hints must be compared with that server's Date.
+ if($null -ne $result){
+  $previous=$result.PSObject.Properties['Previous']
+  if($null -ne $previous -and $null -ne $previous.Value){
+   $priorDelay=Get-UpdateRetryDelay $step @($previous.Value.RetryAfter) @($previous.Value.RateLimitReset) @($previous.Value.ServerDate) $utcNow
+   if($priorDelay -gt $delay){$delay=$priorDelay}
+  }
+ }
  $state.HasSchedule=$true;$state.ScheduledAt=$now;$state.Frequency=[long][Diagnostics.Stopwatch]::Frequency;$state.DelayTicks=$delay.Ticks
 }
 

@@ -824,7 +824,7 @@ try{
  $script:codexCloudController=New-CodexCloudController
  $script:codexCloudModulesAvailable=$true
 }catch{}
-$script:currentVersion='0.2.16'
+$script:currentVersion='0.2.17'
 $script:availableUpdate=$null
 $script:dismissedUpdate=''
 $script:updateRequest=$null
