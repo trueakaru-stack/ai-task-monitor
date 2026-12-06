@@ -394,9 +394,18 @@ extension EnvironmentValues {
     }
 }
 
+private struct CompactWarningButtonHitArea: Shape {
+    let verticalOverflow: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(rect.insetBy(dx: 0, dy: -verticalOverflow))
+    }
+}
+
 struct CompactWarningRow: View {
     @Environment(\.compactWarningHideFrameObserver) private var hideFrameObserver
     @Environment(\.compactWarningLayoutObserver) private var layoutObserver
+    @State private var naturalButtonHeight: CGFloat = 17
     let text: String
     let isActive: Bool
     let accessibilityLabel: String
@@ -431,17 +440,22 @@ struct CompactWarningRow: View {
                 .accessibilityLabel(accessibilityLabel)
                 .fixedSize()
                 .background {
-                    if hideFrameObserver != nil {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: CompactWarningHideFrameKey.self,
-                                value: geometry.frame(in: .global))
-                        }
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: CompactWarningHideFrameKey.self,
+                            value: geometry.frame(in: .global))
                     }
                 }
                 .onPreferenceChange(CompactWarningHideFrameKey.self) { frame in
-                    if frame != .zero { hideFrameObserver?(frame) }
+                    if frame != .zero {
+                        if abs(naturalButtonHeight - frame.height) > 0.5 {
+                            naturalButtonHeight = frame.height
+                        }
+                        hideFrameObserver?(frame)
+                    }
                 }
                 .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
+                .contentShape(CompactWarningButtonHitArea(
+                    verticalOverflow: alignsWithAction ? max(0, (naturalButtonHeight - 17) / 2) : 0))
         }
         .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
         .coordinateSpace(name: "compact-warning-row")
