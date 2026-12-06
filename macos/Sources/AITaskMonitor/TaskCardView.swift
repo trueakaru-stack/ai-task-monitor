@@ -77,7 +77,10 @@ struct TaskCardView: View {
                         .monospacedDigit()
                 }
             }
-            if !task.displayedActivity.isEmpty {
+            if task.loopWarning != nil || (agentPlacement == .hidden && task.compactLoopWarning != nil) {
+                LoopWarningView(task: task, compact: false, includeAgentWarning: agentPlacement == .hidden)
+                    .padding(.top, 4)
+            } else if !task.displayedActivity.isEmpty {
                 ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 12,
                                   leadingSpacing: PlanStepLayout.textInset - ActivityIndicator.layoutWidth)
                     .padding(.top, 4)
@@ -85,9 +88,6 @@ struct TaskCardView: View {
             if agentPlacement == .title, let agents = task.codexAgents, !agents.isEmpty {
                 CodexAgentList(task: task, agents: agents, compact: false)
                     .padding(.leading, PlanStepLayout.textInset)
-            }
-            if task.loopWarning != nil {
-                LoopWarningView(task: task, compact: false).padding(.top, 8)
             }
             if let progress = task.progress, task.progressKind != .none, !hidesUnconfirmedProgress {
                 GeometryReader { proxy in
@@ -298,9 +298,7 @@ struct CodexAgentList: View {
     static func expandedHeight(for agents: [CodexAgentDetail]) -> CGFloat {
         let count = agents.count
         let rows = CGFloat(count) * 16 + CGFloat(max(0, count - 1)) * 9
-        // A warning may wrap, so reserve a scrollable region when one is present.
-        let content = agents.contains { $0.loopWarning != nil } ? max(rows, 180) : rows
-        return min(content, 180) + 12
+        return min(rows, 180) + 12
     }
 
     var body: some View {
@@ -327,48 +325,33 @@ struct CodexAgentList: View {
                 VStack(alignment: .leading, spacing: 2) {
                     GeometryReader { geometry in
                         let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-                        let available = max(0, geometry.size.width - (agent.displayedActivity.isEmpty ? 0 : 8))
-                        let nameLimit = agent.displayedActivity.isEmpty ? available : available / 2
+                        let hasDetail = agent.loopWarning != nil || !agent.displayedActivity.isEmpty
+                        let available = max(0, geometry.size.width - (hasDetail ? 8 : 0))
+                        let nameLimit = hasDetail ? available / 2 : available
                         let nameWidth = min(measuredTaskLabelWidth(agent.title, font: font), nameLimit)
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             TruncatingText(text: agent.title, font: font, color: .labelColor)
                                 .frame(width: nameWidth, height: 16, alignment: .leading)
-                            if !agent.displayedActivity.isEmpty {
+                            if let warning = agent.loopWarning {
+                                HStack(spacing: 6) {
+                                    WarningStatusIcon()
+                                    TruncatingText(text: warning.description,
+                                                   font: .systemFont(ofSize: compact ? 11.5 : 12),
+                                                   color: .secondaryLabelColor)
+                                        .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                                }
+                            } else if !agent.displayedActivity.isEmpty {
                                 TruncatingText(text: agent.displayedActivity, font: .systemFont(ofSize: compact ? 11.5 : 12), color: .secondaryLabelColor)
                                     .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
                             }
                         }
                     }
                     .frame(height: 16)
-                    if let warning = agent.loopWarning {
-                        LoopWarningView(task: MonitoredTask(id: agent.id, provider: .codex, title: agent.title,
-                            activity: agent.activity, isActive: agent.isActive, progress: nil, progressKind: .none,
-                            steps: [], updatedAt: .distantPast, loopWarning: warning), compact: compact)
-                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-}
-
-private struct CompactWarningHideFrameKey: PreferenceKey {
-    static var defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
-        let next = nextValue()
-        if next != .zero { value = next }
-    }
-}
-
-struct CompactWarningBottomOverflowKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct CompactWarningHideFrameObserverKey: EnvironmentKey {
-    static var defaultValue: ((CGRect) -> Void)? = nil
 }
 
 private struct CompactWarningLayoutFrames: Equatable {
@@ -390,38 +373,29 @@ private struct CompactWarningLayoutObserverKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    var compactWarningHideFrameObserver: ((CGRect) -> Void)? {
-        get { self[CompactWarningHideFrameObserverKey.self] }
-        set { self[CompactWarningHideFrameObserverKey.self] = newValue }
-    }
-
     var compactWarningLayoutObserver: ((CGRect, CGRect) -> Void)? {
         get { self[CompactWarningLayoutObserverKey.self] }
         set { self[CompactWarningLayoutObserverKey.self] = newValue }
     }
 }
 
-private struct CompactWarningButtonHitArea: Shape {
-    let verticalOverflow: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        Path(rect.insetBy(dx: 0, dy: -verticalOverflow))
+struct WarningStatusIcon: View {
+    var body: some View {
+        Image(systemName: "exclamationmark.circle")
+            .font(.system(size: 16))
+            .foregroundStyle(Color(nsColor: .systemRed))
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
     }
 }
 
 struct CompactWarningRow: View {
-    @Environment(\.compactWarningHideFrameObserver) private var hideFrameObserver
     @Environment(\.compactWarningLayoutObserver) private var layoutObserver
-    @State private var naturalButtonHeight: CGFloat = 17
     let text: String
-    let isActive: Bool
-    let accessibilityLabel: String
-    var alignsWithAction: Bool = true
-    let dismiss: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
-            ActivityIndicator(isActive: isActive)
+            WarningStatusIcon()
                 .background {
                     if layoutObserver != nil {
                         GeometryReader { geometry in
@@ -441,32 +415,8 @@ struct CompactWarningRow: View {
                         }
                     }
                 }
-            Spacer(minLength: 0)
-            Button(tr("Скрыть", "Hide"), action: dismiss)
-                .controlSize(.large)
-                .accessibilityLabel(accessibilityLabel)
-                .fixedSize()
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.preference(key: CompactWarningHideFrameKey.self,
-                            value: geometry.frame(in: .global))
-                            .preference(key: CompactWarningBottomOverflowKey.self,
-                                value: alignsWithAction ? (max(0, (geometry.size.height - 17) / 2)).rounded(.up) : 0)
-                    }
-                }
-                .onPreferenceChange(CompactWarningHideFrameKey.self) { frame in
-                    if frame != .zero {
-                        if abs(naturalButtonHeight - frame.height) > 0.5 {
-                            naturalButtonHeight = frame.height
-                        }
-                        hideFrameObserver?(frame)
-                    }
-                }
-                .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
-                .contentShape(CompactWarningButtonHitArea(
-                    verticalOverflow: alignsWithAction ? max(0, (naturalButtonHeight - 17) / 2) : 0))
         }
-        .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
+        .frame(height: 17, alignment: .center)
         .coordinateSpace(name: "compact-warning-row")
         .onPreferenceChange(CompactWarningLayoutFramesKey.self) { frames in
             if let indicator = frames.indicator, let text = frames.text {
@@ -477,27 +427,20 @@ struct CompactWarningRow: View {
 }
 
 struct LoopWarningView: View {
-    @EnvironmentObject private var store: TaskStore
     let task: MonitoredTask
     let compact: Bool
+    var includeAgentWarning: Bool = false
 
     var body: some View {
-        if let warning = task.loopWarning {
-            let label = tr("Скрыть предупреждение о возможном цикле для задачи: \(task.title)",
-                           "Hide possible loop warning for task: \(task.title)")
+        if let warning = (compact || includeAgentWarning ? task.compactLoopWarning : task.loopWarning) {
             if compact {
-                CompactWarningRow(text: warning.description, isActive: task.isActive && !task.isUnconfirmed,
-                                  accessibilityLabel: label, dismiss: { store.dismissLoop(for: task.id) })
+                CompactWarningRow(text: warning.description)
             } else {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(warning.description)
-                        .font(.system(size: 12))
-                        .foregroundStyle(MonitorTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Button(tr("Скрыть", "Hide")) { store.dismissLoop(for: task.id) }
-                        .controlSize(.large)
-                        .accessibilityLabel(label)
+                HStack(alignment: .top, spacing: PlanStepLayout.markerGap) {
+                    WarningStatusIcon()
+                        .padding(.top, 1)
+                    TruncatingText(text: warning.description, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+                        .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)
                 }
             }
         }

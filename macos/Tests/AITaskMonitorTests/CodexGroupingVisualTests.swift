@@ -126,7 +126,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertEqual(CodexAgentList.expandedHeight(for: Array(repeating: agent, count: 100)), 192)
         var withWarning = agent
         withWarning.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
-        XCTAssertEqual(CodexAgentList.expandedHeight(for: [withWarning]), 192)
+        XCTAssertEqual(CodexAgentList.expandedHeight(for: [withWarning]), 28)
     }
 
     @MainActor

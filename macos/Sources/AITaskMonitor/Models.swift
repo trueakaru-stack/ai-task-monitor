@@ -162,6 +162,20 @@ struct MonitoredTask: Identifiable, Codable, Equatable {
         return tr("Последнее: ", "Last: ") + last
     }
 
+    var compactLoopWarning: LoopWarning? {
+        if let loopWarning { return loopWarning }
+        return codexAgents?.compactMap { agent -> (id: String, warning: LoopWarning)? in
+            guard let warning = agent.loopWarning else { return nil }
+            return (agent.id, warning)
+        }.min { left, right in
+            if left.id != right.id { return left.id < right.id }
+            if left.warning.threshold != right.warning.threshold {
+                return left.warning.threshold < right.warning.threshold
+            }
+            return left.warning.windowMinutes < right.warning.windowMinutes
+        }?.warning
+    }
+
     var planStatusNote: String? {
         guard !steps.isEmpty else { return nil }
         if !planConfirmed || isUnconfirmed {
