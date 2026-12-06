@@ -352,6 +352,107 @@ struct CodexAgentList: View {
     }
 }
 
+private struct CompactWarningHideFrameKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+private struct CompactWarningHideFrameObserverKey: EnvironmentKey {
+    static var defaultValue: ((CGRect) -> Void)? = nil
+}
+
+private struct CompactWarningLayoutFrames: Equatable {
+    var indicator: CGRect?
+    var text: CGRect?
+}
+
+private struct CompactWarningLayoutFramesKey: PreferenceKey {
+    static var defaultValue = CompactWarningLayoutFrames()
+    static func reduce(value: inout CompactWarningLayoutFrames, nextValue: () -> CompactWarningLayoutFrames) {
+        let next = nextValue()
+        if let indicator = next.indicator { value.indicator = indicator }
+        if let text = next.text { value.text = text }
+    }
+}
+
+private struct CompactWarningLayoutObserverKey: EnvironmentKey {
+    static var defaultValue: ((CGRect, CGRect) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var compactWarningHideFrameObserver: ((CGRect) -> Void)? {
+        get { self[CompactWarningHideFrameObserverKey.self] }
+        set { self[CompactWarningHideFrameObserverKey.self] = newValue }
+    }
+
+    var compactWarningLayoutObserver: ((CGRect, CGRect) -> Void)? {
+        get { self[CompactWarningLayoutObserverKey.self] }
+        set { self[CompactWarningLayoutObserverKey.self] = newValue }
+    }
+}
+
+struct CompactWarningRow: View {
+    @Environment(\.compactWarningHideFrameObserver) private var hideFrameObserver
+    @Environment(\.compactWarningLayoutObserver) private var layoutObserver
+    let text: String
+    let isActive: Bool
+    let accessibilityLabel: String
+    var alignsWithAction: Bool = true
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            ActivityIndicator(isActive: isActive)
+                .background {
+                    if layoutObserver != nil {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: CompactWarningLayoutFramesKey.self,
+                                value: CompactWarningLayoutFrames(indicator: geometry.frame(in: .named("compact-warning-row"))))
+                        }
+                    }
+                }
+                .padding(.top, 1)
+            TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: .secondaryLabelColor)
+                .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)
+                .background {
+                    if layoutObserver != nil {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: CompactWarningLayoutFramesKey.self,
+                                value: CompactWarningLayoutFrames(text: geometry.frame(in: .named("compact-warning-row"))))
+                        }
+                    }
+                }
+            Spacer(minLength: 0)
+            Button(tr("Скрыть", "Hide"), action: dismiss)
+                .controlSize(.large)
+                .accessibilityLabel(accessibilityLabel)
+                .fixedSize()
+                .background {
+                    if hideFrameObserver != nil {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: CompactWarningHideFrameKey.self,
+                                value: geometry.frame(in: .global))
+                        }
+                    }
+                }
+                .onPreferenceChange(CompactWarningHideFrameKey.self) { frame in
+                    if frame != .zero { hideFrameObserver?(frame) }
+                }
+                .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
+        }
+        .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
+        .coordinateSpace(name: "compact-warning-row")
+        .onPreferenceChange(CompactWarningLayoutFramesKey.self) { frames in
+            if let indicator = frames.indicator, let text = frames.text {
+                layoutObserver?(indicator, text)
+            }
+        }
+    }
+}
+
 struct LoopWarningView: View {
     @EnvironmentObject private var store: TaskStore
     let task: MonitoredTask
@@ -359,28 +460,26 @@ struct LoopWarningView: View {
 
     var body: some View {
         if let warning = task.loopWarning {
-            HStack(alignment: .top, spacing: compact ? 6 : 8) {
-                if compact {
-                    ActivityIndicator(isActive: task.isActive && !task.isUnconfirmed)
-                        .padding(.top, 1)
-                    TruncatingText(text: warning.description, font: .systemFont(ofSize: 11.5),
-                                   color: .secondaryLabelColor)
-                        .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)
-                } else {
+            let label = tr("Скрыть предупреждение о возможном цикле для задачи: \(task.title)",
+                           "Hide possible loop warning for task: \(task.title)")
+            if compact {
+                CompactWarningRow(text: warning.description, isActive: task.isActive && !task.isUnconfirmed,
+                                  accessibilityLabel: label, dismiss: { store.dismissLoop(for: task.id) })
+            } else {
+                HStack(alignment: .top, spacing: 8) {
                     Text(warning.description)
                         .font(.system(size: 12))
                         .foregroundStyle(MonitorTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(tr("Скрыть", "Hide")) { store.dismissLoop(for: task.id) }
+                        .controlSize(.large)
+                        .accessibilityLabel(label)
                 }
-                Spacer(minLength: 0)
-                Button(tr("Скрыть", "Hide")) { store.dismissLoop(for: task.id) }
-                    .controlSize(.large)
-                    .accessibilityLabel(tr("Скрыть предупреждение о возможном цикле для задачи: \(task.title)", "Hide possible loop warning for task: \(task.title)"))
             }
         }
     }
 }
-
 private struct StepMark: View {
     let status: StepStatus
 

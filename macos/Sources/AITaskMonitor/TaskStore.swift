@@ -136,6 +136,11 @@ struct CodexTerminalGuard {
     }
 }
 
+struct CompactSourceWarningKey: Equatable {
+    let unavailable: [TaskProvider]
+    let partial: [TaskProvider]
+}
+
 @MainActor
 final class TaskStore: ObservableObject {
     private static let sourcePollInterval: TimeInterval = 2
@@ -223,7 +228,11 @@ final class TaskStore: ObservableObject {
     @Published private(set) var codexCloudEnabled = false
     @Published private(set) var codexCloudFailed = false
     @Published private(set) var codexCloudPartial = false
-    @Published private(set) var unavailableSources: [TaskProvider] = []
+    @Published private(set) var unavailableSources: [TaskProvider] = [] {
+        didSet { refreshCompactSourceWarningRevision() }
+    }
+    @Published private(set) var compactSourceWarningRevision: UInt64 = 0
+    private var lastCompactSourceWarningKey: CompactSourceWarningKey?
     @Published private(set) var codexPartiallyUnavailable = false
     @Published var showsJournal = false
     @Published private(set) var diagnosticSettings = DiagnosticSettings()
@@ -268,7 +277,7 @@ final class TaskStore: ObservableObject {
     private var claudeReadGeneration: UInt64 = 0
     private var claudeHasCompletedRead = false
     private var claudeSourceUnavailable = false
-    private var claudeActualReadFailure = false
+    private var claudeActualReadFailure = false { didSet { refreshCompactSourceWarningRevision() } }
     private let diagnosticWorker: DiagnosticWorker?
     private let claudeRetentionWorker: ClaudeRetentionWorker?
     private let externalProvidersEnabled: Bool
@@ -338,7 +347,7 @@ final class TaskStore: ObservableObject {
     // Reconnection does not prove that a rejected event's task has ended.
     private var externalCapacityUnattributed: Set<TaskProvider> = []
     private var externalCapacityScopes: [TaskProvider: Set<String>] = [:]
-    private var partialExternalSources: Set<TaskProvider> = []
+    private var partialExternalSources: Set<TaskProvider> = [] { didSet { refreshCompactSourceWarningRevision() } }
     private let maximumExternalScopeWarnings = 256
     private var externalRuntime: ExternalProviderRuntime?
     private var externalV2Runtime: ExternalProviderV2Runtime?
@@ -1073,6 +1082,22 @@ final class TaskStore: ObservableObject {
     }
     var unavailableMessage: String { sourceUnavailableMessage() }
     var compactUnavailableMessage: String { sourceUnavailableMessage() }
+
+    var compactSourceWarningKey: CompactSourceWarningKey? {
+        let errors = Set(unavailableSources.filter { $0 != .claude || claudeActualReadFailure })
+        guard !errors.isEmpty else { return nil }
+        let partial = errors.intersection(partialExternalSources)
+        return CompactSourceWarningKey(
+            unavailable: errors.subtracting(partial).sorted { $0.rawValue < $1.rawValue },
+            partial: partial.sorted { $0.rawValue < $1.rawValue })
+    }
+
+    private func refreshCompactSourceWarningRevision() {
+        let key = compactSourceWarningKey
+        guard key != lastCompactSourceWarningKey else { return }
+        lastCompactSourceWarningKey = key
+        compactSourceWarningRevision &+= 1
+    }
 
     var compactEmptyMessage: String {
         let warning = compactUnavailableMessage
@@ -2023,6 +2048,23 @@ final class TaskStore: ObservableObject {
     func testReplacePreviewTasks(_ updated: [MonitoredTask]) {
         precondition(diagnosticWorker == nil)
         tasks = updated
+    }
+
+    func testSeedLoopDetector(_ detector: LoopDetector, taskID: String) {
+        precondition(diagnosticWorker == nil && detector.warning != nil)
+        loopDetectors[taskID] = detector
+    }
+
+    func testSeedClaudeLoopTracker(_ tracker: ClaudeLoopTracker, sessionID: String) {
+        precondition(diagnosticWorker == nil && tracker.warning != nil)
+        claudeLoopDetectors[sessionID] = tracker
+    }
+
+    func testLoopWarning(taskID: String) -> LoopWarning? {
+        if taskID.hasPrefix("claude:") {
+            return claudeLoopDetectors[String(taskID.dropFirst(7))]?.warning
+        }
+        return loopDetectors[taskID]?.warning
     }
 
     func testSetCompactSnapshot(_ snapshot: CodexTaskSnapshot) {

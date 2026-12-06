@@ -66,9 +66,12 @@ final class CompactWindowLayoutTests: XCTestCase {
         let store = TaskStore(previewTasks: [])
         store.isCompact = true
         var dotsFrame: CGRect?
+        var hideFrame: CGRect?
         let observer: (CGRect) -> Void = { dotsFrame = $0 }
+        let hideObserver: (CGRect) -> Void = { hideFrame = $0 }
         let host = NSHostingView(rootView: RootView().environmentObject(store)
-            .environment(\.compactDotsFrameObserver, observer))
+            .environment(\.compactDotsFrameObserver, observer)
+            .environment(\.compactWarningHideFrameObserver, hideObserver))
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 149),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -133,12 +136,19 @@ final class CompactWindowLayoutTests: XCTestCase {
                     host.layoutSubtreeIfNeeded()
                     XCTAssertEqual(detailField.accessibilityHelp(), warning.description,
                                    "The truncated warning must expose its complete text")
-                    let label = tr("Скрыть предупреждение о возможном цикле для задачи: \(selected.title)",
-                                   "Hide possible loop warning for task: \(selected.title)")
-                    let hide = try XCTUnwrap(descendants(host).compactMap { $0 as? NSButton }
-                        .first { $0.accessibilityLabel() == label || $0.title == tr("Скрыть", "Hide") })
-                    XCTAssertGreaterThanOrEqual(hide.visibleRect.height, hide.bounds.height - 1, "The hide button must stay fully visible")
-                    hide.performClick(nil)
+                    let hide = try XCTUnwrap(hideFrame)
+                    XCTAssertGreaterThan(hide.height, 0)
+                    XCTAssertGreaterThanOrEqual(hide.minY, 0)
+                    XCTAssertLessThanOrEqual(hide.maxY, host.bounds.height + 1)
+                    let y = host.isFlipped ? hide.midY : host.bounds.maxY - hide.midY
+                    let point = host.convert(NSPoint(x: hide.midX, y: y), to: nil)
+                    func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+                        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+                    }
+                    window.sendEvent(try mouse(.leftMouseDown))
+                    window.sendEvent(try mouse(.leftMouseUp))
                     RunLoop.current.run(until: Date().addingTimeInterval(0.7))
                     XCTAssertNil(store.tasks.first { $0.id == selected.id }?.loopWarning)
                     XCTAssertTrue(descendants(host).compactMap { $0 as? TruncatingTextField }

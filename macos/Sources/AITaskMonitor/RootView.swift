@@ -25,6 +25,14 @@ private struct CompactDotsFrameObserverKey: EnvironmentKey {
     static var defaultValue: ((CGRect) -> Void)? = nil
 }
 
+private struct CompactEmptyMessageObserverKey: EnvironmentKey {
+    static var defaultValue: ((String) -> Void)? = nil
+}
+
+private enum CompactScrollTarget: Hashable {
+    case top
+}
+
 extension EnvironmentValues {
     var settingsIconSizeObserver: ((CGSize) -> Void)? {
         get { self[SettingsIconSizeObserverKey.self] }
@@ -33,6 +41,11 @@ extension EnvironmentValues {
     var compactDotsFrameObserver: ((CGRect) -> Void)? {
         get { self[CompactDotsFrameObserverKey.self] }
         set { self[CompactDotsFrameObserverKey.self] = newValue }
+    }
+
+    var compactEmptyMessageObserver: ((String) -> Void)? {
+        get { self[CompactEmptyMessageObserverKey.self] }
+        set { self[CompactEmptyMessageObserverKey.self] = newValue }
     }
 }
 
@@ -43,20 +56,31 @@ struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.settingsIconSizeObserver) private var settingsIconSizeObserver
     @Environment(\.compactDotsFrameObserver) private var compactDotsFrameObserver
+    @Environment(\.compactEmptyMessageObserver) private var compactEmptyMessageObserver
     @State private var compactScreenHeight: CGFloat = 0
+    @State private var dismissedCompactSourceWarning: UInt64?
 
     var body: some View {
         VStack(spacing: 0) {
             titleBar
             if store.isCompact {
-                VStack(spacing: 0) {
-                    ScrollView(.vertical) {
-                        compactContent
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .scrollIndicators(.hidden)
-                    compactDots
+                ScrollViewReader { proxy in
+                    VStack(spacing: 0) {
+                        ScrollView(.vertical) {
+                            compactContent
+                                .fixedSize(horizontal: false, vertical: true)
+                                .id(CompactScrollTarget.top)
+                        }
+                        .scrollIndicators(.hidden)
+                        compactDots { target in
+                            let previous = store.compactSelectedIndex
+                            store.selectCompactTask(dot: target)
+                            if store.compactSelectedIndex != previous {
+                                proxy.scrollTo(CompactScrollTarget.top, anchor: .top)
+                            }
+                        }
                         .padding(.bottom, 16)
+                    }
                 }
             }
             else if store.showsJournal { JournalView() }
@@ -75,6 +99,9 @@ struct RootView: View {
         .background(WindowConfigurator(isCompact: store.isCompact, compactHeight: compactHeight) { height in
             if height > 0 && abs(compactScreenHeight - height) > 0.5 { compactScreenHeight = height }
         })
+        .onChange(of: store.compactSourceWarningRevision) { revision in
+            if revision != dismissedCompactSourceWarning { dismissedCompactSourceWarning = nil }
+        }
         .preferredColorScheme(preferredScheme)
         .environment(\.locale, Locale(identifier: AppLanguage.resolve(AppLanguage(rawValue: languageRaw) ?? .system, preferredLanguages: Locale.preferredLanguages).rawValue))
     }
@@ -214,10 +241,25 @@ struct RootView: View {
     private var compactContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             if store.compactTasks.isEmpty {
-                Text(store.compactEmptyMessage)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(MonitorTheme.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
+                if let sourceWarning = visibleCompactSourceWarning {
+                    CompactWarningRow(text: sourceWarning.text, isActive: false,
+                                      accessibilityLabel: tr("Скрыть предупреждение источника", "Hide source warning"),
+                                      alignsWithAction: false,
+                                      dismiss: {
+                                          if store.compactSourceWarningRevision == sourceWarning.revision {
+                                              dismissedCompactSourceWarning = sourceWarning.revision
+                                          }
+                                      })
+                } else {
+                    let message = store.compactUnavailableMessage.isEmpty
+                        ? store.compactEmptyMessage : tr("Нет отображаемых задач", "No tasks to display")
+                    Text(message)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(MonitorTheme.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .onAppear { compactEmptyMessageObserver?(message) }
+                        .onChange(of: message) { value in compactEmptyMessageObserver?(value) }
+                }
             } else {
                 let compactTasks = store.compactTasks
                 let index = min(store.compactSelectedIndex, compactTasks.count - 1)
@@ -230,24 +272,19 @@ struct RootView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if !store.compactUnavailableMessage.isEmpty {
-                    Text(store.compactUnavailableMessage)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(MonitorTheme.secondary)
-                        .lineLimit(2)
-                }
+
             }
         }
         .padding(.horizontal, 18)
     }
 
-    private var compactDots: some View {
+    private func compactDots(onSelection: @escaping (CompactTaskDot) -> Void) -> some View {
         Group {
             if store.compactTasks.count > 1 {
                 let index = min(store.compactSelectedIndex, store.compactTasks.count - 1)
                 HStack(spacing: 7) {
                     ForEach(Array(store.compactDots.enumerated()), id: \.element.id) { item, target in
-                        Button { store.selectCompactTask(dot: target) } label: {
+                        Button { onSelection(target) } label: {
                             Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted).frame(width: 6, height: 6)
                         }
                         .buttonStyle(.plain)
@@ -312,12 +349,22 @@ struct RootView: View {
                             }
                         }
                     }
+                    let detailTop: CGFloat = task.compactExtraAgentStepLabel == nil ? 2 : 0
                     if task.loopWarning != nil {
                         LoopWarningView(task: task, compact: true)
-                            .padding(.top, 2)
+                            .padding(.top, detailTop)
+                    } else if let sourceWarning = visibleCompactSourceWarning {
+                        CompactWarningRow(text: sourceWarning.text, isActive: task.isActive && !task.isUnconfirmed,
+                                          accessibilityLabel: tr("Скрыть предупреждение источника", "Hide source warning"),
+                                          dismiss: {
+                                              if store.compactSourceWarningRevision == sourceWarning.revision {
+                                                  dismissedCompactSourceWarning = sourceWarning.revision
+                                              }
+                                          })
+                            .padding(.top, detailTop)
                     } else if !task.displayedActivity.isEmpty {
                         ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 11.5)
-                            .padding(.top, 2)
+                            .padding(.top, detailTop)
                     }
                 }
                 if let planNote = task.planStatusNote {
@@ -326,6 +373,14 @@ struct RootView: View {
                 }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var visibleCompactSourceWarning: (text: String, revision: UInt64)? {
+        guard store.compactSourceWarningKey != nil,
+              store.compactSourceWarningRevision != dismissedCompactSourceWarning else { return nil }
+        let message = store.compactUnavailableMessage
+        guard !message.isEmpty else { return nil }
+        return (message, store.compactSourceWarningRevision)
     }
 
     private var preferredScheme: ColorScheme? {
