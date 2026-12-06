@@ -333,17 +333,17 @@ try{
   (Localized-TaskActivity $observed) -ceq '') 'A past action was shown as current.'
  Require ((Source-WarningText @('Codex') @() @() $true) -ceq '' -and
   (Source-WarningText @('Codex') @() @('Codex') $false) -ceq 'Часть данных недоступна: Codex') 'Codex coverage and read failures were conflated in Russian.'
- Require ((Source-WarningText @('Codex') @() @('Codex') $false $true) -ceq '' -and
+ Require ((Source-WarningText @('Codex') @() @('Codex') $false $true) -ceq 'Часть данных недоступна: Codex' -and
   (Source-WarningText @('Codex') @() @() $true $true) -ceq '' -and
-  (Source-WarningText @('Codex') @() @() $false $true) -ceq 'Нет данных от Codex') 'Compact mode hid a different Codex warning or retained its partial-data warning.'
- Require ((Source-WarningText @('Codex','DeepSeek Harness') @() @('Codex','DeepSeek Harness') $false $true) -ceq 'Часть данных недоступна: DeepSeek Harness' -and
+  (Source-WarningText @('Codex') @() @() $false $true) -ceq 'Нет данных от Codex') 'Compact mode did not distinguish real Codex source failures from a coverage limitation.'
+ Require ((Source-WarningText @('Codex','DeepSeek Harness') @() @('Codex','DeepSeek Harness') $false $true) -ceq 'Часть данных недоступна: Codex, DeepSeek Harness' -and
   (Source-WarningText @('Codex','DeepSeek Harness') @() @('Codex','DeepSeek Harness') $false) -ceq 'Часть данных недоступна: Codex, DeepSeek Harness') 'Compact filtering changed another source or the expanded warning.'
  $script:resolvedLanguage='en'
  Require ((Localized-CompactTaskActivity $observed) -ceq '') 'An old action was shown as current.'
  Require ((Source-WarningText @('Codex') @() @() $true) -ceq '' -and
   (Source-WarningText @('Codex') @() @('Codex') $false) -ceq 'Some data is unavailable: Codex') 'Codex coverage and read failures were conflated in English.'
- Require ((Source-WarningText @('Codex') @() @('Codex') $false $true) -ceq '' -and
-  (Source-WarningText @('Codex','DeepSeek Harness') @() @('Codex','DeepSeek Harness') $false $true) -ceq 'Some data is unavailable: DeepSeek Harness') 'Compact source filtering differs in English.'
+ Require ((Source-WarningText @('Codex') @() @('Codex') $false $true) -ceq 'Some data is unavailable: Codex' -and
+  (Source-WarningText @('Codex','DeepSeek Harness') @() @('Codex','DeepSeek Harness') $false $true) -ceq 'Some data is unavailable: Codex, DeepSeek Harness') 'Compact source failures differ in English.'
  $script:resolvedLanguage='ru'
  $originalHome=$codexHome;$originalIndex=$sessionIndex
  try{

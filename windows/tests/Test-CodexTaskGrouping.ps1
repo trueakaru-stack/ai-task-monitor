@@ -1,4 +1,4 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
 $prefix=[byte[]]::new(3)
 $stream=[IO.File]::OpenRead($source)
@@ -6,7 +6,7 @@ try{$read=$stream.Read($prefix,0,3)}finally{$stream.Dispose()}
 if($read -ne 3 -or $prefix[0] -ne 0xef -or $prefix[1] -ne 0xbb -or $prefix[2] -ne 0xbf){throw 'Windows PowerShell source must retain its UTF-8 BOM.'}
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source did not parse.'}
-$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Loop-VisualFingerprint','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-Height','Task-VisualActive','Get-LoopWarning','Source-WarningGroups','Source-WarningText','Compact-SourceWarningKey','Source-EmptyText')
+$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Loop-VisualFingerprint','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-Height','Task-VisualActive','Get-LoopWarning','Get-TaskOrAgentLoopWarning','Source-WarningGroups','Source-WarningText','Source-EmptyText')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
@@ -90,16 +90,27 @@ $script:diagnosticRuntime.LoopStates['codex:agent-fingerprint']=$warningA
 $warningAgentFingerprint=Related-AgentFingerprint $fingerprintParent
 $script:diagnosticRuntime.LoopStates['codex:agent-fingerprint']=$warningB
 Require ((Related-AgentFingerprint $fingerprintParent) -cne $warningAgentFingerprint) 'A new agent warning did not invalidate its display fingerprint.'
+$secondFingerprintAgent=Task 'agent-second' 'Second agent' $true
+$fingerprintParent.RelatedAgents=@($secondFingerprintAgent,$fingerprintAgent)
+$script:diagnosticRuntime.LoopStates['codex:agent-fingerprint']=$warningA
+$script:diagnosticRuntime.LoopStates['codex:agent-second']=$warningB
+Require ([object]::ReferenceEquals((Get-TaskOrAgentLoopWarning $fingerprintParent),$warningA)) 'A child-only loop did not reach the parent task or used an unstable agent order.'
+$fingerprintParent.RelatedAgents=@($fingerprintAgent,$secondFingerprintAgent)
+Require ([object]::ReferenceEquals((Get-TaskOrAgentLoopWarning $fingerprintParent),$warningA)) 'Reordering agents changed the selected compact warning.'
+$warningA.Warning=$false
+Require ([object]::ReferenceEquals((Get-TaskOrAgentLoopWarning $fingerprintParent),$warningB)) 'Resolving one child warning hid the remaining one.'
+$rootWarning=$warningA.PSObject.Copy();$rootWarning.Warning=$true;$rootWarning.WarningId='cccccccccccccccccccccccccccccccc'
+$script:diagnosticRuntime.LoopStates['codex:'+$fingerprintParent.Id]=$rootWarning
+Require ([object]::ReferenceEquals((Get-TaskOrAgentLoopWarning $fingerprintParent),$rootWarning)) 'The task warning did not retain priority over child warnings.'
 $script:diagnosticRuntime=$null
 $unconfirmed=-join @(1057,1090,1072,1090,1091,1089,32,1085,1077,32,1087,1086,1076,1090,1074,1077,1088,1078,1076,1105,1085|ForEach-Object {[char]$_})
 $started=[PSCustomObject]@{Active=$false;Paused=$false;Status=$unconfirmed;StartKey='turn:started'}
 $notStarted=[PSCustomObject]@{Active=$false;Paused=$false;Status=$unconfirmed;StartKey=''}
 Require ((Task-VisualActive $started) -and -not (Task-VisualActive $notStarted)) 'A started and an unobserved task were not distinguished.'
 Require ((Source-WarningText @('Codex') @() @() $true) -ceq '' -and (Source-WarningText @('Codex') @() @('Codex') $false)) 'An ordinary coverage limitation or a real read error was misreported.'
-$sourceKey=Compact-SourceWarningKey @('DeepSeek Harness','OpenCode') @('OpenCode') @('DeepSeek Harness') $false
-$reorderedKey=Compact-SourceWarningKey @('OpenCode','DeepSeek Harness') @('OpenCode') @('DeepSeek Harness') $false
-$changedKey=Compact-SourceWarningKey @('DeepSeek Harness','OpenCode') @() @('DeepSeek Harness') $false
-Require ($sourceKey -and $sourceKey -ceq $reorderedKey -and $sourceKey -cne $changedKey -and -not (Compact-SourceWarningKey @() @() @() $false)) 'Compact warning identity changed with ordering or missed a real source-state change.'
+$codexReadFailure=Source-WarningGroups @('Codex') @() @('Codex') $false $true
+$codexCoverage=Source-WarningGroups @('Codex') @() @() $true $true
+Require (@($codexReadFailure.Data) -ccontains 'Codex' -and @($codexCoverage.Full).Count -eq 0 -and @($codexCoverage.Data).Count -eq 0) 'Compact mode hid an actual Codex read failure or displayed a generic coverage limitation.'
 $neutral=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0J3QtdGCINC+0YLQvtCx0YDQsNC20LDQtdC80YvRhSDQt9Cw0LTQsNGH'))
 $confirmedEmpty=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0JDQutGC0LjQstC90YvRhSDQt9Cw0LTQsNGHINGB0LXQudGH0LDRgSDQvdC10YI='))
 Require ((Source-EmptyText $true) -ceq $neutral -and (Source-EmptyText $false) -ceq $confirmedEmpty) 'A limited-coverage empty list made an unverified empty-state claim.'

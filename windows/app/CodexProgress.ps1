@@ -740,8 +740,6 @@ $script:sourceWorkerError = $false
 $script:sourceSnapshotSelectionRevision = [long]0
 $script:compactShowProviderLabels = $false
 $script:compactScrollTaskId = ''
-$script:compactDismissedSourceWarning = ''
-$script:compactDismissedWorkerError = $false
 $script:compactWorkerError = $false
 $script:previewCompactSourceFailure = $false
 $script:taskPriority = @{}
@@ -826,7 +824,7 @@ try{
  $script:codexCloudController=New-CodexCloudController
  $script:codexCloudModulesAvailable=$true
 }catch{}
-$script:currentVersion='0.2.15'
+$script:currentVersion='0.2.16'
 $script:availableUpdate=$null
 $script:dismissedUpdate=''
 $script:updateRequest=$null
@@ -2444,9 +2442,9 @@ function Apply-Theme([string]$mode,[bool]$persist) {
  $resolved=if($mode -eq "system"){Windows-Theme}else{$mode}
  $script:themeMode=$mode; $script:resolvedTheme=$resolved
  if($resolved -eq "light"){
-  $script:palette=@{Surface="#F6F6F6";Raised="#FFFFFF";TooltipSurface="#ECECEC";TooltipBorder="#CDCDCD";Border="#D7D7D7";Primary="#1F1F1F";Secondary="#575757";Muted="#707070";Hover="#EAEAEA";Pressed="#DFDFDF";Divider="#E2E2E2";Track="#D8D8D8";Scroll="#B3B3B3";ScrollHover="#8F8F8F";CardBorder="#DADADA";Activity="#707070";Done="#707070";Pending="#4F4F4F"}
+  $script:palette=@{Surface="#F6F6F6";Raised="#FFFFFF";TooltipSurface="#ECECEC";TooltipBorder="#CDCDCD";Border="#D7D7D7";Primary="#1F1F1F";Secondary="#575757";Muted="#707070";Hover="#EAEAEA";Pressed="#DFDFDF";Divider="#E2E2E2";Track="#D8D8D8";Scroll="#B3B3B3";ScrollHover="#8F8F8F";CardBorder="#DADADA";Activity="#707070";Done="#707070";Pending="#4F4F4F";Critical="#C42B1C"}
  }else{
-  $script:palette=@{Surface="#202020";Raised="#282828";TooltipSurface="#171717";TooltipBorder="#3D3D3D";Border="#414141";Primary="#F1F1F1";Secondary="#ACACAC";Muted="#989898";Hover="#333333";Pressed="#3B3B3B";Divider="#343434";Track="#3A3A3A";Scroll="#555555";ScrollHover="#747474";CardBorder="#474747";Activity="#989898";Done="#989898";Pending="#B8B8B8"}
+  $script:palette=@{Surface="#202020";Raised="#282828";TooltipSurface="#171717";TooltipBorder="#3D3D3D";Border="#414141";Primary="#F1F1F1";Secondary="#ACACAC";Muted="#989898";Hover="#333333";Pressed="#3B3B3B";Divider="#343434";Track="#3A3A3A";Scroll="#555555";ScrollHover="#747474";CardBorder="#474747";Activity="#989898";Done="#989898";Pending="#B8B8B8";Critical="#FF99A4"}
  }
  $resources=@{Surface=$script:palette.Surface;SurfaceRaised=$script:palette.Raised;TooltipSurface=$script:palette.TooltipSurface;TooltipBorder=$script:palette.TooltipBorder;Border=$script:palette.Border;TextPrimary=$script:palette.Primary;TextSecondary=$script:palette.Secondary;TextMuted=$script:palette.Muted;SurfaceHover=$script:palette.Hover;SurfacePressed=$script:palette.Pressed;Divider=$script:palette.Divider;Track=$script:palette.Track;ScrollThumbBrush=$script:palette.Scroll;ScrollThumbHoverBrush=$script:palette.ScrollHover}
  foreach($key in $resources.Keys){$window.Resources[$key]=Brush $resources[$key]}
@@ -4896,62 +4894,63 @@ function Try-DismissClaudeLoop([string]$id,[string]$warningId) {
  return $true
 }
 
-function Add-LoopWarning($container,$task,[bool]$compact) {
- $loop=Get-LoopWarning $task
+function Loop-WarningMessage($loop) {
+ if($script:resolvedLanguage -eq 'en'){return "Possible loop: one command failed with the same code at least $($loop.Threshold) times in $($loop.WindowMinutes) min."}
+ return "Возможный цикл: одна команда завершилась с одинаковым кодом ошибки не менее $($loop.Threshold) раз за $($loop.WindowMinutes) мин."
+}
+
+function Get-TaskOrAgentLoopWarning($task) {
+ $rootLoop=Get-LoopWarning $task
+ if($null -ne $rootLoop){return $rootLoop}
+ $agentLoops=New-Object 'Collections.Generic.SortedDictionary[string,object]' ([StringComparer]::Ordinal)
+ foreach($agent in @(Prop $task 'RelatedAgents' @())){
+  $id=[string](Prop $agent 'Id' '');$provider=[string](Prop $agent 'Provider' '')
+  if(-not $id -or -not $provider){continue}
+  $loop=Get-LoopWarning $agent;$key=$provider+':'+$id
+  if($null -ne $loop -and -not $agentLoops.ContainsKey($key)){$agentLoops.Add($key,$loop)}
+ }
+ foreach($loop in $agentLoops.Values){return $loop}
+ return $null
+}
+
+function New-LoopWarningIcon([string]$automationId) {
+ $icon=New-Object Windows.Controls.TextBlock
+ $icon.Width=16;$icon.Height=16;$icon.FontSize=16
+ $icon.FontFamily=New-Object Windows.Media.FontFamily('Segoe Fluent Icons')
+ $icon.Text=[char]0xE783;$icon.Foreground=Brush $script:palette.Critical
+ $icon.VerticalAlignment='Center';$icon.HorizontalAlignment='Left';$icon.IsHitTestVisible=$false
+ [Windows.Automation.AutomationProperties]::SetAutomationId($icon,$automationId)
+ return $icon
+}
+
+function Add-LoopWarning($container,$loop,[bool]$compact) {
  if($null -eq $loop){return}
- $row=New-Object Windows.Controls.Grid
- $row.Margin=$(if($compact){New-Object Windows.Thickness(0)}else{New-Object Windows.Thickness(0,8,0,0)})
- $messageColumn=New-Object Windows.Controls.ColumnDefinition; $messageColumn.Width=New-Object Windows.GridLength(1,"Star")
- $actionColumn=New-Object Windows.Controls.ColumnDefinition; $actionColumn.Width=[Windows.GridLength]::Auto
- $row.ColumnDefinitions.Add($messageColumn);$row.ColumnDefinitions.Add($actionColumn)
- $message=if($script:resolvedLanguage -eq 'en'){"Possible loop: one command failed with the same code at least $($loop.Threshold) times in $($loop.WindowMinutes) min."}else{"Возможный цикл: одна команда завершилась с одинаковым кодом ошибки не менее $($loop.Threshold) раз за $($loop.WindowMinutes) мин."}
+ $message=Loop-WarningMessage $loop
  $label=Text $message $(if($compact){11.5}else{12}) $script:palette.Secondary
  if($compact){
   $label.TextWrapping='NoWrap';$label.TextTrimming='CharacterEllipsis';$label.VerticalAlignment='Center'
   Add-ConditionalHint $label $message 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($label,'compact-loop-warning')
- }else{$label.TextWrapping='Wrap'}
- $label.Margin=New-Object Windows.Thickness(0,0,8,0)
+  $row=New-Object Windows.Controls.Grid;$row.Height=28;$row.Children.Add($label)|Out-Null
+  $container.Children.Add($row)|Out-Null
+ }else{$container.Children.Add($label)|Out-Null}
  [Windows.Automation.AutomationProperties]::SetName($label,$message)
- $dismiss=New-Object Windows.Controls.Button; $dismiss.Content=Tr "Скрыть"; $dismiss.Style=$window.Resources["SourceActionStyle"]; $dismiss.FontSize=11.5
- $dismiss.VerticalAlignment="Top"; $dismiss.Tag=[PSCustomObject]@{Id=[string]$task.Id;Provider=[string]$task.Provider;WarningId=[string](Prop $loop 'WarningId' '')}; $dismiss.FocusVisualStyle=$window.Resources["KeyboardFocusStyle"]
- if($compact){[Windows.Automation.AutomationProperties]::SetAutomationId($dismiss,'compact-loop-dismiss')}
- $dismissName=if($script:resolvedLanguage -eq 'en'){'Hide possible loop warning for task: '}else{'Скрыть предупреждение о возможном цикле для задачи: '}
- [Windows.Automation.AutomationProperties]::SetName($dismiss,$dismissName+(Localized-TaskTitle $task))
- $dismiss.Add_Click({param($sender,$eventArgs)
-  $id=[string]$sender.Tag.Id;$provider=[string]$sender.Tag.Provider
-  if($PreviewActiveTasks -ge 0 -and $provider -eq 'codex' -and $id -eq "preview-0"){$script:previewLoopDismissed=$true}
-  elseif($provider -eq 'claude'){
-   [void](Try-DismissClaudeLoop $id ([string]$sender.Tag.WarningId))
-  }elseif($provider -eq 'codex'){
-   [void](Try-DismissCodexLoop ('codex:'+$id) ([string]$sender.Tag.WarningId))
-  }
-  $script:fingerprint="";Update-View
- })
- [Windows.Controls.Grid]::SetColumn($dismiss,1);$row.Children.Add($label)|Out-Null;$row.Children.Add($dismiss)|Out-Null
- $container.Children.Add($row)|Out-Null
 }
 
-function Add-CompactSourceWarning($container,[string]$message,[string]$warningKey,[bool]$emptyState=$false) {
+function Add-CompactSourceWarning($container,[string]$message,[bool]$emptyState=$false) {
  $row=New-Object Windows.Controls.Grid
- $messageColumn=New-Object Windows.Controls.ColumnDefinition;$messageColumn.Width=New-Object Windows.GridLength(1,'Star')
- $actionColumn=New-Object Windows.Controls.ColumnDefinition;$actionColumn.Width=[Windows.GridLength]::Auto
- $row.ColumnDefinitions.Add($messageColumn);$row.ColumnDefinitions.Add($actionColumn)
+ $row.Height=28
+ if($emptyState){
+  $iconColumn=New-Object Windows.Controls.ColumnDefinition;$iconColumn.Width=New-Object Windows.GridLength(22);$row.ColumnDefinitions.Add($iconColumn)
+  $icon=New-LoopWarningIcon 'compact-source-icon';$row.Children.Add($icon)|Out-Null
+ }
+ $messageColumn=New-Object Windows.Controls.ColumnDefinition;$messageColumn.Width=New-Object Windows.GridLength(1,'Star');$row.ColumnDefinitions.Add($messageColumn)
  $label=Text $message $(if($emptyState){12.5}else{11.5}) $(if($emptyState){$script:palette.Activity}else{$script:palette.Muted})
- $label.TextWrapping='NoWrap';$label.TextTrimming='CharacterEllipsis';$label.VerticalAlignment='Center';$label.Margin=New-Object Windows.Thickness(0,0,8,0)
+ $label.TextWrapping='NoWrap';$label.TextTrimming='CharacterEllipsis';$label.VerticalAlignment='Center'
  Add-ConditionalHint $label $message 'line'
  [Windows.Automation.AutomationProperties]::SetAutomationId($label,'compact-source-warning')
  [Windows.Automation.AutomationProperties]::SetName($label,$message)
- $dismiss=New-Object Windows.Controls.Button;$dismiss.Content=Tr 'Скрыть';$dismiss.Style=$window.Resources['SourceActionStyle'];$dismiss.FontSize=11.5
- $dismiss.VerticalAlignment='Top';$dismiss.Tag=[PSCustomObject]@{Key=$warningKey};$dismiss.FocusVisualStyle=$window.Resources['KeyboardFocusStyle']
- [Windows.Automation.AutomationProperties]::SetAutomationId($dismiss,'compact-source-dismiss')
- $dismissName=if($script:resolvedLanguage -eq 'en'){'Hide source warning: '}else{'Скрыть предупреждение источника: '}
- [Windows.Automation.AutomationProperties]::SetName($dismiss,$dismissName+$message)
- $dismiss.Add_Click({param($sender,$eventArgs)
-  if([string]$sender.Tag.Key -ceq 'worker-error'){$script:compactDismissedWorkerError=$true}
-  else{$script:compactDismissedSourceWarning=[string]$sender.Tag.Key}
-  $script:fingerprint='';Update-View
- })
- [Windows.Controls.Grid]::SetColumn($dismiss,1);$row.Children.Add($label)|Out-Null;$row.Children.Add($dismiss)|Out-Null
+ if($emptyState){[Windows.Controls.Grid]::SetColumn($label,1)}
+ $row.Children.Add($label)|Out-Null
  $container.Children.Add($row)|Out-Null
 }
 
@@ -4962,7 +4961,7 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
   $empty.Margin=New-Object Windows.Thickness(0,11,0,0); $container.Children.Add($empty)|Out-Null
   return
  }
- $scroll = New-Object Windows.Controls.ScrollViewer; $scroll.Height=110+$(if($null -ne $task){Related-InlineLoopHeight $task}else{0}); $scroll.Margin=New-Object Windows.Thickness(0,11,0,0); $scroll.VerticalScrollBarVisibility='Auto'; $scroll.HorizontalScrollBarVisibility="Disabled"
+ $scroll = New-Object Windows.Controls.ScrollViewer; $scroll.Height=110; $scroll.Margin=New-Object Windows.Thickness(0,11,0,0); $scroll.VerticalScrollBarVisibility='Auto'; $scroll.HorizontalScrollBarVisibility="Disabled"
  [Windows.Automation.AutomationProperties]::SetAutomationId($scroll,'plan-steps-scroll')
  $rail = New-Object Windows.Controls.StackPanel
  $activeIndex=-1; $pendingIndex=-1; $stepIndex=0
@@ -5123,16 +5122,10 @@ function Related-FirstLoopIndex($task) {
  return -1
 }
 
-function Related-InlineLoopHeight($task) {
- if((Related-AgentCountAtStep $task) -and $script:relatedAgentsExpanded.ContainsKey([string](Prop $task 'Id' '')) -and (Related-FirstLoopIndex $task) -ge 0){return 44}
- return 0
-}
-
 function Related-ContentHeight($task) {
  $status=if(Related-AgentStatus $task){20}else{0}
  $id=[string](Prop $task 'Id' '');$count=@(Prop $task 'RelatedAgents' @()).Count
- $warning=(Related-FirstLoopIndex $task) -ge 0
- $list=if($count -gt 0 -and $script:relatedAgentsExpanded.ContainsKey($id) -and -not (Related-AgentCountAtStep $task)){5+$(if($warning){110}else{[Math]::Min(110,$count*22)})}else{0}
+ $list=if($count -gt 0 -and $script:relatedAgentsExpanded.ContainsKey($id) -and -not (Related-AgentCountAtStep $task)){5+[Math]::Min(110,$count*22)}else{0}
  return ($status+$list)
 }
 
@@ -5156,7 +5149,7 @@ function Add-RelatedAgentContent($container,$task,[bool]$compact=$false,[bool]$a
  $agents=@(Prop $task 'RelatedAgents' @())
  if(-not $script:relatedAgentsExpanded.ContainsKey($id) -or $agents.Count -eq 0){return}
  $warningIndex=Related-FirstLoopIndex $task;$hasAgentWarning=$warningIndex -ge 0
- $scroll=New-Object Windows.Controls.ScrollViewer;$scroll.Height=if($hasAgentWarning){110}else{[Math]::Min(110,$agents.Count*22)}
+ $scroll=New-Object Windows.Controls.ScrollViewer;$scroll.Height=[Math]::Min(110,$agents.Count*22)
  $scroll.Margin=if($atActiveStep){New-Object Windows.Thickness(0,0,0,5)}else{New-Object Windows.Thickness(0,5,0,0)}
  $scroll.VerticalScrollBarVisibility=if($agents.Count -gt 5 -or $hasAgentWarning){'Auto'}else{'Hidden'};$scroll.HorizontalScrollBarVisibility='Disabled'
  [Windows.Automation.AutomationProperties]::SetAutomationId($scroll,'related-agent-actions')
@@ -5164,18 +5157,23 @@ function Add-RelatedAgentContent($container,$task,[bool]$compact=$false,[bool]$a
  foreach($agent in $agents){
   $name=[string](Prop $agent 'AgentNickname' '')
   if(-not $name){$name=if($script:resolvedLanguage -eq 'en'){'Agent'}else{'Агент'}}
-  $activity=Related-AgentActivity $agent $compact
+  $agentLoop=Get-LoopWarning $agent
+  $activity=if($null -ne $agentLoop){Loop-WarningMessage $agentLoop}else{Related-AgentActivity $agent $compact}
   $row=New-Object Windows.Controls.Grid;$row.Height=22
   $nameColumn=New-Object Windows.Controls.ColumnDefinition;$nameColumn.Width=[Windows.GridLength]::Auto;$row.ColumnDefinitions.Add($nameColumn)
+  if($null -ne $agentLoop){$iconColumn=New-Object Windows.Controls.ColumnDefinition;$iconColumn.Width=[Windows.GridLength]::Auto;$row.ColumnDefinitions.Add($iconColumn)}
   $activityColumn=New-Object Windows.Controls.ColumnDefinition;$activityColumn.Width=[Windows.GridLength]::new(1,[Windows.GridUnitType]::Star);$row.ColumnDefinitions.Add($activityColumn)
   $nameText=$name
   $nameColor=$script:palette.Primary
   $nameBlock=Text $nameText 12 $nameColor 'SemiBold';$nameBlock.MaxWidth=140;$nameBlock.TextWrapping='NoWrap';$nameBlock.TextTrimming='CharacterEllipsis';$nameBlock.VerticalAlignment='Center'
   Add-ConditionalHint $nameBlock $nameText 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($nameBlock,'related-agent-name');$row.Children.Add($nameBlock)|Out-Null
+  if($null -ne $agentLoop){
+   $agentIcon=New-LoopWarningIcon 'related-agent-loop-icon';$agentIcon.Margin=New-Object Windows.Thickness(3,0,0,0)
+   [Windows.Controls.Grid]::SetColumn($agentIcon,1);$row.Children.Add($agentIcon)|Out-Null
+  }
   $activityBlock=Text $activity 12 $script:palette.Activity;$activityBlock.Margin=New-Object Windows.Thickness(3,0,0,0);$activityBlock.TextWrapping='NoWrap';$activityBlock.TextTrimming='CharacterEllipsis';$activityBlock.VerticalAlignment='Center'
-  [Windows.Controls.Grid]::SetColumn($activityBlock,1);Add-ConditionalHint $activityBlock $activity 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($activityBlock,'related-agent-action');$row.Children.Add($activityBlock)|Out-Null
+  [Windows.Controls.Grid]::SetColumn($activityBlock,$(if($null -ne $agentLoop){2}else{1}));Add-ConditionalHint $activityBlock $activity 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($activityBlock,'related-agent-action');$row.Children.Add($activityBlock)|Out-Null
   $rows.Children.Add($row)|Out-Null
-  Add-LoopWarning $rows $agent $false
  }
  $scroll.Content=$rows
  if($hasAgentWarning){
@@ -5189,8 +5187,9 @@ function Add-RelatedAgentContent($container,$task,[bool]$compact=$false,[bool]$a
 function Add-Card($task) {
  $stepCount=@($task.Steps).Count
  $hideClaudePlanState=([string]$task.Provider -in @("claude","codex") -and (-not [bool](Prop $task "PlanConfirmed" $true) -or [string](Prop $task "Status" "") -eq "Статус не подтверждён"))
- $hasLoopWarning=$null -ne (Get-LoopWarning $task)
- $card=New-Object Windows.Controls.Grid; if($stepCount -gt 0){$card.Height=$(if($script:showProviderLabels){278}else{258})+$(if($hasLoopWarning){64}else{0})+(Related-ContentHeight $task)+(Related-InlineLoopHeight $task)}; $card.Margin=New-Object Windows.Thickness(0,0,0,12)
+ $loop=Get-LoopWarning $task
+ if($null -eq $loop -and -not $script:relatedAgentsExpanded.ContainsKey([string](Prop $task 'Id' ''))){$loop=Get-TaskOrAgentLoopWarning $task}
+ $card=New-Object Windows.Controls.Grid; if($stepCount -gt 0){$card.Height=$(if($script:showProviderLabels){278}else{258})+(Related-ContentHeight $task)}; $card.Margin=New-Object Windows.Thickness(0,0,0,12)
  $cardShape=New-Object Windows.Shapes.Path; $cardShape.Fill=Brush $script:palette.Raised; $cardShape.Stroke=Brush $(if(Task-VisualActive $task){$script:palette.CardBorder}else{$script:palette.Border}); $cardShape.StrokeThickness=1; $cardShape.IsHitTestVisible=$false
  $cardContent=New-Object Windows.Controls.Border; $cardContent.Padding=New-Object Windows.Thickness(16,15,16,14)
  $card.Children.Add($cardShape)|Out-Null; $card.Children.Add($cardContent)|Out-Null
@@ -5202,11 +5201,12 @@ function Add-Card($task) {
  $c1=New-Object Windows.Controls.ColumnDefinition; $c1.Width=New-Object Windows.GridLength(1,"Star"); $c2=New-Object Windows.Controls.ColumnDefinition; $c2.Width=[Windows.GridLength]::Auto; $header.ColumnDefinitions.Add($c1); $header.ColumnDefinitions.Add($c2)
  $titleStack=New-Object Windows.Controls.StackPanel
  $title=New-TaskTitleLine $task 14 $true;$titleStack.Children.Add($title)|Out-Null
- $activityText=Localized-TaskActivity $task; $activity=Text $activityText 12 $script:palette.Activity; $activity.MaxWidth=390; $activity.HorizontalAlignment="Left"; $activity.MaxHeight=34; $activity.TextTrimming="CharacterEllipsis"
+ $activityText=if($null -ne $loop){Loop-WarningMessage $loop}else{Localized-TaskActivity $task}; $activity=Text $activityText 12 $script:palette.Activity; $activity.MaxWidth=390; $activity.HorizontalAlignment="Left"; $activity.MaxHeight=34; $activity.TextTrimming="CharacterEllipsis"
+ if($null -ne $loop){[Windows.Automation.AutomationProperties]::SetAutomationId($activity,'expanded-loop-warning')}
  $activity.Margin=New-Object Windows.Thickness($script:planTextInset,0,0,0)
  $hasRelated=[int](Prop $task 'RelatedAgentCount' 0) -gt 0
  if($hasRelated){
-  [Windows.Automation.AutomationProperties]::SetAutomationId($activity,'related-parent-activity')
+  if($null -eq $loop){[Windows.Automation.AutomationProperties]::SetAutomationId($activity,'related-parent-activity')}
   if($stepCount -gt 0){
    $baseCardHeight=[double]$card.Height
    $activity.Add_SizeChanged(({param($sender,$eventArgs)
@@ -5218,7 +5218,8 @@ function Add-Card($task) {
  if($activityText){Add-ConditionalHint $activity $activityText "wrap"}
  $activityRow=New-Object Windows.Controls.Grid; $activityRow.Margin=if($activityText){New-Object Windows.Thickness(0,5,14,0)}else{New-Object Windows.Thickness(0)}
  $activityMarkColumn=New-Object Windows.Controls.ColumnDefinition; $activityMarkColumn.Width=New-Object Windows.GridLength($script:planMarkerColumnWidth); $activityTextColumn=New-Object Windows.Controls.ColumnDefinition; $activityTextColumn.Width=New-Object Windows.GridLength(1,"Star"); $activityRow.ColumnDefinitions.Add($activityMarkColumn); $activityRow.ColumnDefinitions.Add($activityTextColumn)
- if($activityText){$indicatorHost=New-ActivityIndicatorHost (Task-VisualActive $task);$activityRow.Children.Add($indicatorHost)|Out-Null}
+ if($null -ne $loop){$indicatorHost=New-LoopWarningIcon 'expanded-loop-icon';$indicatorHost.VerticalAlignment='Top';$activityRow.Children.Add($indicatorHost)|Out-Null}
+ elseif($activityText){$indicatorHost=New-ActivityIndicatorHost (Task-VisualActive $task);$activityRow.Children.Add($indicatorHost)|Out-Null}
  [Windows.Controls.Grid]::SetColumn($activity,1);$activityRow.Children.Add($activity)|Out-Null;$titleStack.Children.Add($activityRow)|Out-Null
  if(-not $CompactMode -and $PreviewActiveTasks -ge 0 -and $null -eq $script:previewHintTarget -and $activityText){$script:previewHintTarget=$activity}
  $progressLabel=Progress-Label $task
@@ -5229,7 +5230,6 @@ function Add-Card($task) {
   Add-RelatedAgentContent $relatedDetails $task
   if($relatedDetails.Children.Count -gt 0){$stack.Children.Add($relatedDetails)|Out-Null}
  }
- Add-LoopWarning $stack $task $false
  if(-not $hideClaudePlanState -and $task.ProgressKind -ne "none" -and $null -ne $task.Progress){$bar=New-Object Windows.Controls.ProgressBar; $bar.Maximum=100; $bar.Value=$task.Progress; $bar.Margin=New-Object Windows.Thickness(0,14,0,0); $stack.Children.Add($bar)|Out-Null}
  if($stepCount -gt 0){
   Add-Steps $stack $task.Steps $hideClaudePlanState $task
@@ -5241,7 +5241,7 @@ function Add-Card($task) {
  $cardContent.Child=$stack; $tasksPanel.Children.Add($card)|Out-Null
 }
 
-function Add-CompactTask($task,[string]$sourceWarning='', [string]$sourceWarningKey='') {
+function Add-CompactTask($task,[string]$sourceWarning='') {
  if($script:compactShowProviderLabels){$providerLabel=Text ([string]$task.ProviderName) 10.5 $script:accentHex "SemiBold";$providerLabel.Margin=New-Object Windows.Thickness(0,0,0,2);$compactTasksPanel.Children.Add($providerLabel)|Out-Null}
  $container=New-Object Windows.Controls.Grid; $container.Margin=New-Object Windows.Thickness(0)
  $r1=New-Object Windows.Controls.RowDefinition; $r1.Height=[Windows.GridLength]::Auto
@@ -5263,23 +5263,30 @@ function Add-CompactTask($task,[string]$sourceWarning='', [string]$sourceWarning
  [Windows.Controls.Grid]::SetRow($header,0); $container.Children.Add($header)|Out-Null
 
  $activityText=if($script:compactWorkerError){''}else{Localized-CompactTaskActivity $task}
- $loop=if($script:compactWorkerError){$null}else{Get-LoopWarning $task}
- $hasWarning=($null -ne $loop -or [bool]$sourceWarning)
+ $loop=if($script:compactWorkerError){$null}else{Get-TaskOrAgentLoopWarning $task}
+ $showLoop=($null -ne $loop -and -not $sourceWarning)
+ $hasWarning=($showLoop -or [bool]$sourceWarning)
  $activityRow=New-Object Windows.Controls.Grid; $activityRow.Height=28; $activityRow.Margin=New-Object Windows.Thickness(0,2,0,0)
  $activityMarkColumn=New-Object Windows.Controls.ColumnDefinition; $activityMarkColumn.Width=New-Object Windows.GridLength(22); $activityTextColumn=New-Object Windows.Controls.ColumnDefinition; $activityTextColumn.Width=New-Object Windows.GridLength(1,"Star"); $activityRow.ColumnDefinitions.Add($activityMarkColumn); $activityRow.ColumnDefinitions.Add($activityTextColumn)
- if($activityText -or $hasWarning){
+ if($sourceWarning){
+  $warningIcon=New-LoopWarningIcon 'compact-source-icon'
+  $activityRow.Children.Add($warningIcon)|Out-Null
+ }elseif($showLoop){
+  $warningIcon=New-LoopWarningIcon 'compact-loop-icon'
+  $activityRow.Children.Add($warningIcon)|Out-Null
+ }elseif($activityText -or $hasWarning){
   $indicatorHost=New-ActivityIndicatorHost (Task-VisualActive $task)
   $indicatorHost.Margin=New-Object Windows.Thickness(0,6,0,0)
   $activityRow.Children.Add($indicatorHost)|Out-Null
  }
- if($null -ne $loop){
-  $loopContent=New-Object Windows.Controls.StackPanel
-  Add-LoopWarning $loopContent $task $true
-  [Windows.Controls.Grid]::SetColumn($loopContent,1);$activityRow.Children.Add($loopContent)|Out-Null
- }elseif($sourceWarning){
+ if($sourceWarning){
   $sourceContent=New-Object Windows.Controls.StackPanel
-  Add-CompactSourceWarning $sourceContent $sourceWarning $sourceWarningKey
+  Add-CompactSourceWarning $sourceContent $sourceWarning
   [Windows.Controls.Grid]::SetColumn($sourceContent,1);$activityRow.Children.Add($sourceContent)|Out-Null
+ }elseif($showLoop){
+  $loopContent=New-Object Windows.Controls.StackPanel
+  Add-LoopWarning $loopContent $loop $true
+  [Windows.Controls.Grid]::SetColumn($loopContent,1);$activityRow.Children.Add($loopContent)|Out-Null
  }else{
   $activity=Text $activityText 11.5 $script:palette.Activity; $activity.VerticalAlignment='Center'; $activity.TextWrapping="NoWrap"; $activity.TextTrimming="CharacterEllipsis"; Add-ConditionalHint $activity $activityText "line"; [Windows.Automation.AutomationProperties]::SetName($activity,$activityText)
   [Windows.Automation.AutomationProperties]::SetAutomationId($activity,'compact-task-activity')
@@ -5400,7 +5407,6 @@ function Source-WarningGroups([string[]]$Unavailable,[string[]]$PartialConnectio
  $data=@($Unavailable | Where-Object {$PartialData -ccontains $_})
  $connection=@($Unavailable | Where-Object {$PartialConnection -ccontains $_ -and $data -cnotcontains $_})
  $full=@($Unavailable | Where-Object {$data -cnotcontains $_ -and $connection -cnotcontains $_ -and (-not $coverage -or $_ -cne 'Codex')})
- if($Compact){$data=@($data | Where-Object {$_ -cne 'Codex'})}
  return [PSCustomObject]@{Full=$full;Connection=$connection;Data=$data}
 }
 
@@ -5413,17 +5419,6 @@ function Source-WarningText([string[]]$Unavailable,[string[]]$PartialConnection,
  return ($parts -join '; ')
 }
 
-function Compact-SourceWarningKey([string[]]$Unavailable,[string[]]$PartialConnection,[string[]]$PartialData,[bool]$CodexIncomplete=$false) {
- $groups=Source-WarningGroups $Unavailable $PartialConnection $PartialData $CodexIncomplete $true
- $parts=New-Object 'Collections.Generic.List[string]'
- foreach($category in @('Full','Connection','Data')){
-  $sources=New-Object 'Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal)
-  foreach($source in @($groups.$category)){if($source){[void]$sources.Add([string]$source)}}
-  foreach($source in $sources){$parts.Add($category+':'+$source.Length+':'+$source)}
- }
- return ($parts -join '|')
-}
-
 function Source-EmptyText([bool]$incomplete) {
  if($incomplete){return (Tr 'Нет отображаемых задач')}
  return (Tr 'Активных задач сейчас нет')
@@ -5431,25 +5426,20 @@ function Source-EmptyText([bool]$incomplete) {
 
 function Render-CompactTasks($tasks) {
  $compactTasksPanel.Children.Clear()
- $compactTasks=@(Compact-VisibleTasks $tasks)
+ $compactTasks=@(if(-not $script:compactWorkerError){Compact-VisibleTasks $tasks})
  $script:compactShowProviderLabels=Compact-ShowProviderLabels $compactTasks
  $visibleTasks=@($compactTasks|Select-Object -First 3)
  if($script:compactWorkerError){
-  $warningText=Tr 'Не удалось обновить задачи';$warningKey='worker-error'
-  $visibleWarning=if($script:compactDismissedWorkerError){''}else{$warningText}
+  $warningText=Tr 'Не удалось обновить задачи'
  }else{
-  $script:compactDismissedWorkerError=$false
   $warningText=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete $true
-  $warningKey=Compact-SourceWarningKey $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete
-  if($script:compactDismissedSourceWarning -and $script:compactDismissedSourceWarning -cne $warningKey){$script:compactDismissedSourceWarning=''}
-  $visibleWarning=if($warningText -and $warningKey -cne $script:compactDismissedSourceWarning){$warningText}else{''}
  }
  if($visibleTasks.Count -eq 0){
-  $script:compactTaskId=""
+  if(-not $script:compactWorkerError){$script:compactTaskId=""}
   $hiddenCodexPartial=$script:sourceErrors -ccontains 'Codex' -and $script:sourcePartialData -ccontains 'Codex'
-  if($visibleWarning){
+  if($warningText){
    $emptyWarning=New-Object Windows.Controls.StackPanel;$emptyWarning.Margin=New-Object Windows.Thickness(0,5,0,5)
-   Add-CompactSourceWarning $emptyWarning $visibleWarning $warningKey $true
+   Add-CompactSourceWarning $emptyWarning $warningText $true
    $compactTasksPanel.Children.Add($emptyWarning)|Out-Null
   }else{
    $compactEmpty=Text (Source-EmptyText ((Compact-HasHiddenAgentTasks $tasks) -or $hiddenCodexPartial -or $script:sourceCodexIncomplete -or [bool]$warningText)) 12.5 $script:palette.Activity
@@ -5462,7 +5452,7 @@ function Render-CompactTasks($tasks) {
   $selected=@($visibleTasks|Where-Object {[string]$_.Id -eq $script:compactTaskId}|Select-Object -First 1)
   if($selected.Count -eq 0){$selected=@($visibleTasks[0]);$script:compactTaskId=[string]$visibleTasks[0].Id}
   if($script:compactScrollTaskId -cne [string]$selected[0].Id){$compactContentScroll.ScrollToTop();$script:compactScrollTaskId=[string]$selected[0].Id}
-  Add-CompactTask $selected[0] $visibleWarning $warningKey
+  Add-CompactTask $selected[0] $warningText
   Sync-CompactDots $visibleTasks
  }
  $hiddenCount=[Math]::Max(0,$compactTasks.Count-3)
@@ -6041,6 +6031,17 @@ function Related-AgentFingerprint($task) {
  return ($parts -join '')
 }
 
+function New-SourceWarningRow([string]$message,[Windows.Thickness]$margin) {
+ $row=New-Object Windows.Controls.Grid;$row.Margin=$margin
+ $iconColumn=New-Object Windows.Controls.ColumnDefinition;$iconColumn.Width=New-Object Windows.GridLength(22);$row.ColumnDefinitions.Add($iconColumn)
+ $messageColumn=New-Object Windows.Controls.ColumnDefinition;$messageColumn.Width=New-Object Windows.GridLength(1,'Star');$row.ColumnDefinitions.Add($messageColumn)
+ $icon=New-LoopWarningIcon 'expanded-source-icon';$icon.VerticalAlignment='Top';$row.Children.Add($icon)|Out-Null
+ $label=Text $message 14 $script:palette.Secondary
+ [Windows.Automation.AutomationProperties]::SetAutomationId($label,'expanded-source-warning')
+ [Windows.Controls.Grid]::SetColumn($label,1);$row.Children.Add($label)|Out-Null
+ return $row
+}
+
 function Render-CurrentTasks($tasks,$allTasks) {
  $focusKey='';$focused=[Windows.Input.Keyboard]::FocusedElement
  if($focused -is [Windows.Controls.Button] -and $focused.IsKeyboardFocused -and $null -ne $focused.Tag -and
@@ -6049,7 +6050,7 @@ function Render-CurrentTasks($tasks,$allTasks) {
  }
  $script:relatedAgentButtons=@{};$tasksPanel.Children.Clear()
  $warningText=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete
- if($warningText){$warning=Text $warningText 14 $script:palette.Secondary; $warning.Margin=New-Object Windows.Thickness(4,0,0,12); $tasksPanel.Children.Add($warning)|Out-Null}
+ if($warningText){$warning=New-SourceWarningRow $warningText ([Windows.Thickness]::new(4,0,0,12));$tasksPanel.Children.Add($warning)|Out-Null}
  foreach($task in @($tasks)){Add-Card $task}
  if(@($tasks).Count -eq 0 -and -not $warningText){$empty=Text (Source-EmptyText $script:sourceCodexIncomplete) 14 $script:palette.Secondary; $empty.Margin=New-Object Windows.Thickness(4,24,0,0); $tasksPanel.Children.Add($empty)|Out-Null}
  Render-CompactTasks $allTasks
@@ -6224,9 +6225,9 @@ function Update-View {
   if($script:showingSettings -and -not $claudeRetentionDaysCombo.IsDropDownOpen -and -not $claudeRetentionSizeCombo.IsDropDownOpen){Update-ClaudeRetentionSettings}
   if($script:showingSettings -and -not $loopThresholdCombo.IsDropDownOpen -and -not $loopWindowCombo.IsDropDownOpen){Update-LoopSettings}
  } catch {
+  $providerTabsHost.Visibility='Collapsed'
   $tasksPanel.Children.Clear()
-  $errorText=Text (Tr "Не удалось обновить задачи") 14 $script:palette.Secondary
-  $errorText.Margin=New-Object Windows.Thickness(4,24,0,0)
+  $errorText=New-SourceWarningRow (Tr "Не удалось обновить задачи") ([Windows.Thickness]::new(4,24,0,0))
   $tasksPanel.Children.Add($errorText)|Out-Null
   $script:compactWorkerError=$true;$script:fingerprint=''
   try{Render-CompactTasks $script:lastAllTasks}catch{}
@@ -6559,13 +6560,24 @@ if ($SnapshotFile) {
     $origin=$element.TranslatePoint([Windows.Point]::new(0,0),$window)
     return $origin.Y+$element.ActualHeight/2
    }
-   function Assert-CompactPreviewLine($label,$button,[double]$baseline){
-    $indicator=Find-CompactLayoutElement $compactTasksPanel 'task-activity-indicator'
-    if($null -eq $label -or $null -eq $button -or $null -eq $indicator){throw 'The compact warning line is incomplete.'}
-    $labelCenter=Compact-PreviewCenterY $label;$buttonCenter=Compact-PreviewCenterY $button;$indicatorCenter=Compact-PreviewCenterY $indicator
-    if([Math]::Abs($labelCenter-$baseline) -gt 0.5 -or [Math]::Abs($buttonCenter-$baseline) -gt 0.5 -or [Math]::Abs($indicatorCenter-$baseline) -gt 1.5){
-     throw ('Compact warning line is misaligned: activity='+$baseline+' label='+$labelCenter+' button='+$buttonCenter+' indicator='+$indicatorCenter)
-    }
+   function Assert-CompactSourceLine($label,[double]$baseline){
+    $icon=Find-CompactLayoutElement $compactTasksPanel 'compact-source-icon'
+    if($null -eq $label -or $null -eq $icon -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss') -or
+       $null -ne (Find-CompactLayoutElement $compactTasksPanel 'task-activity-indicator')){throw 'The compact source warning must use a red icon without a dismiss button or animation.'}
+    if($icon.ActualWidth -ne 16 -or $icon.ActualHeight -ne 16 -or $icon.Text -cne [string][char]0xE783 -or
+       $icon.Foreground.Color -ne (Brush $script:palette.Critical).Color){throw 'The compact source warning icon is incorrect.'}
+    if($baseline -ge 0 -and ([Math]::Abs((Compact-PreviewCenterY $label)-$baseline) -gt 0.5 -or
+       [Math]::Abs((Compact-PreviewCenterY $icon)-$baseline) -gt 0.5)){throw 'The compact source warning moved from the action line.'}
+   }
+   function Assert-CompactLoopLine($label,[double]$baseline){
+    $icon=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-icon'
+    if($null -eq $label -or $null -eq $icon -or
+       $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-dismiss') -or
+       $null -ne (Find-CompactLayoutElement $compactTasksPanel 'task-activity-indicator')){throw 'The compact loop must show a warning icon without a dismiss button or activity animation.'}
+    if($icon.ActualWidth -ne 16 -or $icon.ActualHeight -ne 16 -or $icon.Text -cne [string][char]0xE783 -or
+       $icon.FontFamily.Source -cne 'Segoe Fluent Icons' -or $icon.Foreground.Color -ne (Brush $script:palette.Critical).Color){throw 'The compact loop icon is not the 16 by 16 red system warning symbol.'}
+    if([Math]::Abs((Compact-PreviewCenterY $label)-$baseline) -gt 0.5 -or
+       [Math]::Abs((Compact-PreviewCenterY $icon)-$baseline) -gt 0.5){throw 'The compact loop label or icon moved from the action line.'}
    }
    $normalActivity=Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'
    $normalIndicator=Find-CompactLayoutElement $compactTasksPanel 'task-activity-indicator'
@@ -6582,29 +6594,36 @@ if ($SnapshotFile) {
    if($script:compactTaskId -cne [string]$other[0].Tag -or $window.Height -ne $layoutHeight -or $window.Top -ne $layoutTop -or
       [Math]::Abs($compactDotsPanel.TranslatePoint([Windows.Point]::new(0,0),$window).Y-$dotAxis) -gt 0.5){throw 'Switching the compact task moved the window or dots, or failed.'}
    $clickMilliseconds=$watch.ElapsedMilliseconds
+   $script:taskPriorityCounter++;$script:taskPriority['preview-0']=$script:taskPriorityCounter
    $script:compactTaskId='preview-0';Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
    $previousIds=(@($script:lastAllTasks|ForEach-Object {[string]$_.Id}) -join '|')
    $script:previewCompactSourceFailure=$true;Update-View;$window.UpdateLayout()
    $workerWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
-   $workerDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss'
-   if(-not $script:compactWorkerError -or $null -eq $workerWarning -or $null -eq $workerDismiss -or $workerWarning.Text -cne (Tr 'Не удалось обновить задачи') -or
+   if(-not $script:compactWorkerError -or $null -eq $workerWarning -or $workerWarning.Text -cne (Tr 'Не удалось обновить задачи') -or
       (@($script:lastAllTasks|ForEach-Object {[string]$_.Id}) -join '|') -cne $previousIds){throw 'A failed collector lost the prior tasks or compact error.'}
-   Assert-CompactPreviewLine $workerWarning $workerDismiss $activityCenter
-   if($compactContentScroll.ScrollableHeight -gt 0.5 -or $compactDotsPanel.Children.Count -ne 3){throw 'The failed collector hid the task controls or required scrolling.'}
-   $workerDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-   $hiddenWorkerActivity=Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'
-   if($null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or $null -eq $hiddenWorkerActivity -or $hiddenWorkerActivity.Text -cne '' -or
-      @($tasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq (Tr 'Не удалось обновить задачи')}).Count -ne 1){throw 'Hiding a compact collector error exposed a stale action or changed the full view.'}
+   Assert-CompactSourceLine $workerWarning -1
+   if($compactTasksPanel.Children.Count -ne 1 -or $compactContentScroll.ScrollableHeight -gt 0.5 -or
+      $compactDotsPanel.Children.Count -ne 0 -or $compactMoreText.Visibility -eq 'Visible' -or
+      $window.Height -ne $layoutHeight -or $window.Top -ne $layoutTop){throw 'A failed collector exposed stale tasks, dots or overflow.'}
+   Save-CompactLayoutFrame 'worker-failed'
+   Update-View;$window.UpdateLayout()
+   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or
+      $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')){throw 'A persistent collector error exposed a stale action.'}
    $script:previewCompactSourceFailure=$false;Update-View;$window.UpdateLayout()
-   if($script:compactWorkerError -or $script:compactDismissedWorkerError){throw 'The collector recovery did not clear its compact error state.'}
+   if($script:compactWorkerError -or $script:compactTaskId -cne 'preview-0' -or $compactDotsPanel.Children.Count -ne 3 -or
+      $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')){throw ('The collector recovery did not restore the selected task and dots: error='+$script:compactWorkerError+' selected='+$script:compactTaskId+' dots='+$compactDotsPanel.Children.Count+' activity='+($null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')))}
    $script:previewCompactSourceFailure=$true;Update-View;$window.UpdateLayout()
    if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'A renewed collector failure stayed hidden.'}
    $script:previewCompactSourceFailure=$false;Update-View;$window.UpdateLayout()
+   $PreviewActiveTasks=2;$script:fingerprint='';Update-View;$window.UpdateLayout()
    $PreviewLoopWarning=$true;$script:previewLoopDismissed=$false
    $script:taskPriorityCounter++;$script:taskPriority['preview-0']=$script:taskPriorityCounter
    $script:lastAllTasks=@($script:lastAllTasks|Sort-Object -Property Id)
-   $script:compactTaskId='preview-0';Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
+   $script:compactTaskId='preview-0';Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
    if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'The completed-worker fixture did not begin with a visible loop warning.'}
+   $compactView.Visibility='Collapsed';$expandedView.Visibility='Visible';$window.Width=590;$window.Height=760;$windowFrame.Margin=[Windows.Thickness]::new(28);$window.UpdateLayout()
+   if(-not $providerTabsHost.IsVisible -or $providerTabsPanel.Children.Count -ne 3 -or
+      $null -eq (Find-CompactLayoutElement $tasksPanel 'expanded-loop-warning')){throw 'The two-source expanded worker fixture is incomplete.'}
    $previousIds=(@($script:lastAllTasks|ForEach-Object {[string]$_.Id}) -join '|')
    if(-not ('AITaskMonitor.Snapshots.SnapshotMailbox' -as [type])){Add-Type -Path (Join-Path $PSScriptRoot 'SnapshotMailbox.cs') -ErrorAction Stop}
    $completedMailbox=[AITaskMonitor.Snapshots.SnapshotMailbox]::new()
@@ -6620,24 +6639,22 @@ if ($SnapshotFile) {
     $script:sourceWorkerActive=$true;$script:sourceWorkerError=$false;$PreviewSourceWorker=$true
     Update-View;$window.UpdateLayout()
     $completedWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
-    $completedDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss'
-    if(-not $script:compactWorkerError -or -not $script:sourceWorkerError -or $null -eq $completedWarning -or $null -eq $completedDismiss -or
+    if(-not $script:compactWorkerError -or -not $script:sourceWorkerError -or $null -eq $completedWarning -or
        $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning') -or
+       $compactTasksPanel.Children.Count -ne 1 -or $compactDotsPanel.Children.Count -ne 0 -or $compactMoreText.Visibility -eq 'Visible' -or
+       $providerTabsHost.IsVisible -or $providerTabsHost.Visibility -ne 'Collapsed' -or $tasksPanel.Children.Count -ne 1 -or
+       $null -eq (Find-CompactLayoutElement $tasksPanel 'expanded-source-warning') -or
+       $null -ne (Find-CompactLayoutElement $tasksPanel 'task-title') -or
        $completedWarning.Text -cne (Tr 'Не удалось обновить задачи') -or
        (@($script:lastAllTasks|ForEach-Object {[string]$_.Id}) -join '|') -cne $previousIds){
-     throw ('A completed collector did not preserve tasks and expose its error: compact='+$script:compactWorkerError+' worker='+$script:sourceWorkerError+' label='+($null -ne $completedWarning)+' button='+($null -ne $completedDismiss)+' retained='+((@($script:lastAllTasks|ForEach-Object {[string]$_.Id}) -join '|') -ceq $previousIds))
+     throw 'A completed collector exposed stale tasks or did not display its error.'
     }
-    $completedDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-    $completedActivity=Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'
-    if($null -eq $completedActivity -or $completedActivity.Text -cne '' -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or
-       $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){
-     throw 'A dismissed completed collector error exposed a stale activity.'
-    }
+    Assert-CompactSourceLine $completedWarning -1
+    Save-CompactLayoutFrame 'worker-full-failed'
     Update-View;$window.UpdateLayout()
-    $completedActivity=Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'
-    if($null -eq $completedActivity -or $completedActivity.Text -cne '' -or -not $script:sourceHandle.IsCompleted -or
-       $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or
-       $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'A completed collector unexpectedly revived stale activity or reset the dismissal.'}
+    if($null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or -not $script:sourceHandle.IsCompleted -or
+       $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or
+       $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'A completed collector revived stale activity or lost its error.'}
    }finally{
     $PreviewSourceWorker=$priorPreviewSourceWorker;$script:sourceWorkerActive=$priorSourceWorkerActive;$script:sourceWorkerError=$priorSourceWorkerError
     $script:sourceMailbox=$priorSourceMailbox;$script:sourceHandle=$priorSourceHandle
@@ -6645,21 +6662,35 @@ if ($SnapshotFile) {
     try{$completedWorker.EndInvoke($completedHandle)|Out-Null}finally{$completedWorker.Dispose()}
     $script:fingerprint='';Update-View;$window.UpdateLayout()
    }
-   if($script:compactWorkerError -or $script:compactDismissedWorkerError -or
+   $allTab=@($providerTabsPanel.Children|Where-Object {[string]$_.Tag -ceq 'all'})
+   $codexTab=@($providerTabsPanel.Children|Where-Object {[string]$_.Tag -ceq 'codex'})
+   $claudeTab=@($providerTabsPanel.Children|Where-Object {[string]$_.Tag -ceq 'claude'})
+   if(-not $providerTabsHost.IsVisible -or $allTab.Count -ne 1 -or $codexTab.Count -ne 1 -or $claudeTab.Count -ne 1 -or
+      -not [Windows.Automation.AutomationProperties]::GetName($allTab[0]).EndsWith(', 2') -or
+      -not [Windows.Automation.AutomationProperties]::GetName($codexTab[0]).EndsWith(', 1') -or
+      -not [Windows.Automation.AutomationProperties]::GetName($claudeTab[0]).EndsWith(', 1') -or
+      $null -ne (Find-CompactLayoutElement $tasksPanel 'expanded-source-warning')){throw 'Recovery did not restore the two-source tabs and accurate counts.'}
+   Save-CompactLayoutFrame 'worker-full-recovered'
+   $expandedView.Visibility='Collapsed';$compactView.Visibility='Visible';$window.Width=390;$window.Height=$layoutHeight;$window.Top=$layoutTop;$windowFrame.Margin=[Windows.Thickness]::new(16);$window.UpdateLayout()
+   if($script:compactWorkerError -or $script:compactTaskId -cne 'preview-0' -or $compactDotsPanel.Children.Count -ne 2 -or
       $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'The compact loop warning did not return after the isolated collector recovered.'}
-   $PreviewLoopWarning=$false;Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
+   $PreviewLoopWarning=$false;$PreviewActiveTasks=4;$script:fingerprint='';Update-View
+   $script:taskPriorityCounter++;$script:taskPriority['preview-0']=$script:taskPriorityCounter
+   $script:compactTaskId='preview-0';Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
    if(
       [string](Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity').Text -ceq ''){throw 'The compact view did not recover after the isolated completed-worker fixture.'}
+   $first=@($compactDotsPanel.Children|Where-Object {[string]$_.Tag -ceq 'preview-0'})
+   $other=@($compactDotsPanel.Children|Where-Object {[string]$_.Tag -cne 'preview-0'}|Select-Object -First 1)
+   if($first.Count -ne 1 -or $other.Count -ne 1){throw 'Recovered compact task switches are missing.'}
    $script:lastAllTasks=@($script:lastAllTasks|Sort-Object -Property Id)
    $script:compactTaskId='preview-0';$PreviewLoopWarning=$false
    $script:sourceErrors=@('DeepSeek Harness','OpenCode','Kimi Code','Hermes Agent');$script:sourcePartialData=@($script:sourceErrors);$script:sourcePartialConnections=@()
    Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
    $sourceOnlyOverflow=[Math]::Max(0,$compactContentScroll.ExtentHeight-$compactContentScroll.ViewportHeight)
    $sourceOnlyWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
-   $sourceOnlyDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss'
-   if($null -eq $sourceOnlyWarning -or $null -eq $sourceOnlyDismiss -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or $compactDotsPanel.Children.Count -ne 3){throw 'The source warning did not replace the compact action or its dots.'}
-   Assert-CompactPreviewLine $sourceOnlyWarning $sourceOnlyDismiss $activityCenter
-   $sourceCenter=Compact-PreviewCenterY $sourceOnlyWarning;$sourceButtonCenter=Compact-PreviewCenterY $sourceOnlyDismiss
+   if($null -eq $sourceOnlyWarning -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or $compactDotsPanel.Children.Count -ne 3){throw 'The source warning did not replace the compact action or its dots.'}
+   Assert-CompactSourceLine $sourceOnlyWarning $activityCenter
+   $sourceCenter=Compact-PreviewCenterY $sourceOnlyWarning;$sourceIconCenter=Compact-PreviewCenterY (Find-CompactLayoutElement $compactTasksPanel 'compact-source-icon')
    Update-ConditionalHint $sourceOnlyWarning
    if($sourceOnlyWarning.TextTrimming -ne 'CharacterEllipsis' -or $sourceOnlyWarning.ToolTip -isnot [Windows.Controls.ToolTip] -or [string]$sourceOnlyWarning.ToolTip.Content -cne [string]$sourceOnlyWarning.Text){throw 'The full compact source warning is not available in its hint.'}
    if($sourceOnlyOverflow -gt 0.5 -or $compactContentScroll.ComputedVerticalScrollBarVisibility -eq 'Visible'){throw 'A compact source warning with four tasks overflowed.'}
@@ -6668,14 +6699,14 @@ if ($SnapshotFile) {
    $script:compactTaskId='preview-0';$PreviewLoopWarning=$true;Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
    $loopLabel=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning'
    $loopDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-dismiss'
-   if($null -eq $loopLabel -or $null -eq $loopDismiss -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')){throw 'The compact loop warning did not replace the task action.'}
-   Assert-CompactPreviewLine $loopLabel $loopDismiss $activityCenter
-   $loopCenter=Compact-PreviewCenterY $loopLabel;$loopButtonCenter=Compact-PreviewCenterY $loopDismiss
+   if($null -eq $loopLabel -or $null -ne $loopDismiss -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')){throw 'The compact loop warning did not replace the task action.'}
+   Assert-CompactLoopLine $loopLabel $activityCenter
+   $loopCenter=Compact-PreviewCenterY $loopLabel;$loopIcon=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-icon';$loopIconCenter=Compact-PreviewCenterY $loopIcon
    Update-ConditionalHint $loopLabel
    if($loopLabel.TextTrimming -ne 'CharacterEllipsis' -or $loopLabel.ToolTip -isnot [Windows.Controls.ToolTip] -or [string]$loopLabel.ToolTip.Content -cne [string]$loopLabel.Text){throw 'The full compact loop warning is not available in its hint.'}
-   foreach($element in @($loopLabel,$loopDismiss)){
+   foreach($element in @($loopLabel,$loopIcon)){
     $origin=$element.TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll)
-    if($origin.Y -lt -0.5 -or $origin.Y+$element.ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The compact loop warning or its dismiss button is clipped.'}
+    if($origin.Y -lt -0.5 -or $origin.Y+$element.ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The compact loop warning or its icon is clipped.'}
    }
    if($compactContentScroll.ComputedVerticalScrollBarVisibility -eq 'Visible' -or $compactContentScroll.ScrollableHeight -gt 0.5){throw ('A compact loop warning with four tasks overflowed by '+[Math]::Round($compactContentScroll.ScrollableHeight,2)+' DIP.')}
    Save-CompactLayoutFrame 'loop'
@@ -6687,74 +6718,76 @@ if ($SnapshotFile) {
    $PreviewSourceWarning='partial-connection';$PreviewWarningProvider='codex';$script:fingerprint='';Update-View
    $script:lastAllTasks=@($script:lastAllTasks|Sort-Object -Property Id);$script:compactTaskId='preview-0';Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
    $overflow=[Math]::Max(0,$compactContentScroll.ExtentHeight-$compactContentScroll.ViewportHeight)
-   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning') -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'The compact loop warning did not take priority over the source warning.'}
+   $sourceLabel=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
+   if($null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning') -or $null -eq $sourceLabel){throw 'The source warning did not take priority over the compact loop.'}
+   Assert-CompactSourceLine $sourceLabel $activityCenter
    if($overflow -gt 0.5 -or $compactContentScroll.ComputedVerticalScrollBarVisibility -eq 'Visible'){throw 'Combined compact warnings overflowed.'}
    if($window.Height -ne $layoutHeight -or $window.Top -ne $layoutTop){throw 'A compact warning moved or resized the window.'}
    Save-CompactLayoutFrame 'combined-warnings'
-   $loopDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-dismiss'
-   $loopDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
+   $other[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
+   if($script:compactTaskId -cne [string]$other[0].Tag -or $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'Switching tasks lost the source warning.'}
+   $first[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
+   if($script:compactTaskId -cne 'preview-0' -or $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'Switching back changed the source-warning priority.'}
    $sourceLabel=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
-   $sourceDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss'
-   if(-not $script:previewLoopDismissed -or $script:compactTaskId -cne 'preview-0' -or $null -eq $sourceLabel -or $null -eq $sourceDismiss -or
-      $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning') -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')){throw 'Dismissing the loop warning did not reveal the pending source warning.'}
-   Assert-CompactPreviewLine $sourceLabel $sourceDismiss $activityCenter
-   Save-CompactLayoutFrame 'source-after-loop'
-   $dismissedMessage=[string]$sourceLabel.Text
-   $dismissedKey=Compact-SourceWarningKey $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete
-   $sourceDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-   if($script:compactTaskId -cne 'preview-0' -or $script:compactDismissedSourceWarning -cne $dismissedKey -or $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or
-      $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'Dismissing the source warning did not restore the task action.'}
-   if([Math]::Abs((Compact-PreviewCenterY (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'))-$activityCenter) -gt 0.5 -or
-      [Math]::Abs($compactDotsPanel.TranslatePoint([Windows.Point]::new(0,0),$window).Y-$dotAxis) -gt 0.5){throw 'Dismissing compact warnings moved the task action or dots.'}
-   $script:fingerprint='';Update-View;$window.UpdateLayout()
-   if($null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')){throw 'The dismissed source warning returned during an unchanged refresh.'}
-   $script:previewCompactSourceFailure=$true;Update-View;$window.UpdateLayout()
-   $workerDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss'
-   if($null -eq $workerDismiss -or $script:compactDismissedSourceWarning -cne $dismissedKey){throw 'A worker failure lost the dismissed source-warning identity.'}
-   $workerDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-   $hiddenWorkerActivity=Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'
-   if($null -eq $hiddenWorkerActivity -or $hiddenWorkerActivity.Text -cne '' -or $script:compactDismissedSourceWarning -cne $dismissedKey){throw 'A hidden worker error exposed a stale action or lost the source dismissal.'}
-   $script:previewCompactSourceFailure=$false;Update-View;$window.UpdateLayout()
-   if($null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or $script:compactDismissedSourceWarning -cne $dismissedKey -or
-      [string](Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity').Text -ceq ''){throw 'Worker recovery revived an unchanged source warning or lost the fresh action.'}
+   $initialWarningText=[string]$sourceLabel.Text
+   Update-View;$window.UpdateLayout()
+   if(-not [object]::ReferenceEquals($sourceLabel,(Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'))){throw 'An unchanged source snapshot rebuilt the compact warning.'}
+   foreach($iteration in 1..3){
+    $script:fingerprint='';Update-View;$window.UpdateLayout()
+    $sourceLabel=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
+    if($null -eq $sourceLabel -or [string]$sourceLabel.Text -cne $initialWarningText -or
+       $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'An unchanged source warning flickered or lost priority.'}
+    if($window.Height -ne $layoutHeight -or $window.Top -ne $layoutTop -or
+       [Math]::Abs($compactDotsPanel.TranslatePoint([Windows.Point]::new(0,0),$window).Y-$dotAxis) -gt 0.5){throw 'A source refresh moved the compact window or dots.'}
+   }
    $originalLanguage=$script:resolvedLanguage;$otherLanguage=if($originalLanguage -ceq 'ru'){'en'}else{'ru'}
    Apply-Language $otherLanguage $false;$window.UpdateLayout()
-   if($null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or $script:compactDismissedSourceWarning -cne $dismissedKey){throw 'Changing language revived the same dismissed source warning.'}
+   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'Changing language hid the active source warning.'}
    Apply-Language $originalLanguage $false;$window.UpdateLayout()
    $expandedWarning=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete
-   if(-not $expandedWarning -or @($tasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq $expandedWarning}).Count -ne 1){throw 'Dismissing the compact source warning hid the expanded warning.'}
+   $expandedSource=@($tasksPanel.Children|Where-Object {$_ -is [Windows.Controls.Grid] -and @($_.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and [Windows.Automation.AutomationProperties]::GetAutomationId($_) -ceq 'expanded-source-warning' -and $_.Text -ceq $expandedWarning}).Count -eq 1})
+   if(-not $expandedWarning -or $expandedSource.Count -ne 1){throw 'The expanded source warning disappeared while a loop was present.'}
+   $PreviewSourceWarning='';$script:fingerprint='';Update-View;$window.UpdateLayout()
+   $pendingLoop=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning'
+   if($null -eq $pendingLoop -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'Source recovery did not reveal the pending loop.'}
+   Assert-CompactLoopLine $pendingLoop $activityCenter
+   Save-CompactLayoutFrame 'loop-after-source'
    $PreviewSourceWarning='unavailable';$script:fingerprint='';Update-View;$window.UpdateLayout()
    $changedWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
-   if($null -eq $changedWarning -or [string]$changedWarning.Text -ceq $dismissedMessage){throw 'A changed source warning did not reappear.'}
+   if($null -eq $changedWarning -or [string]$changedWarning.Text -ceq $initialWarningText -or
+      $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'A new source failure did not return ahead of the loop.'}
    $PreviewSourceWarning='partial-connection';$script:fingerprint='';Update-View;$window.UpdateLayout()
-   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'A restored source warning did not reappear after a different message.'}
-   $sourceDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss'
-   $sourceDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-   $PreviewSourceWarning='';$script:fingerprint='';Update-View
-   $PreviewSourceWarning='partial-connection';$script:fingerprint='';Update-View;$window.UpdateLayout()
-   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'A recurring source warning remained dismissed after recovery.'}
-   $PreviewActiveTasks=0;$script:fingerprint='';Update-View;$window.UpdateLayout()
-   $emptyWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
-   $emptyDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss'
-   if($null -eq $emptyWarning -or $null -eq $emptyDismiss -or $compactDotsPanel.Children.Count -ne 0){throw 'The compact empty source-warning state is incomplete.'}
-   Save-CompactLayoutFrame 'empty-source-warning'
-   $emptyDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-   if(@($compactTasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq (Tr 'Нет отображаемых задач')}).Count -ne 1 -or
-      $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'A dismissed empty source warning falsely claimed no active tasks.'}
-   $expandedWarning=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete
-   if(-not $expandedWarning -or @($tasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq $expandedWarning}).Count -ne 1){throw 'Dismissing an empty compact warning hid the expanded warning.'}
+   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'A restored source warning did not appear after a different message.'}
+   $PreviewLoopWarning=$false;$script:fingerprint='';Update-View;$window.UpdateLayout()
+   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'Resolving the loop hid the still-active source warning.'}
    $PreviewSourceWarning='';$script:fingerprint='';Update-View;$window.UpdateLayout()
-   if(@($compactTasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq (Tr 'Активных задач сейчас нет')}).Count -ne 1){throw 'The compact no-task state changed.'}
+   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or
+      $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'The task action did not return after source recovery.'}
+   if([Math]::Abs((Compact-PreviewCenterY (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'))-$activityCenter) -gt 0.5 -or
+      [Math]::Abs($compactDotsPanel.TranslatePoint([Windows.Point]::new(0,0),$window).Y-$dotAxis) -gt 0.5){throw 'Warning transitions moved the task action or dots.'}
+   $PreviewSourceWarning='partial-connection';$PreviewActiveTasks=0;$script:fingerprint='';Update-View;$window.UpdateLayout()
+   $emptyWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
+   if($null -eq $emptyWarning -or $compactDotsPanel.Children.Count -ne 0){throw 'The compact empty source-warning state is incomplete.'}
+   Assert-CompactSourceLine $emptyWarning -1
+   Save-CompactLayoutFrame 'empty-source-warning'
+   $script:sourceErrors=@('DeepSeek Harness','OpenCode','Kimi Code','Hermes Agent');$script:sourcePartialData=@($script:sourceErrors);$script:sourcePartialConnections=@()
+   Render-CompactTasks @();$window.UpdateLayout()
+   $emptyLongWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
+   Assert-CompactSourceLine $emptyLongWarning -1
+   Update-ConditionalHint $emptyLongWarning
+   if($emptyLongWarning.TextTrimming -ne 'CharacterEllipsis' -or $emptyLongWarning.ToolTip -isnot [Windows.Controls.ToolTip] -or
+      [string]$emptyLongWarning.ToolTip.Content -cne [string]$emptyLongWarning.Text){throw 'A long empty source warning lost its full hover hint.'}
+   Save-CompactLayoutFrame 'empty-source-warning-long'
+   $PreviewSourceWarning='';$script:fingerprint='';Update-View;$window.UpdateLayout()
+   if(@($compactTasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq (Tr 'Активных задач сейчас нет')}).Count -ne 1){throw 'The compact no-task state did not return after source recovery.'}
    $script:previewCompactSourceFailure=$true;Update-View;$window.UpdateLayout()
    $emptyWorkerWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
-   $emptyWorkerDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss'
-   if($null -eq $emptyWorkerWarning -or $emptyWorkerWarning.Text -cne (Tr 'Не удалось обновить задачи') -or $null -eq $emptyWorkerDismiss){throw 'A collector failure disappeared from the compact empty state.'}
-   $emptyWorkerDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-   if(@($compactTasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq (Tr 'Нет отображаемых задач')}).Count -ne 1){throw 'A hidden empty collector error falsely claimed no tasks.'}
+   if($null -eq $emptyWorkerWarning -or $emptyWorkerWarning.Text -cne (Tr 'Не удалось обновить задачи')){throw 'A collector failure disappeared from the compact empty state.'}
+   Assert-CompactSourceLine $emptyWorkerWarning -1
    $script:previewCompactSourceFailure=$false;Update-View;$window.UpdateLayout()
    if($script:compactWorkerError -or @($compactTasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq (Tr 'Активных задач сейчас нет')}).Count -ne 1){throw 'The compact empty state did not recover after a collector error.'}
    $PreviewSourceWarning='partial-connection';$script:fingerprint='';Update-View;$window.UpdateLayout()
-   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning') -or $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-dismiss')){throw 'A recurring source warning remained hidden in the empty state.'}
+   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning')){throw 'A recurring source warning remained hidden in the empty state.'}
    $PreviewSourceWarning='';$script:fingerprint='';Update-View
    $PreviewActiveTasks=4;$PreviewLoopWarning=$false;$script:fingerprint='';Update-View;$window.UpdateLayout()
    $script:lastAllTasks=@($script:lastAllTasks|Sort-Object -Property Id)
@@ -6762,11 +6795,45 @@ if ($SnapshotFile) {
    $script:compactTaskId='preview-1';Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
    $claudeWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning'
    $claudeDismiss=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-dismiss'
-   if($null -eq $claudeWarning -or $null -eq $claudeDismiss -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')){throw 'A confirmed Claude loop did not replace its compact action.'}
-   $claudeDismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'Dismissing the Claude loop did not restore the action.'}
+   if($null -eq $claudeWarning -or $null -ne $claudeDismiss -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity')){throw 'A confirmed Claude loop did not replace its compact action.'}
+   Assert-CompactLoopLine $claudeWarning $activityCenter
+   $script:claudeLoopStates['preview-1'].Warning=$false;Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
+   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'A resolved Claude loop did not restore the action.'}
    if($window.Height -ne $layoutHeight -or $window.Top -ne $layoutTop){throw 'The Claude loop moved or resized the compact window.'}
-   Write-Output ('Compact layout UI: 0/1/2/4 tasks, title, activity, dots, Codex/Claude loop dismissal and bottom-edge geometry verified; click-ms='+$clickMilliseconds+'; action-center-dip='+[Math]::Round($activityCenter,2)+'; source-center-dip='+[Math]::Round($sourceCenter,2)+'; source-button-center-dip='+[Math]::Round($sourceButtonCenter,2)+'; loop-center-dip='+[Math]::Round($loopCenter,2)+'; loop-button-center-dip='+[Math]::Round($loopButtonCenter,2)+'; source-only-overflow-dip='+[Math]::Round($sourceOnlyOverflow,2)+'; combined-overflow-dip='+[Math]::Round($overflow,2))
+   $childParent=@($script:lastAllTasks|Where-Object {[string]$_.Id -ceq 'preview-0'})[0].PSObject.Copy()
+   $childA=[PSCustomObject]@{Id='agent-a';Provider='codex';Active=$true;Paused=$false;Status='running';AgentNickname='Synthetic Assistant A'}
+   $childB=[PSCustomObject]@{Id='agent-b';Provider='codex';Active=$true;Paused=$false;Status='running';AgentNickname='Synthetic Assistant B'}
+   $childLoopA=[PSCustomObject]@{Warning=$true;WarningId='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';Dismissed=$false;VerifiedSource=$false;Threshold=3;WindowMinutes=10}
+   $childLoopB=[PSCustomObject]@{Warning=$true;WarningId='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';Dismissed=$false;VerifiedSource=$false;Threshold=7;WindowMinutes=10}
+   $script:diagnosticRuntime.LoopStates['codex:agent-a']=$childLoopA;$script:diagnosticRuntime.LoopStates['codex:agent-b']=$childLoopB
+   $childParent|Add-Member NoteProperty RelatedAgents @($childB,$childA) -Force
+   $childParent|Add-Member NoteProperty RelatedAgentCount 2 -Force
+   $childTasks=@($childParent)+@($script:lastAllTasks|Where-Object {[string]$_.Id -cne 'preview-0'})
+   $script:compactTaskId='preview-0';Render-CompactTasks $childTasks;$window.UpdateLayout()
+   $childLabel=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning'
+   if($null -eq $childLabel -or $childLabel.Text -cne (Loop-WarningMessage $childLoopA) -or
+      $null -ne (Find-CompactLayoutElement $compactTasksPanel 'related-agent-name')){throw 'A child-only loop did not appear on the compact parent without the agent name.'}
+   Assert-CompactLoopLine $childLabel $activityCenter
+   $script:sourceErrors=@('OpenCode');$script:sourcePartialData=@('OpenCode');$script:sourcePartialConnections=@()
+   Render-CompactTasks $childTasks;$window.UpdateLayout()
+   $childSource=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
+   if($null -eq $childSource -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'A source failure did not take priority over a child loop.'}
+   Assert-CompactSourceLine $childSource $activityCenter
+   $script:sourceErrors=@();$script:sourcePartialData=@();Render-CompactTasks $childTasks;$window.UpdateLayout()
+   $childLabel=Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning'
+   if($null -eq $childLabel -or $childLabel.Text -cne (Loop-WarningMessage $childLoopA)){throw 'The child loop did not return after source recovery.'}
+   if($compactContentScroll.ScrollableHeight -gt 0.5 -or [Math]::Abs($compactDotsPanel.TranslatePoint([Windows.Point]::new(0,0),$window).Y-$dotAxis) -gt 0.5){throw 'A child warning moved the compact dots or overflowed.'}
+   Save-CompactLayoutFrame 'agent-loop'
+   $childParent.RelatedAgents=@($childA,$childB);Render-CompactTasks $childTasks;$window.UpdateLayout()
+   if([string](Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning').Text -cne (Loop-WarningMessage $childLoopA)){throw 'Reordering agents changed the compact warning.'}
+   $childLoopA.Warning=$false;Render-CompactTasks $childTasks;$window.UpdateLayout()
+   if([string](Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning').Text -cne (Loop-WarningMessage $childLoopB)){throw 'The next child warning was lost.'}
+   $PreviewLoopWarning=$true;Render-CompactTasks $childTasks;$window.UpdateLayout()
+   if([string](Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning').Text -cne (Loop-WarningMessage (Get-LoopWarning $childParent))){throw 'The parent loop did not take priority over its child loop.'}
+   $PreviewLoopWarning=$false;$childLoopB.Warning=$false;Render-CompactTasks $childTasks;$window.UpdateLayout()
+   if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'The task action did not return after child loops resolved.'}
+   [void]$script:diagnosticRuntime.LoopStates.Remove('codex:agent-a');[void]$script:diagnosticRuntime.LoopStates.Remove('codex:agent-b')
+   Write-Output ('Compact layout UI: 0/1/2/4 tasks, title, activity, dots, Codex/Claude loop resolution and bottom-edge geometry verified; click-ms='+$clickMilliseconds+'; action-center-dip='+[Math]::Round($activityCenter,2)+'; source-center-dip='+[Math]::Round($sourceCenter,2)+'; source-icon-center-dip='+[Math]::Round($sourceIconCenter,2)+'; loop-center-dip='+[Math]::Round($loopCenter,2)+'; loop-icon-center-dip='+[Math]::Round($loopIconCenter,2)+'; source-only-overflow-dip='+[Math]::Round($sourceOnlyOverflow,2)+'; combined-overflow-dip='+[Math]::Round($overflow,2))
   }
  if($PreviewSourceWorker){
   function Wait-PreviewSource([long]$generation) {
@@ -7185,26 +7252,46 @@ if ($SnapshotFile) {
    if(-not $sample.Warning){throw 'Repeated synthetic failures did not create an agent warning.'}
    $agentLoopKey='codex:'+[string]$agent[0].Id;$script:diagnosticRuntime.LoopStates[$agentLoopKey]=$sample
    Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
-   function Find-AgentLoopDismiss($parent,[string]$id){
-    if($parent -is [Windows.Controls.Button] -and $null -ne $parent.Tag -and
-       [string](Prop $parent.Tag 'Id' '') -ceq $id -and [string](Prop $parent.Tag 'Provider' '') -ceq 'codex'){return $parent}
+   function Find-AgentLoopRow($parent,[string]$name){
+    if($parent -is [Windows.Controls.Grid]){
+     $matchingName=@($parent.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and [Windows.Automation.AutomationProperties]::GetAutomationId($_) -ceq 'related-agent-name' -and $_.Text -ceq $name})
+     $matchingIcon=@($parent.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and [Windows.Automation.AutomationProperties]::GetAutomationId($_) -ceq 'related-agent-loop-icon'})
+     if($matchingName.Count -eq 1 -and $matchingIcon.Count -eq 1){return $parent}
+    }
     for($i=0;$i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$i++){
-     $found=Find-AgentLoopDismiss ([Windows.Media.VisualTreeHelper]::GetChild($parent,$i)) $id;if($null -ne $found){return $found}
+     $found=Find-AgentLoopRow ([Windows.Media.VisualTreeHelper]::GetChild($parent,$i)) $name;if($null -ne $found){return $found}
     }
     return $null
    }
-   function Assert-AgentLoopViewport($button){
-    $warning=[Windows.Media.VisualTreeHelper]::GetParent($button)
-    if($button.ActualWidth -lt 1 -or $button.ActualHeight -lt 1 -or $warning.ActualWidth -lt 1 -or $warning.ActualHeight -lt 1){throw 'The agent warning or its action has no rendered size.'}
-    $buttonPoint=$button.TranslatePoint([Windows.Point]::new(0,0),$window)
-    Write-Output ('Agent warning bounds: row='+[Math]::Round($warning.ActualWidth,1)+'x'+[Math]::Round($warning.ActualHeight,1)+' button='+[Math]::Round($button.ActualWidth,1)+'x'+[Math]::Round($button.ActualHeight,1)+' at '+[Math]::Round($buttonPoint.X,1)+','+[Math]::Round($buttonPoint.Y,1))
-    $cursor=$button;$checked=0
+   function Find-AgentPreviewPart($parent,[string]$id){
+    if($parent -is [Windows.FrameworkElement] -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq $id){return $parent}
+    for($i=0;$i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$i++){
+     $found=Find-AgentPreviewPart ([Windows.Media.VisualTreeHelper]::GetChild($parent,$i)) $id;if($null -ne $found){return $found}
+    }
+    return $null
+   }
+   function Save-AgentLoopFrame([string]$name){
+    $width=[Math]::Max(1,[int][Math]::Ceiling($window.ActualWidth));$height=[Math]::Max(1,[int][Math]::Ceiling($window.ActualHeight))
+    $bitmap=[Windows.Media.Imaging.RenderTargetBitmap]::new($width,$height,96,96,[Windows.Media.PixelFormats]::Pbgra32);$bitmap.Render($window)
+    $encoder=New-Object Windows.Media.Imaging.PngBitmapEncoder;$encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+    $stream=[IO.File]::Create((Join-Path ([IO.Path]::GetDirectoryName($SnapshotFile)) $name))
+    try{$encoder.Save($stream)}finally{$stream.Dispose()}
+   }
+   function Assert-AgentLoopViewport($row){
+    $icon=@($row.Children|Where-Object {[Windows.Automation.AutomationProperties]::GetAutomationId($_) -ceq 'related-agent-loop-icon'})
+    $label=@($row.Children|Where-Object {[Windows.Automation.AutomationProperties]::GetAutomationId($_) -ceq 'related-agent-action'})
+    if($icon.Count -ne 1 -or $label.Count -ne 1 -or $row.Children.Count -ne 3 -or $icon[0].ActualWidth -ne 16 -or $icon[0].ActualHeight -ne 16 -or
+       $icon[0].Foreground.Color -ne (Brush $script:palette.Critical).Color -or $label[0].Text -cne (Loop-WarningMessage $sample) -or
+       $label[0].TextTrimming -ne [Windows.TextTrimming]::CharacterEllipsis){throw 'The agent action was not replaced with one red warning icon and one warning label.'}
+    $iconPoint=$icon[0].TranslatePoint([Windows.Point]::new(0,0),$window)
+    Write-Output ('Agent warning bounds: row='+[Math]::Round($row.ActualWidth,1)+'x'+[Math]::Round($row.ActualHeight,1)+' icon='+[Math]::Round($icon[0].ActualWidth,1)+'x'+[Math]::Round($icon[0].ActualHeight,1)+' at '+[Math]::Round($iconPoint.X,1)+','+[Math]::Round($iconPoint.Y,1))
+    $cursor=$icon[0];$checked=0
     while($null -ne $cursor){
      if($cursor -is [Windows.Controls.ScrollViewer]){
       $viewport=$cursor.Template.FindName('PART_ScrollContentPresenter',$cursor)
       Write-Output ('Agent warning viewport: offset='+[Math]::Round($cursor.VerticalOffset,1)+' max='+[Math]::Round($cursor.ScrollableHeight,1)+' height='+[Math]::Round($cursor.ActualHeight,1))
       if($null -eq $viewport -or $viewport.ActualHeight -le 0){throw 'The agent warning viewport is unavailable.'}
-      foreach($element in @($warning,$button)){
+      foreach($element in @($row,$icon[0],$label[0])){
        $point=$element.TranslatePoint([Windows.Point]::new(0,0),$viewport)
        if($point.X -lt -0.5 -or $point.Y -lt -0.5 -or $point.X+$element.ActualWidth -gt $viewport.ActualWidth+0.5 -or $point.Y+$element.ActualHeight -gt $viewport.ActualHeight+0.5){throw ('The agent warning or its action is clipped by a viewport: x='+[Math]::Round($point.X,1)+' y='+[Math]::Round($point.Y,1)+' width='+[Math]::Round($element.ActualWidth,1)+' height='+[Math]::Round($element.ActualHeight,1)+' viewport='+[Math]::Round($viewport.ActualWidth,1)+'x'+[Math]::Round($viewport.ActualHeight,1))}
       }
@@ -7233,19 +7320,60 @@ if ($SnapshotFile) {
     $point=$label.TranslatePoint([Windows.Point]::new(0,0),$viewport)
     if($point.Y -lt -0.5 -or $point.Y+$label.ActualHeight -gt $viewport.ActualHeight+0.5){throw 'The active plan step was clipped while showing an agent warning.'}
    }
-   $dismiss=Find-AgentLoopDismiss $tasksPanel ([string]$agent[0].Id)
-   if($null -eq $dismiss -or -not $dismiss.IsVisible -or $null -ne (Get-LoopWarning $demoCodex[0])){throw 'The agent loop warning did not appear on the correct agent.'}
-   Assert-AgentLoopViewport $dismiss
+   $agentName=[string](Prop $agent[0] 'AgentNickname' '')
+   $warningRow=Find-AgentLoopRow $tasksPanel $agentName
+   if($null -eq $warningRow -or -not $warningRow.IsVisible -or $null -ne (Get-LoopWarning $demoCodex[0])){throw 'The agent loop warning did not appear on the correct agent.'}
+   if($null -ne (Find-AgentPreviewPart $tasksPanel 'expanded-loop-warning')){throw 'The expanded agent warning was duplicated on the parent task.'}
+   Assert-AgentLoopViewport $warningRow
    Assert-ActivePlanViewport
-   $dismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$window.UpdateLayout()
-   if(-not $sample.Dismissed -or $null -ne (Find-AgentLoopDismiss $tasksPanel ([string]$agent[0].Id))){throw 'The agent loop warning did not dismiss.'}
-   $sample.Dismissed=$false;$script:diagnosticRuntime.LoopStates[$agentLoopKey]=$sample
+   $parentId=[string](Prop $demoCodex[0] 'Id' '')
+   if(-not $script:relatedAgentsExpanded.ContainsKey($parentId)){throw 'The synthetic agent list was not expanded.'}
+   [void]$script:relatedAgentsExpanded.Remove($parentId)
    Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
-   $restored=Find-AgentLoopDismiss $tasksPanel ([string]$agent[0].Id)
+   $collapsedLabel=Find-AgentPreviewPart $tasksPanel 'expanded-loop-warning';$collapsedIcon=Find-AgentPreviewPart $tasksPanel 'expanded-loop-icon'
+   if($null -eq $collapsedLabel -or $null -eq $collapsedIcon -or -not $collapsedLabel.IsVisible -or
+      $collapsedLabel.Text -cne (Loop-WarningMessage $sample) -or $collapsedLabel.Text.Contains($agentName) -or
+      $null -ne (Find-AgentLoopRow $tasksPanel $agentName)){throw 'A collapsed agent warning did not replace the parent action without an agent name.'}
+   Save-AgentLoopFrame 'agent-loop-collapsed.png'
+   $savedErrors=@($script:sourceErrors);$savedConnections=@($script:sourcePartialConnections);$savedData=@($script:sourcePartialData);$savedIncomplete=$script:sourceCodexIncomplete
+   $script:sourceErrors=@('Codex');$script:sourcePartialConnections=@('Codex');$script:sourcePartialData=@('Codex');$script:sourceCodexIncomplete=$false
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   $sourceWarning=Find-AgentPreviewPart $tasksPanel 'expanded-source-warning';$sourceIcon=Find-AgentPreviewPart $tasksPanel 'expanded-source-icon'
+   $collapsedLabel=Find-AgentPreviewPart $tasksPanel 'expanded-loop-warning';$collapsedIcon=Find-AgentPreviewPart $tasksPanel 'expanded-loop-icon'
+   if($null -eq $sourceWarning -or $null -eq $sourceIcon -or -not $sourceWarning.IsVisible -or
+      $sourceWarning.Text -cne (Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete) -or
+      $null -eq $collapsedLabel -or $null -eq $collapsedIcon -or -not $collapsedLabel.IsVisible -or $collapsedLabel.Text -cne (Loop-WarningMessage $sample)){
+    throw 'A partial source error and the collapsed-agent loop are not simultaneously visible in the expanded window.'
+   }
+   Save-AgentLoopFrame 'agent-loop-collapsed-with-source.png'
+   $script:sourceErrors=$savedErrors;$script:sourcePartialConnections=$savedConnections;$script:sourcePartialData=$savedData;$script:sourceCodexIncomplete=$savedIncomplete
+   $script:relatedAgentsExpanded[$parentId]=$true
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   if($null -ne (Find-AgentPreviewPart $tasksPanel 'expanded-loop-warning') -or $null -eq (Find-AgentLoopRow $tasksPanel $agentName)){throw 'Expanding agents did not move the loop warning to its agent row.'}
+   $rootLoop=$sample.PSObject.Copy();$rootLoop.Threshold=7;$script:diagnosticRuntime.LoopStates['codex:'+$parentId]=$rootLoop
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   $rootLabel=Find-AgentPreviewPart $tasksPanel 'expanded-loop-warning'
+   if($null -eq $rootLabel -or $rootLabel.Text -cne (Loop-WarningMessage $rootLoop) -or $null -eq (Find-AgentLoopRow $tasksPanel $agentName)){
+    throw 'The task and agent loop warnings did not remain in their separate rows.'
+   }
+   $script:sourceErrors=@('Codex');$script:sourcePartialConnections=@('Codex');$script:sourcePartialData=@('Codex');$script:sourceCodexIncomplete=$false
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   $sourceWarning=Find-AgentPreviewPart $tasksPanel 'expanded-source-warning';$rootLabel=Find-AgentPreviewPart $tasksPanel 'expanded-loop-warning'
+   if($null -eq $sourceWarning -or -not $sourceWarning.IsVisible -or $null -eq $rootLabel -or -not $rootLabel.IsVisible -or
+      $rootLabel.Text -cne (Loop-WarningMessage $rootLoop)){throw 'The expanded window did not show both the partial source error and the task loop warning.'}
+   Save-AgentLoopFrame 'task-loop-with-source.png'
+   $script:sourceErrors=$savedErrors;$script:sourcePartialConnections=$savedConnections;$script:sourcePartialData=$savedData;$script:sourceCodexIncomplete=$savedIncomplete
+   [void]$script:diagnosticRuntime.LoopStates.Remove('codex:'+$parentId)
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   $sample.Warning=$false;Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   if($null -ne (Find-AgentLoopRow $tasksPanel $agentName)){throw 'The resolved agent loop warning remained visible.'}
+   $sample.Warning=$true;$script:diagnosticRuntime.LoopStates[$agentLoopKey]=$sample
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks;$window.UpdateLayout()
+   $restored=Find-AgentLoopRow $tasksPanel $agentName
    if($null -eq $restored){throw 'The agent loop warning could not be restored.'}
    Assert-AgentLoopViewport $restored
    Assert-ActivePlanViewport
-   Write-Output 'Agent loop UI: repeated failures, per-agent display and dismissal verified.'
+   Write-Output 'Agent loop UI: collapsed and expanded agent warnings, separate task and source warnings, and resolution verified.'
   }
   if($PreviewRelatedAgentsSelectClaude){
    $demoCodexDot=@($compactDotsPanel.Children|Where-Object {[string]$_.Tag -ceq [string]$demoCodex[0].Id})
@@ -7307,7 +7435,7 @@ if ($SnapshotFile) {
   $actual=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData
   $previewWarningName=if($PreviewWarningProvider -eq 'codex'){'Codex'}else{'DeepSeek Harness'}
   if($actual -cne ((Tr 'Часть данных недоступна')+': '+$previewWarningName)){throw 'A source warning was duplicated or translated incorrectly.'}
-  if(-not $script:isCompact -and @($tasksPanel.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Text -ceq $actual}).Count -ne 1){throw 'The expanded source warning is missing.'}
+  if(-not $script:isCompact -and @($tasksPanel.Children|Where-Object {$_ -is [Windows.Controls.Grid] -and @($_.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and [Windows.Automation.AutomationProperties]::GetAutomationId($_) -ceq 'expanded-source-warning' -and $_.Text -ceq $actual}).Count -eq 1}).Count -ne 1){throw 'The expanded source warning is missing.'}
  }
  if($PreviewSourceWarning -eq 'partial-data' -and $PreviewWarningProvider -eq 'codex'){
   $actual=Source-WarningText $script:sourceErrors $script:sourcePartialConnections $script:sourcePartialData $script:sourceCodexIncomplete
@@ -7341,7 +7469,7 @@ if ($SnapshotFile) {
    $needed=$warning[0].DesiredSize.Height-$warning[0].Margin.Top-$warning[0].Margin.Bottom
    $bounds=$warning[0].TransformToAncestor($compactView).TransformBounds([Windows.Rect]::new(0,0,$warning[0].ActualWidth,$warning[0].ActualHeight))
    if($warning[0].ActualHeight+0.5 -lt $needed -or $bounds.Bottom -gt $compactView.ActualHeight+0.5){throw 'The compact source warning is clipped.'}
-    $warningInset=if(@(Compact-VisibleTasks $script:lastAllTasks).Count){22}else{0}
+    $warningInset=22
     if($PreviewProviderLabelsUiTest -and [Math]::Abs($warning[0].TranslatePoint([Windows.Point]::new(0,0),$compactTasksPanel).X-$warningInset) -gt 0.5){throw 'The compact source warning is not aligned with the activity text.'}
   }
  }
@@ -7621,11 +7749,19 @@ if ($SnapshotFile) {
    return $null
   }
   $dismiss=Find-ClaudeLoopDismiss $window
-  if($null -eq $dismiss){throw 'The Claude warning action is not visible.'}
-  $dismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-  if(-not $script:claudeLoopStates['preview-1'].Dismissed -or $null -ne (Get-LoopWarning $claudeTask[0])){throw 'The Claude warning did not dismiss.'}
-  $script:claudeLoopStates['preview-1'].Dismissed=$false;$script:fingerprint='';Update-View;$window.UpdateLayout()
-  Write-Output 'Claude loop UI: warning, session isolation and dismissal verified.'
+  if($null -ne $dismiss){throw 'The Claude loop warning must not have a dismiss action.'}
+  function Find-VisibleClaudeLoopPart($parent,[string]$id){
+   if($parent -is [Windows.FrameworkElement] -and $parent.IsVisible -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq $id){return $parent}
+   for($childIndex=0;$childIndex -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$childIndex++){
+    $match=Find-VisibleClaudeLoopPart ([Windows.Media.VisualTreeHelper]::GetChild($parent,$childIndex)) $id
+    if($null -ne $match){return $match}
+   }
+   return $null
+  }
+  $labelId=if($script:isCompact){'compact-loop-warning'}else{'expanded-loop-warning'}
+  $iconId=if($script:isCompact){'compact-loop-icon'}else{'expanded-loop-icon'}
+  if($null -eq (Find-VisibleClaudeLoopPart $window $labelId) -or $null -eq (Find-VisibleClaudeLoopPart $window $iconId)){throw 'The Claude warning or its icon is not visible.'}
+  Write-Output 'Claude loop UI: warning, session isolation and presentation verified.'
  }
  if($PreviewJournalRecoveryUiTest){
   Show-SettingsView
@@ -7659,10 +7795,23 @@ if ($SnapshotFile) {
    return $null
   }
   $dismiss=Find-VisibleLoopDismiss $window
-  if($null -eq $dismiss){throw "Visible loop warning action not found."}
-  $dismiss.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-  if(-not $script:previewLoopDismissed -or $null -ne (Get-LoopWarning $script:lastTasks[0])){throw "Dismissing the loop warning did not update the task view."}
-  $script:previewLoopDismissed=$false; $script:fingerprint=""; Update-View
+  if($null -ne $dismiss){throw 'The loop warning must not offer a dismiss button.'}
+  function Find-VisibleLoopPart($parent,[string]$id){
+   if($parent -is [Windows.FrameworkElement] -and $parent.IsVisible -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq $id){return $parent}
+   for($childIndex=0;$childIndex -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$childIndex++){
+    $match=Find-VisibleLoopPart ([Windows.Media.VisualTreeHelper]::GetChild($parent,$childIndex)) $id
+    if($null -ne $match){return $match}
+   }
+   return $null
+  }
+  $labelId=if($CompactMode){'compact-loop-warning'}else{'expanded-loop-warning'}
+  $iconId=if($CompactMode){'compact-loop-icon'}else{'expanded-loop-icon'}
+  $loopLabel=Find-VisibleLoopPart $window $labelId;$loopIcon=Find-VisibleLoopPart $window $iconId
+  if($null -eq $loopLabel -or $null -eq $loopIcon -or $loopIcon.ActualWidth -ne 16 -or $loopIcon.ActualHeight -ne 16 -or
+     $loopIcon.Foreground.Color -ne (Brush $script:palette.Critical).Color){throw 'The loop warning or red 16 by 16 icon is not visible.'}
+  $PreviewLoopWarning=$false;$script:fingerprint='';Update-View
+  if($null -ne (Get-LoopWarning $script:lastTasks[0])){throw 'The resolved loop warning remained active.'}
+  $PreviewLoopWarning=$true;$script:fingerprint='';Update-View
   Show-SettingsView
   $loopThresholdCombo.SelectedIndex=0; $loopWindowCombo.SelectedIndex=0
   $saved=Get-DiagnosticSettings -Directory $script:diagnosticDirectory
@@ -7674,7 +7823,7 @@ if ($SnapshotFile) {
   Show-TasksView
   if($CompactMode){Set-CompactMode $true}
   $window.UpdateLayout()
-  Write-Output "Loop warning UI: dismissal and configurable limits passed."
+  Write-Output "Loop warning UI: compact and expanded resolution, icons and configurable limits passed."
  }
  if($PreviewMotionDelayMilliseconds -gt 0){
   $motionFrame=New-Object Windows.Threading.DispatcherFrame
