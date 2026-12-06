@@ -283,14 +283,15 @@ final class CompactWindowEventTests: XCTestCase {
             return CGRect(x: rect.minX, y: hosting.bounds.maxY - rect.maxY,
                           width: rect.width, height: rect.height)
         }
-        func clickHide(verticalFraction: CGFloat) throws {
+        func clickHide(horizontalFraction: CGFloat = 0.5, verticalFraction: CGFloat) throws {
             let rect = try XCTUnwrap(hideFrame)
             let dots = try XCTUnwrap(dotsFrame)
             XCTAssertGreaterThan(rect.height, 0)
             XCTAssertLessThanOrEqual(rect.maxY, dots.minY + 0.5, "Hide must remain above the task dots")
             let globalY = rect.minY + rect.height * verticalFraction
             let y = hosting.isFlipped ? globalY : hosting.bounds.maxY - globalY
-            let point = hosting.convert(NSPoint(x: rect.midX, y: y), to: nil)
+            let x = rect.minX + rect.width * horizontalFraction
+            let point = hosting.convert(NSPoint(x: x, y: y), to: nil)
             let receiver = hosting.hitTest(point)
             var hierarchy: [String] = []
             var candidate = receiver
@@ -301,7 +302,7 @@ final class CompactWindowEventTests: XCTestCase {
             let clipFrame = descendants(hosting).compactMap { $0 as? NSScrollView }.first.map {
                 hosting.convert($0.contentView.bounds, from: $0.contentView)
             }
-            print("COMPACT_HIT provider=\(provider) fraction=\(verticalFraction) button=\(rect) content=\(String(describing: contentFrame)) dots=\(dots) windowPoint=\(point) flipped=\(hosting.isFlipped) clip=\(String(describing: clipFrame)) hierarchy=\(hierarchy)")
+            print("COMPACT_HIT provider=\(provider) xFraction=\(horizontalFraction) yFraction=\(verticalFraction) button=\(rect) content=\(String(describing: contentFrame)) dots=\(dots) windowPoint=\(point) flipped=\(hosting.isFlipped) clip=\(String(describing: clipFrame)) hierarchy=\(hierarchy)")
             func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
                 try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -422,6 +423,18 @@ final class CompactWindowEventTests: XCTestCase {
                                           partiallyUnavailable: [.deepseek])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         XCTAssertNotNil(field(originalSourceWarning), "A warning returning after a change must be shown again")
+
+        let hitEdges: [(CGFloat, CGFloat)] = [(0.02, 0.5), (0.98, 0.5), (0.5, 0.02), (0.5, 0.98)]
+        for (horizontal, vertical) in hitEdges {
+            try clickHide(horizontalFraction: horizontal, verticalFraction: vertical)
+            XCTAssertNil(field(originalSourceWarning),
+                         "Every edge of the visible hide button must dismiss the warning")
+            store.testSetExternalAvailability(previous: store.tasks, unavailable: [], partiallyUnavailable: [])
+            store.testSetExternalAvailability(previous: store.tasks, unavailable: [.kimi, .deepseek],
+                                              partiallyUnavailable: [.deepseek])
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertNotNil(field(originalSourceWarning))
+        }
 
         var longTasks = store.tasks
         let firstIndex = try XCTUnwrap(longTasks.firstIndex { $0.id == taskID })

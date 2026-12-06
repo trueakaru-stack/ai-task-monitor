@@ -360,6 +360,13 @@ private struct CompactWarningHideFrameKey: PreferenceKey {
     }
 }
 
+struct CompactWarningBottomOverflowKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 private struct CompactWarningHideFrameObserverKey: EnvironmentKey {
     static var defaultValue: ((CGRect) -> Void)? = nil
 }
@@ -443,6 +450,8 @@ struct CompactWarningRow: View {
                     GeometryReader { geometry in
                         Color.clear.preference(key: CompactWarningHideFrameKey.self,
                             value: geometry.frame(in: .global))
+                            .preference(key: CompactWarningBottomOverflowKey.self,
+                                value: alignsWithAction ? (max(0, (geometry.size.height - 17) / 2)).rounded(.up) : 0)
                     }
                 }
                 .onPreferenceChange(CompactWarningHideFrameKey.self) { frame in

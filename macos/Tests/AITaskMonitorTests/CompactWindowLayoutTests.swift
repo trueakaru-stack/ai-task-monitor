@@ -57,6 +57,8 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertNotNil(withExtraStep.compactExtraAgentStepLabel)
         var withWarning = first
         withWarning.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+        var withExtraStepWarning = withExtraStep
+        withExtraStepWarning.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
         let second = MonitoredTask(id: "fixed-height-claude", provider: .claude,
             title: "Review access settings", activity: "Checking permissions", isActive: true,
             progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
@@ -84,7 +86,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         var baselineDots: CGRect?
         for tasks in [[], [first], [first, second], [withExtraStep, second], [withWarning, second],
-                      [first, second, third], [first], []] {
+                      [withExtraStepWarning, second], [first, second, third], [first], []] {
             store.testReplacePreviewTasks(tasks)
             RunLoop.current.run(until: Date().addingTimeInterval(0.7))
             XCTAssertEqual(window.frame.height, 152, accuracy: 0.5)
@@ -140,6 +142,16 @@ final class CompactWindowLayoutTests: XCTestCase {
                     XCTAssertGreaterThan(hide.height, 0)
                     XCTAssertGreaterThanOrEqual(hide.minY, 0)
                     XCTAssertLessThanOrEqual(hide.maxY, host.bounds.height + 1)
+                    XCTAssertLessThanOrEqual(hide.maxY, try XCTUnwrap(dotsFrame).minY + 0.5,
+                                             "The whole hide button must remain above the task dots")
+                    let hideHostRect = host.isFlipped ? hide
+                        : CGRect(x: hide.minX, y: host.bounds.maxY - hide.maxY,
+                                 width: hide.width, height: hide.height)
+                    let clipHostRect = host.convert(scroll.contentView.bounds, from: scroll.contentView)
+                    XCTAssertGreaterThanOrEqual(hideHostRect.minY, clipHostRect.minY - 0.5,
+                                                "The whole hide button must remain in the scroll viewport")
+                    XCTAssertLessThanOrEqual(hideHostRect.maxY, clipHostRect.maxY + 0.5,
+                                             "The whole hide button must remain in the scroll viewport")
                     let y = host.isFlipped ? hide.midY : host.bounds.maxY - hide.midY
                     let point = host.convert(NSPoint(x: hide.midX, y: y), to: nil)
                     func mouse(_ type: NSEvent.EventType) throws -> NSEvent {

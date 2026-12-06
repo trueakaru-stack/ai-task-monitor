@@ -77,6 +77,7 @@ struct RootView: View {
     @Environment(\.compactContentFrameObserver) private var compactContentFrameObserver
     @State private var compactScreenHeight: CGFloat = 0
     @State private var dismissedCompactSourceWarning: UInt64?
+    @State private var compactWarningBottomPadding: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -288,6 +289,7 @@ struct RootView: View {
             }
         }
         .padding(.horizontal, 18)
+        .padding(.bottom, compactWarningBottomPadding)
         .background {
             if compactContentFrameObserver != nil {
                 GeometryReader { geometry in
@@ -299,6 +301,9 @@ struct RootView: View {
         }
         .onPreferenceChange(CompactContentFrameKey.self) { frame in
             if frame != .zero { compactContentFrameObserver?(frame) }
+        }
+        .onPreferenceChange(CompactWarningBottomOverflowKey.self) { overflow in
+            if compactWarningBottomPadding != overflow { compactWarningBottomPadding = overflow }
         }
     }
 

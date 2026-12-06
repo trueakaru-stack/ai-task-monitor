@@ -125,7 +125,7 @@ final class NativeWindowCaptureTests: XCTestCase {
         var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
         var compactActionFrames: [String: CGRect] = [:]
         var compactHeaderFrames: [String: (title: CGRect, progress: CGRect)] = [:]
-        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
+        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "compact-extra-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
                          "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
             store.isCompact = scenario.hasPrefix("compact")
             if scenario == "full-tabs" {
@@ -134,13 +134,17 @@ final class NativeWindowCaptureTests: XCTestCase {
                     progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
                 store.testReplacePreviewTasks([task, secondTask])
                 XCTAssertEqual(store.providers.count, 2, "The capture must include the provider tabs")
-            } else if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-source" || scenario == "compact-loop" {
+            } else if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-source" || scenario == "compact-loop" || scenario == "compact-extra-loop" {
                 let secondTask = MonitoredTask(id: "second-synthetic-task", provider: .claude,
                     title: "Review access settings", activity: "Checking permissions", isActive: true,
                     progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
                 var selectedTask = task
-                if scenario == "compact-loop" {
+                if scenario == "compact-loop" || scenario == "compact-extra-loop" {
                     selectedTask.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+                }
+                if scenario == "compact-extra-loop" {
+                    selectedTask.progressBasis = .task
+                    XCTAssertNotNil(selectedTask.compactExtraAgentStepLabel)
                 }
                 store.testSetExternalAvailability(previous: [selectedTask, secondTask],
                     unavailable: scenario == "compact-source" ? [.kimi, .deepseek] : [],
