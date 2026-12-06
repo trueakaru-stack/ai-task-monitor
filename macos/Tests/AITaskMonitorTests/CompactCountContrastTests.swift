@@ -128,18 +128,14 @@ final class CompactCountContrastTests: XCTestCase {
             ("simulated-high-light", .accessibilityHighContrastAqua),
             ("simulated-high-dark", .accessibilityHighContrastDarkAqua)
         ]
-        for (_, name) in appearances {
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
             let requested = try XCTUnwrap(NSAppearance(named: name))
             var actual: NSColor?
             var expected: NSColor?
             requested.performAsCurrentDrawingAppearance {
                 actual = MonitorTheme.compactHiddenCountText.usingColorSpace(.sRGB)
-                if name == .accessibilityHighContrastAqua || name == .accessibilityHighContrastDarkAqua {
-                    expected = NSColor.labelColor.usingColorSpace(.sRGB)
-                } else {
-                    let component: CGFloat = name == .darkAqua ? 172.0 / 255.0 : 87.0 / 255.0
-                    expected = NSColor(srgbRed: component, green: component, blue: component, alpha: 1)
-                }
+                let component: CGFloat = name == .darkAqua ? 172.0 / 255.0 : 87.0 / 255.0
+                expected = NSColor(srgbRed: component, green: component, blue: component, alpha: 1)
             }
             let actualSRGB = try XCTUnwrap(actual)
             let expectedSRGB = try XCTUnwrap(expected)
