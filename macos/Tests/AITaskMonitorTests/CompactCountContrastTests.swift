@@ -5,6 +5,20 @@ import SwiftUI
 import XCTest
 @testable import AITaskMonitor
 
+#if DEBUG
+private final class CompactCountContrastState: ObservableObject {
+    @Published var simulatedHighContrast: Bool?
+}
+
+private struct CompactCountContrastFixture<Content: View>: View {
+    @ObservedObject var state: CompactCountContrastState
+    let content: Content
+
+    var body: some View {
+        content.environment(\.compactCountTestHighContrast, state.simulatedHighContrast)
+    }
+}
+
 // Captures only synthetic windows on an isolated hosted runner.
 final class CompactCountContrastTests: XCTestCase {
     @available(macOS 14.0, *)
@@ -22,6 +36,8 @@ final class CompactCountContrastTests: XCTestCase {
         let output = try claudeSyntheticDirectory(prefix: "aitm-compact-count-contrast-")
         _ = NSApplication.shared
         NSApplication.shared.setActivationPolicy(.prohibited)
+        XCTAssertFalse(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
+                       "The runner must use the real standard system contrast for this fixture")
         defer { AppLanguage.previewOverride = nil }
 
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
@@ -71,9 +87,10 @@ final class CompactCountContrastTests: XCTestCase {
         func checkContrast(_ field: TruncatingTextField, bitmap: NSBitmapImageRep,
                            appearance: NSAppearance.Name, label: String, shouldLog: Bool = true) throws {
             let resolvedAppearance = field.effectiveAppearance
-            let match = resolvedAppearance.bestMatch(from: [.accessibilityHighContrastAqua,
-                .accessibilityHighContrastDarkAqua, .darkAqua, .aqua])
-            XCTAssertEqual(match, appearance, "The requested system appearance must reach the label")
+            let isHigh = appearance == .accessibilityHighContrastAqua || appearance == .accessibilityHighContrastDarkAqua
+            let isDark = appearance == .darkAqua || appearance == .accessibilityHighContrastDarkAqua
+            let match = resolvedAppearance.bestMatch(from: [.darkAqua, .aqua])
+            XCTAssertEqual(match, isDark ? .darkAqua : .aqua, "The requested light or dark appearance must reach the label")
             var resolvedForeground: NSColor?
             var resolvedSystemLabel: NSColor?
             resolvedAppearance.performAsCurrentDrawingAppearance {
@@ -85,9 +102,11 @@ final class CompactCountContrastTests: XCTestCase {
             let y = min(bitmap.pixelsHigh - 1, Int(CGFloat(bitmap.pixelsHigh) * 146 / 165))
             let background = try XCTUnwrap(bitmap.colorAt(x: x, y: y))
             let value = try ratio(foreground: foreground, background: background)
-            if shouldLog { print("COMPACT_COUNT_CONTRAST \(label) appearance=\(appearance.rawValue) ratio=\(value)") }
+            if shouldLog {
+                print("COMPACT_COUNT_CONTRAST \(label) mode=\(isHigh ? "simulated-high" : "system-standard") appearance=\(appearance.rawValue) ratio=\(value)")
+            }
             XCTAssertGreaterThanOrEqual(value, 4.5, "The label must remain readable against the rendered background")
-            if appearance == .accessibilityHighContrastAqua || appearance == .accessibilityHighContrastDarkAqua {
+            if isHigh {
                 let actualSRGB = try XCTUnwrap(foreground.usingColorSpace(.sRGB))
                 let expectedSRGB = try XCTUnwrap(resolvedSystemLabel)
                 XCTAssertEqual(actualSRGB.redComponent, expectedSRGB.redComponent, accuracy: 0.01)
@@ -106,16 +125,42 @@ final class CompactCountContrastTests: XCTestCase {
 
         let appearances: [(String, NSAppearance.Name)] = [
             ("light", .aqua), ("dark", .darkAqua),
-            ("high-light", .accessibilityHighContrastAqua), ("high-dark", .accessibilityHighContrastDarkAqua)
+            ("simulated-high-light", .accessibilityHighContrastAqua),
+            ("simulated-high-dark", .accessibilityHighContrastDarkAqua)
         ]
+        for (_, name) in appearances {
+            let requested = try XCTUnwrap(NSAppearance(named: name))
+            var actual: NSColor?
+            var expected: NSColor?
+            requested.performAsCurrentDrawingAppearance {
+                actual = MonitorTheme.compactHiddenCountText.usingColorSpace(.sRGB)
+                if name == .accessibilityHighContrastAqua || name == .accessibilityHighContrastDarkAqua {
+                    expected = NSColor.labelColor.usingColorSpace(.sRGB)
+                } else {
+                    let component: CGFloat = name == .darkAqua ? 172.0 / 255.0 : 87.0 / 255.0
+                    expected = NSColor(srgbRed: component, green: component, blue: component, alpha: 1)
+                }
+            }
+            let actualSRGB = try XCTUnwrap(actual)
+            let expectedSRGB = try XCTUnwrap(expected)
+            XCTAssertEqual(actualSRGB.redComponent, expectedSRGB.redComponent, accuracy: 0.005)
+            XCTAssertEqual(actualSRGB.greenComponent, expectedSRGB.greenComponent, accuracy: 0.005)
+            XCTAssertEqual(actualSRGB.blueComponent, expectedSRGB.blueComponent, accuracy: 0.005)
+            XCTAssertEqual(actualSRGB.alphaComponent, expectedSRGB.alphaComponent, accuracy: 0.005)
+            print("COMPACT_COUNT_DYNAMIC_COLOR requested=\(name.rawValue) verified")
+        }
         for (language, languageName) in [(AppLanguage.ru, "ru"), (AppLanguage.en, "en")] {
             AppLanguage.previewOverride = language
             for (appearanceName, appearance) in appearances {
+                let isHigh = appearance == .accessibilityHighContrastAqua || appearance == .accessibilityHighContrastDarkAqua
+                let contrastState = CompactCountContrastState()
+                contrastState.simulatedHighContrast = isHigh ? true : nil
                 let store = TaskStore(previewTasks: [])
                 store.isCompact = true
                 var dots: CGRect?
-                let host = NSHostingView(rootView: RootView().environmentObject(store)
-                    .environment(\.compactDotsFrameObserver, { dots = $0 }))
+                let view = RootView().environmentObject(store)
+                    .environment(\.compactDotsFrameObserver, { dots = $0 })
+                let host = NSHostingView(rootView: CompactCountContrastFixture(state: contrastState, content: view))
                 let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 165),
                     styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                     backing: .buffered, defer: false)
@@ -184,6 +229,9 @@ final class CompactCountContrastTests: XCTestCase {
                     let originalLabel = host.convert(countLabel.bounds, from: countLabel)
                     let originalDots = try XCTUnwrap(dots)
                     for (_, nextAppearance) in appearances + [("light", NSAppearance.Name.aqua)] {
+                        let nextHigh = nextAppearance == .accessibilityHighContrastAqua ||
+                            nextAppearance == .accessibilityHighContrastDarkAqua
+                        contrastState.simulatedHighContrast = nextHigh ? true : nil
                         window.appearance = NSAppearance(named: nextAppearance)
                         try await Task.sleep(nanoseconds: 300_000_000)
                         host.layoutSubtreeIfNeeded()
@@ -208,7 +256,8 @@ final class CompactCountContrastTests: XCTestCase {
                 let longText = compactHiddenTaskCountLabel(longCount)
                 let longHost = NSHostingView(rootView: RootView().compactHiddenCountLabel(longCount, dotsWidth: 54)
                     .frame(width: 372, height: 165, alignment: .bottomLeading)
-                    .background(MonitorTheme.surface))
+                    .background(MonitorTheme.surface)
+                    .environment(\.compactCountTestHighContrast, isHigh ? true : nil))
                 let longWindow = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 165),
                     styleMask: [.borderless], backing: .buffered, defer: false)
                 longWindow.isReleasedWhenClosed = false
@@ -243,3 +292,4 @@ final class CompactCountContrastTests: XCTestCase {
         }
     }
 }
+#endif
