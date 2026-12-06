@@ -395,10 +395,10 @@ struct RootView: View {
     }
 
     @ViewBuilder
-    private func compactHiddenCountLabel(_ count: Int, dotsWidth: CGFloat) -> some View {
+    func compactHiddenCountLabel(_ count: Int, dotsWidth: CGFloat) -> some View {
         if count > 0 {
             let text = compactHiddenTaskCountLabel(count)
-            TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: .secondaryLabelColor)
+            TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: MonitorTheme.compactHiddenCountText)
                 .frame(width: max(0, (372 - dotsWidth) / 2 - 26), height: 14, alignment: .leading)
                 .padding(.leading, 18)
         }

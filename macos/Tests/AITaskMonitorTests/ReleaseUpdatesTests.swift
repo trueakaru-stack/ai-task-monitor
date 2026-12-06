@@ -66,6 +66,16 @@ final class ReleaseUpdatesTests: XCTestCase {
             AvailableUpdate(version: "0.3.18", url: try XCTUnwrap(URL(string: releaseURL)))
         )
         XCTAssertNil(ReleaseSelector.select(data: publishedPointer, currentVersion: "0.3.18"))
+
+        let releaseURL019 = "https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.3.19/AITaskMonitor-macOS-0.3.19.dmg"
+        let publishedPointer019 = """
+        [{"tag_name":"v0.3.19","draft":false,"prerelease":false,"assets":[{"name":"AITaskMonitor-macOS-0.3.19.dmg","browser_download_url":"\(releaseURL019)","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}]}]
+        """.data(using: .utf8)!
+        XCTAssertEqual(
+            ReleaseSelector.select(data: publishedPointer019, currentVersion: "0.3.18"),
+            AvailableUpdate(version: "0.3.19", url: try XCTUnwrap(URL(string: releaseURL019)))
+        )
+        XCTAssertNil(ReleaseSelector.select(data: publishedPointer019, currentVersion: "0.3.19"))
     }
 
     func testTrustedURLRejectsAlteredDownloadAddresses() {
