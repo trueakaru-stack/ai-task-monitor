@@ -349,7 +349,8 @@ jobs:
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
           task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
           task_home="$AITM_TEST_TASK_ROOT/temp/updater-home"
-          /bin/mkdir -m 700 "$task_home"
+          task_support="$AITM_TEST_TASK_ROOT/temp/updater-support"
+          /bin/mkdir -m 700 "$task_home" "$task_support"
           cat > "$AITM_TEST_TASK_ROOT/temp/updater-network-probe.py" <<'PY'
           import errno
           import socket
@@ -375,7 +376,7 @@ jobs:
             suite="${entry%:*}"
             count="${entry#*:}"
             log="$AITM_TEST_TASK_ROOT/updater-$suite.log"
-            AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "CFFIXED_USER_HOME=$task_home" \
+            AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "CFFIXED_USER_HOME=$task_home" "AI_TASK_MONITOR_SUPPORT_DIR=$task_support" \
               "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$suite" \
               "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
             if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then
@@ -385,10 +386,10 @@ jobs:
           done
           cd "$AITM_TEST_TASK_ROOT/source/macos"
           task_lease="$AITM_TEST_TASK_ROOT/temp/updater-lease-fixture"
-          AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "CFFIXED_USER_HOME=$task_home" \
+          AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "CFFIXED_USER_HOME=$task_home" "AI_TASK_MONITOR_SUPPORT_DIR=$task_support" \
             "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc" \
             Sources/AITaskMonitor/ReleaseScheduleFileStore.swift integration-tests/release-lease-fixture/main.swift -o "$task_lease"
-          AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "CFFIXED_USER_HOME=$task_home" "$task_lease"
+          AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "CFFIXED_USER_HOME=$task_home" "AI_TASK_MONITOR_SUPPORT_DIR=$task_support" "$task_lease"
       - name: Verify isolated Claude socket
         id: socket_guard
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
