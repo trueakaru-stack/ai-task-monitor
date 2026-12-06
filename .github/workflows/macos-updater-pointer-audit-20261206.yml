@@ -148,3 +148,5 @@ jobs:
         shell: bash
         run: |
           printf '%s\n' 'Synthetic updater checks against the exact triggering commit only. No live updater endpoint, real profiles, installer or publication.' >> "$GITHUB_STEP_SUMMARY"
+
+# Run the offline audit for this release-candidate snapshot.
