@@ -56,6 +56,13 @@ final class CompactActivityGapTests: XCTestCase {
         XCTAssertNotNil(claude.planStatusNote)
         var claudeWarning = claude
         claudeWarning.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+        var claudeTwoLineWarning = task("claude-two-line", provider: .claude, steps: plan,
+                                        progressBasis: .task, agents: 2)
+        claudeTwoLineWarning.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+        XCTAssertNotNil(claudeTwoLineWarning.compactExtraAgentStepLabel)
+        XCTAssertNotNil(claudeTwoLineWarning.planStatusNote)
+        var claudeUnconfirmed = claude
+        claudeUnconfirmed.planConfirmed = false
         let scenarios = [
             Scenario(name: "empty", tasks: [], selectedID: nil, unavailable: []),
             Scenario(name: "one", tasks: [ordinary], selectedID: ordinary.id, unavailable: []),
@@ -66,6 +73,9 @@ final class CompactActivityGapTests: XCTestCase {
             Scenario(name: "two-line-warning", tasks: [twoLineWarning, ordinary], selectedID: twoLineWarning.id, unavailable: []),
             Scenario(name: "claude-note", tasks: [claude, ordinary], selectedID: claude.id, unavailable: []),
             Scenario(name: "claude-note-warning", tasks: [claudeWarning, ordinary], selectedID: claudeWarning.id, unavailable: []),
+            Scenario(name: "claude-note-two-line-warning", tasks: [claudeTwoLineWarning, ordinary], selectedID: claudeTwoLineWarning.id, unavailable: []),
+            Scenario(name: "claude-unconfirmed-note", tasks: [claudeUnconfirmed, ordinary], selectedID: claudeUnconfirmed.id, unavailable: []),
+            Scenario(name: "claude-note-source-warning", tasks: [claude, ordinary], selectedID: claude.id, unavailable: [.kimi]),
             Scenario(name: "source-warning", tasks: [planned, ordinary], selectedID: planned.id, unavailable: [.kimi])
         ]
 
@@ -120,8 +130,13 @@ final class CompactActivityGapTests: XCTestCase {
                         let titleFrame = host.convert(title.bounds, from: title)
                         let current = try XCTUnwrap(details)
                         let action = try XCTUnwrap(current.action)
-                        if let expectedTitleY { XCTAssertEqual(titleFrame.midY, expectedTitleY, accuracy: 1) }
-                        else { expectedTitleY = titleFrame.midY }
+                        if selected.compactExtraAgentStepLabel == nil {
+                            if let expectedTitleY { XCTAssertEqual(titleFrame.midY, expectedTitleY, accuracy: 1) }
+                            else { expectedTitleY = titleFrame.midY }
+                        } else if let expectedTitleY {
+                            XCTAssertGreaterThan(abs(titleFrame.midY - expectedTitleY), 1,
+                                                 "The extra step may move the heading, but not the action")
+                        }
                         if let expectedActionY { XCTAssertEqual(action.midY, expectedActionY, accuracy: 1) }
                         else { expectedActionY = action.midY }
                         let shownText = store.compactUnavailableMessage.isEmpty
@@ -129,12 +144,17 @@ final class CompactActivityGapTests: XCTestCase {
                             : store.compactUnavailableMessage
                         let actionField = try XCTUnwrap(fields.first { $0.stringValue == shownText })
                         XCTAssertGreaterThanOrEqual(actionField.visibleRect.height, actionField.bounds.height - 1)
-                        XCTAssertFalse(host.convert(actionField.bounds, from: actionField).intersects(titleFrame))
+                        let actionFrame = host.convert(actionField.bounds, from: actionField)
+                        XCTAssertFalse(actionFrame.intersects(titleFrame))
                         if let extra = selected.compactExtraAgentStepLabel {
                             let stepField = try XCTUnwrap(fields.first { $0.stringValue == extra })
                             XCTAssertGreaterThanOrEqual(stepField.visibleRect.height, stepField.bounds.height - 1)
                             XCTAssertFalse(host.convert(stepField.bounds, from: stepField)
-                                .intersects(host.convert(actionField.bounds, from: actionField)))
+                                .intersects(actionFrame))
+                        } else {
+                            let gap = max(actionFrame.minY - titleFrame.maxY, titleFrame.minY - actionFrame.maxY)
+                            print("COMPACT_HEADER_GAP scenario=\(scenario.name) gap=\(gap)")
+                            XCTAssertLessThanOrEqual(gap, 6, "The task title and action must remain a close group")
                         }
                         if selected.compactLoopWarning != nil || !store.compactUnavailableMessage.isEmpty {
                             let warning = try XCTUnwrap(warningLayout)

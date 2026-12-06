@@ -141,7 +141,10 @@ final class CompactWindowEventTests: XCTestCase {
 
         store.isCompact = true
         NSApplication.shared.setActivationPolicy(.prohibited)
-        let hosting = NSHostingView(rootView: RootView().environmentObject(store))
+        // A genuinely short visible screen exercises overflow after the ordinary
+        // two-line case was made to fit in the standard 165 pt window.
+        let hosting = NSHostingView(rootView: RootView().environmentObject(store)
+            .environment(\.compactFixtureScreenHeight, 145))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 165),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -150,6 +153,7 @@ final class CompactWindowEventTests: XCTestCase {
         defer { window.close() }
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.frame.height, 145, accuracy: 0.5)
 
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let scroll = try XCTUnwrap(descendants(hosting).compactMap { $0 as? NSScrollView }.first)

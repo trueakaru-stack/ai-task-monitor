@@ -55,6 +55,12 @@ private struct CompactDetailFramesObserverKey: EnvironmentKey {
     static var defaultValue: ((CompactDetailFrames) -> Void)? = nil
 }
 
+#if DEBUG
+private struct CompactFixtureScreenHeightKey: EnvironmentKey {
+    static var defaultValue: CGFloat? = nil
+}
+#endif
+
 private struct CompactEmptyMessageObserverKey: EnvironmentKey {
     static var defaultValue: ((String) -> Void)? = nil
 }
@@ -87,6 +93,13 @@ extension EnvironmentValues {
         get { self[CompactDetailFramesObserverKey.self] }
         set { self[CompactDetailFramesObserverKey.self] = newValue }
     }
+
+    #if DEBUG
+    var compactFixtureScreenHeight: CGFloat? {
+        get { self[CompactFixtureScreenHeightKey.self] }
+        set { self[CompactFixtureScreenHeightKey.self] = newValue }
+    }
+    #endif
 }
 
 struct RootView: View {
@@ -99,6 +112,9 @@ struct RootView: View {
     @Environment(\.compactEmptyMessageObserver) private var compactEmptyMessageObserver
     @Environment(\.compactContentFrameObserver) private var compactContentFrameObserver
     @Environment(\.compactDetailFramesObserver) private var compactDetailFramesObserver
+    #if DEBUG
+    @Environment(\.compactFixtureScreenHeight) private var compactFixtureScreenHeight
+    #endif
     @State private var compactScreenHeight: CGFloat = 0
 
     var body: some View {
@@ -359,6 +375,7 @@ struct RootView: View {
     }
     private func compactTaskDetails(_ task: MonitoredTask, availableHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+                Spacer(minLength: 0)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(task.provider.displayName).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.accentColor)
                         .opacity(store.compactProviders.count > 1 ? 1 : 0)
@@ -394,7 +411,6 @@ struct RootView: View {
                         }
                     }
                 }
-                Spacer(minLength: 0)
                 Group {
                     if let sourceWarning = visibleCompactSourceWarning {
                         CompactWarningRow(text: sourceWarning)
@@ -415,6 +431,7 @@ struct RootView: View {
                         }
                     }
                 }
+                .padding(.top, task.compactExtraAgentStepLabel == nil ? 5 : 3)
                 if let planNote = task.planStatusNote {
                     Text(planNote).font(.system(size: 11.5))
                         .foregroundStyle(colorScheme == .light ? MonitorTheme.primary : MonitorTheme.secondary)
@@ -462,7 +479,11 @@ struct RootView: View {
     private var compactHeight: CGFloat {
         // Fit the two-line step and the full aligned warning button in every compact state.
         let screen = compactScreenHeight > 0 ? compactScreenHeight : NSScreen.main?.visibleFrame.height
+        #if DEBUG
+        return compactWindowHeight(desired: 165, visibleHeight: compactFixtureScreenHeight ?? screen)
+        #else
         return compactWindowHeight(desired: 165, visibleHeight: screen)
+        #endif
     }
 }
 
