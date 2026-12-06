@@ -159,7 +159,10 @@ final class CompactProductionTimerTests: XCTestCase {
             if let field = view as? TruncatingTextField, field.stringValue == text { return field }
             return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
         }
-        let field = try XCTUnwrap(findField(dots[targetIndex].task.title, in: hosting))
+        let currentTitle = dots[store.compactSelectedIndex].task.title
+        let targetTitle = dots[targetIndex].task.title
+        XCTAssertNotEqual(currentTitle, targetTitle, "The synthetic task titles must be distinguishable")
+        let field = try XCTUnwrap(findField(currentTitle, in: hosting))
         let titleFrame = field.convert(field.bounds, to: hosting)
         XCTAssertGreaterThan(titleFrame.width, 50)
         func bitmap() throws -> NSBitmapImageRep {
@@ -179,12 +182,22 @@ final class CompactProductionTimerTests: XCTestCase {
                 context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
         }
         let started = ProcessInfo.processInfo.systemUptime
-        window.sendEvent(try mouse(.leftMouseDown)); window.sendEvent(try mouse(.leftMouseUp))
+        let mouseDown = try mouse(.leftMouseDown)
+        let mouseUp = try mouse(.leftMouseUp)
+        NSApplication.shared.postEvent(mouseUp, atStart: true)
+        window.sendEvent(mouseDown)
+        if let pending = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
+                                                        inMode: .default, dequeue: true) {
+            if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
+            else { NSApplication.shared.postEvent(pending, atStart: true) }
+        }
         var renderedAfter: TimeInterval?
         repeat {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01))
             let after = try bitmap()
-            if titlePixelsChanged(before, after, title: titleFrame, host: hosting) {
+            if let targetField = findField(targetTitle, in: hosting),
+               targetField.visibleRect.height >= targetField.bounds.height - 1,
+               titlePixelsChanged(before, after, title: titleFrame, host: hosting) {
                 renderedAfter = ProcessInfo.processInfo.systemUptime - started
                 break
             }
@@ -193,6 +206,7 @@ final class CompactProductionTimerTests: XCTestCase {
         print(String(format: "Synthetic compact title redraw (%@): %.1f ms", blockClaude ? "Claude" : "Codex", elapsed * 1_000))
         XCTAssertLessThan(elapsed, 1)
         XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, target)
+        XCTAssertNotNil(findField(targetTitle, in: hosting), "The selected task title must be rendered")
         XCTAssertTrue(blockClaude ? store.testClaudeReadInFlight : store.testCodexReadInFlight,
                       "The click must be processed before the blocked reader resumes")
         gate.release.signal()
