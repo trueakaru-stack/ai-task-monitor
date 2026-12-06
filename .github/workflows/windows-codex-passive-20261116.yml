@@ -239,6 +239,21 @@ jobs:
                   Invoke-Isolated $powershell $arguments
                   if(-not [IO.File]::Exists((Join-Path $root "screenshots/$stem.png"))){throw 'Source warning screenshot is missing.'}
                 }}
+                $layoutOutput=@(Invoke-Isolated $powershell @('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/tests/Test-CompactLayoutUi.ps1')))
+                $layoutLines=($layoutOutput -join "`n") -split "`r?`n"
+                $layoutRootLine=@($layoutLines|Where-Object {$_.StartsWith('Compact layout screenshots: ',[StringComparison]::Ordinal)})
+                if($layoutRootLine.Count -ne 1){throw 'Compact layout screenshot directory is missing.'}
+                $layoutRoot=[IO.Path]::GetFullPath($layoutRootLine[0].Substring('Compact layout screenshots: '.Length))
+                $allowedRoot=[IO.Path]::GetFullPath((Join-Path $root 'temp')).TrimEnd('\')+'\'
+                if(-not ($layoutRoot.TrimEnd('\')+'\').StartsWith($allowedRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'Compact layout screenshots escaped the isolated directory.'}
+                foreach($theme in @('dark','light')){
+                  $layoutFrame=Join-Path $layoutRoot ($theme+'-ru/frames/compact-same-source-no-plan.png')
+                  if(-not [IO.File]::Exists($layoutFrame) -or (([IO.File]::GetAttributes($layoutFrame) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){throw 'Same-source compact screenshot is missing or redirected.'}
+                  for($parent=[IO.FileInfo]::new($layoutFrame).Directory;$null -ne $parent;$parent=$parent.Parent){
+                    if(($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'A compact screenshot parent is redirected.'}
+                  }
+                  [IO.File]::Copy($layoutFrame,(Join-Path $root ("screenshots/showcase-compact-same-source-$theme-ru.png")),$false)
+                }
               }
               if($env:AITM_TEST_PART -eq 'screenshots-related'){
                 foreach($theme in @('dark','light')){foreach($mode in @('expanded','compact')){

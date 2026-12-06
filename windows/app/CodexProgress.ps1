@@ -824,7 +824,7 @@ try{
  $script:codexCloudController=New-CodexCloudController
  $script:codexCloudModulesAvailable=$true
 }catch{}
-$script:currentVersion='0.2.18'
+$script:currentVersion='0.2.19'
 $script:availableUpdate=$null
 $script:dismissedUpdate=''
 $script:updateRequest=$null
@@ -1333,9 +1333,9 @@ function Tr([string]$text){
      </StackPanel>
     </Grid>
      <Grid Grid.Row="1" Margin="16,10,16,12">
-      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="19"/></Grid.RowDefinitions>
       <ScrollViewer x:Name="CompactContentScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Stretch" Focusable="False">
-       <StackPanel x:Name="CompactTasksPanel"/>
+       <StackPanel x:Name="CompactTasksPanel" VerticalAlignment="Bottom"/>
       </ScrollViewer>
       <Grid Grid.Row="1">
        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -5249,9 +5249,8 @@ function Add-CompactTask($task,[string]$sourceWarning='') {
  $container=New-Object Windows.Controls.Grid; $container.Margin=New-Object Windows.Thickness(0)
  $r1=New-Object Windows.Controls.RowDefinition; $r1.Height=[Windows.GridLength]::Auto
  $r2=New-Object Windows.Controls.RowDefinition; $r2.Height=[Windows.GridLength]::Auto
- $r3=New-Object Windows.Controls.RowDefinition; $r3.Height=[Windows.GridLength]::Auto
- $r4=New-Object Windows.Controls.RowDefinition; $r4.Height=[Windows.GridLength]::Auto
- $container.RowDefinitions.Add($r1); $container.RowDefinitions.Add($r2); $container.RowDefinitions.Add($r3); $container.RowDefinitions.Add($r4)
+ $r3=New-Object Windows.Controls.RowDefinition; $r3.Height=New-Object Windows.GridLength(20)
+ $container.RowDefinitions.Add($r1); $container.RowDefinitions.Add($r2); $container.RowDefinitions.Add($r3)
 
  $header=New-Object Windows.Controls.Grid
  $c1=New-Object Windows.Controls.ColumnDefinition; $c1.Width=New-Object Windows.GridLength(1,"Star")
@@ -5299,10 +5298,10 @@ function Add-CompactTask($task,[string]$sourceWarning='') {
  [Windows.Controls.Grid]::SetRow($activityRow,1); $container.Children.Add($activityRow)|Out-Null
  $warningPanel=New-Object Windows.Controls.StackPanel
  $planNoteText=Plan-StatusNote $task
- if($planNoteText){$planNote=Text $planNoteText 11.5 $script:palette.Muted;$warningPanel.Children.Add($planNote)|Out-Null}
+ if($planNoteText){$planNote=Text $planNoteText 11.5 $script:palette.Muted;$planNote.TextWrapping='NoWrap';$planNote.TextTrimming='CharacterEllipsis';Add-ConditionalHint $planNote $planNoteText 'line';$warningPanel.Children.Add($planNote)|Out-Null}
  [Windows.Controls.Grid]::SetRow($warningPanel,2); $container.Children.Add($warningPanel)|Out-Null
  $hideClaudePlanState=([string]$task.Provider -in @('claude','codex') -and (-not [bool](Prop $task 'PlanConfirmed' $true) -or [string](Prop $task 'Status' '') -eq 'Статус не подтверждён'))
- if(-not $hideClaudePlanState -and $task.ProgressKind -ne "none" -and $null -ne $task.Progress){$bar=New-Object Windows.Controls.ProgressBar; $bar.Maximum=100; $bar.Value=$task.Progress; $bar.Height=2; $bar.Margin=New-Object Windows.Thickness(0,4,0,0); [Windows.Controls.Grid]::SetRow($bar,3); $container.Children.Add($bar)|Out-Null}
+ if(-not $hideClaudePlanState -and $task.ProgressKind -ne "none" -and $null -ne $task.Progress){$bar=New-Object Windows.Controls.ProgressBar; $bar.Maximum=100; $bar.Value=$task.Progress; $bar.Height=2; $bar.VerticalAlignment='Top'; $bar.Margin=New-Object Windows.Thickness(0,$(if($planNoteText){18}else{4}),0,0); [Windows.Controls.Grid]::SetRow($bar,2); $container.Children.Add($bar)|Out-Null}
  $compactTasksPanel.Children.Add($container)|Out-Null
 }
 
@@ -5432,6 +5431,7 @@ function Render-CompactTasks($tasks) {
  $compactTasks=@(if(-not $script:compactWorkerError){Compact-VisibleTasks $tasks})
  $script:compactShowProviderLabels=Compact-ShowProviderLabels $compactTasks
  $visibleTasks=@($compactTasks|Select-Object -First 3)
+ $compactTasksPanel.VerticalAlignment=if($visibleTasks.Count -gt 0){'Bottom'}else{'Top'}
  if($script:compactWorkerError){
   $warningText=Tr 'Не удалось обновить задачи'
  }else{
@@ -6519,19 +6519,23 @@ if ($SnapshotFile) {
    $window.Top=[Windows.SystemParameters]::WorkArea.Bottom-$window.Height
    $layoutTop=$window.Top;$layoutHeight=$window.Height
    if($layoutHeight -ne 197){throw 'The compact window did not use the agreed fixed frame.'}
-   $referenceDotAxis=$null;$savedCompactCounts=@{}
+   $referenceDotAxis=$null;$referenceTitleAxis=$null;$referenceActivityAxis=$null;$savedCompactCounts=@{}
    foreach($count in @(0,1,2,4,2,4)){
     $PreviewActiveTasks=$count;$script:fingerprint='';Update-View
     if($count -gt 0){$script:compactTaskId='preview-0';Render-CompactTasks $script:lastAllTasks}
     $window.UpdateLayout()
     if($window.Height -ne $layoutHeight -or $window.Top -ne $layoutTop){throw 'Changing task count moved or resized the compact window.'}
-    if($compactContentScroll.ComputedVerticalScrollBarVisibility -eq 'Visible' -or $compactContentScroll.ScrollableHeight -gt 0.5){throw ('A normal compact task state overflowed: '+$count)}
+    if($compactContentScroll.ComputedVerticalScrollBarVisibility -eq 'Visible' -or $compactContentScroll.ScrollableHeight -gt 0.5){throw ('A normal compact task state overflowed: '+$count+' viewport='+$compactContentScroll.ViewportHeight+' extent='+$compactContentScroll.ExtentHeight+' overflow='+$compactContentScroll.ScrollableHeight)}
     $expectedDots=if($count -gt 1){[Math]::Min($count,3)}else{0}
     if($compactDotsPanel.Children.Count -ne $expectedDots){throw 'The compact task dots do not match the visible tasks.'}
     if($count -gt 0){
      $title=Find-CompactLayoutElement $compactTasksPanel 'task-title'
      $activity=Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'
      if($null -eq $title -or $null -eq $activity){throw 'The compact title or activity is missing.'}
+     $titleAxis=$title.TranslatePoint([Windows.Point]::new(0,0),$window).Y
+     $activityAxis=$activity.TranslatePoint([Windows.Point]::new(0,0),$window).Y
+     if($null -eq $referenceTitleAxis){$referenceTitleAxis=$titleAxis;$referenceActivityAxis=$activityAxis}
+     elseif([Math]::Abs($titleAxis-$referenceTitleAxis) -gt 1 -or [Math]::Abs($activityAxis-$referenceActivityAxis) -gt 1){throw 'Changing task count or source labels moved the compact task lines.'}
      if($title.FontSize -ne 13.5 -or $activity.FontSize -ne 11.5){throw 'The compact title and activity sizes are incorrect.'}
      if($title.TextTrimming -ne 'CharacterEllipsis' -or $activity.TextTrimming -ne 'CharacterEllipsis' -or
         [string]$title.Tag.Text -cne [string]$title.Text -or [string]$activity.Tag.Text -cne [string]$activity.Text){throw 'The compact task lines lost their ellipsis or full-text hints.'}
@@ -6565,6 +6569,24 @@ if ($SnapshotFile) {
     }
     if(-not $savedCompactCounts.ContainsKey([string]$count)){Save-CompactLayoutFrame ('tasks-'+$count);$savedCompactCounts[[string]$count]=$true}
    }
+   # Two tasks from one source reproduce the short no-plan layout.
+   $sameSourceFirst=@($script:lastAllTasks|Where-Object {[string]$_.Id -ceq 'preview-0'})[0].PSObject.Copy()
+   $sameSourceFirst.Id='same-source-1';$sameSourceFirst.Steps=@();$sameSourceFirst.Progress=$null;$sameSourceFirst.ProgressKind='none'
+   $sameSourceFirst.Title=Preview-Text 'Подготовить материалы для публикации' 'Prepare materials for publication'
+   $sameSourceFirst.Activity=Preview-Text 'Проверяю описание и изображения' 'Checking the description and images'
+   $sameSourceSecond=$sameSourceFirst.PSObject.Copy();$sameSourceSecond.Id='same-source-2'
+   $script:compactTaskId=[string]$sameSourceFirst.Id;Render-CompactTasks @($sameSourceFirst,$sameSourceSecond);$window.UpdateLayout()
+   $shortTitle=Find-CompactLayoutElement $compactTasksPanel 'task-title'
+   $shortActivity=Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'
+   if($null -eq $shortTitle -or $null -eq $shortActivity -or $script:compactShowProviderLabels -or $compactDotsPanel.Children.Count -ne 2){throw 'The same-source no-plan fixture is incomplete.'}
+   $shortTitleY=$shortTitle.TranslatePoint([Windows.Point]::new(0,0),$window).Y
+   $shortActivityOrigin=$shortActivity.TranslatePoint([Windows.Point]::new(0,0),$window)
+   $shortDotOrigin=$compactDotsPanel.Children[0].Content.TranslatePoint([Windows.Point]::new(0,0),$window)
+   $activityDotGap=$shortDotOrigin.Y-($shortActivityOrigin.Y+$shortActivity.ActualHeight)
+   if([Math]::Abs($shortTitleY-$referenceTitleAxis) -gt 1 -or [Math]::Abs($shortActivityOrigin.Y-$referenceActivityAxis) -gt 1){throw 'The compact task lines moved when the plan disappeared.'}
+   if($activityDotGap -lt 16 -or $activityDotGap -gt 30){throw ('The gap after a short compact action is incorrect: '+$activityDotGap)}
+   if($compactContentScroll.ComputedVerticalScrollBarVisibility -eq 'Visible' -or $compactContentScroll.ScrollableHeight -gt 0.5){throw 'The same-source no-plan task overflowed.'}
+   Save-CompactLayoutFrame 'same-source-no-plan'
    # A single Claude task can contain both a plan note and a progress bar.
    # Keep that dense state visible without borrowing the dots' row.
    $claudeTask=@($script:lastAllTasks|Where-Object {[string]$_.Id -ceq 'preview-1'})[0].PSObject.Copy()
@@ -6586,6 +6608,7 @@ if ($SnapshotFile) {
     foreach($bar in $claudeBars){
      $barOrigin=$bar.TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll)
      if($barOrigin.Y+$bar.ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The single Claude task progress is clipped.'}
+     if($barOrigin.Y -lt $noteOrigin.Y+$claudeNotes[0].ActualHeight-0.5){throw 'The single Claude task note overlaps its progress.'}
     }
     $claudeWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
     if($claudeCase -eq 'source-warning' -and $null -eq $claudeWarning){throw 'The single Claude task source warning is missing.'}
@@ -6605,11 +6628,15 @@ if ($SnapshotFile) {
     $claudeContainer=@($compactTasksPanel.Children|Where-Object {$_ -is [Windows.Controls.Grid]}|Select-Object -First 1)
     $claudeNotes=@($claudeContainer[0].Children|Where-Object {$_ -is [Windows.Controls.StackPanel] -and [Windows.Controls.Grid]::GetRow($_) -eq 2}|ForEach-Object {$_.Children}|Where-Object {$_ -is [Windows.Controls.TextBlock]})
     if($claudeNotes.Count -ne 1 -or [string]$claudeNotes[0].Text -cne (Plan-StatusNote $claudeTask)){throw 'The mixed-source Claude plan note is missing.'}
+    if($claudeNotes[0].TextWrapping -ne 'NoWrap' -or $claudeNotes[0].TextTrimming -ne 'CharacterEllipsis' -or [string]$claudeNotes[0].Tag.Text -cne [string]$claudeNotes[0].Text){throw 'The compact plan note lost its ellipsis or full-text hint.'}
+    $mixedTitle=Find-CompactLayoutElement $compactTasksPanel 'task-title'
+    $mixedAction=if($claudeCase -eq 'source-warning'){Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'}else{Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'}
+    if($null -eq $mixedTitle -or $null -eq $mixedAction -or [Math]::Abs($mixedTitle.TranslatePoint([Windows.Point]::new(0,0),$window).Y-$referenceTitleAxis) -gt 1 -or [Math]::Abs($mixedAction.TranslatePoint([Windows.Point]::new(0,0),$window).Y-$referenceActivityAxis) -gt 1){throw 'Switching to Claude or its warning moved the compact task lines.'}
     $noteOrigin=$claudeNotes[0].TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll)
     if($noteOrigin.Y+$claudeNotes[0].ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The mixed-source Claude plan note is clipped.'}
     $claudeBars=@($claudeContainer[0].Children|Where-Object {$_ -is [Windows.Controls.ProgressBar]})
     if(($claudeCase -eq 'unconfirmed-plan' -and $claudeBars.Count -ne 0) -or ($claudeCase -ne 'unconfirmed-plan' -and $claudeBars.Count -ne 1)){throw 'The mixed-source Claude progress is incorrect.'}
-    foreach($bar in $claudeBars){$barOrigin=$bar.TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll);if($barOrigin.Y+$bar.ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The mixed-source Claude progress is clipped.'}}
+    foreach($bar in $claudeBars){$barOrigin=$bar.TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll);if($barOrigin.Y+$bar.ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The mixed-source Claude progress is clipped.'};if($barOrigin.Y -lt $noteOrigin.Y+$claudeNotes[0].ActualHeight-0.5){throw 'The mixed-source Claude note overlaps its progress.'}}
    }
    $script:sourceErrors=$savedErrors;$script:sourcePartialConnections=$savedConnections;$script:sourcePartialData=$savedData;$script:sourceCodexIncomplete=$savedIncomplete
    $script:lastAllTasks=@($script:lastAllTasks|Sort-Object -Property Id)
@@ -6891,7 +6918,7 @@ if ($SnapshotFile) {
    $PreviewLoopWarning=$false;$childLoopB.Warning=$false;Render-CompactTasks $childTasks;$window.UpdateLayout()
    if($null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity') -or $null -ne (Find-CompactLayoutElement $compactTasksPanel 'compact-loop-warning')){throw 'The task action did not return after child loops resolved.'}
    [void]$script:diagnosticRuntime.LoopStates.Remove('codex:agent-a');[void]$script:diagnosticRuntime.LoopStates.Remove('codex:agent-b')
-   Write-Output ('Compact layout UI: 0/1/2/4 tasks, title, activity, dots, Codex/Claude loop resolution and bottom-edge geometry verified; click-ms='+$clickMilliseconds+'; action-center-dip='+[Math]::Round($activityCenter,2)+'; source-center-dip='+[Math]::Round($sourceCenter,2)+'; source-icon-center-dip='+[Math]::Round($sourceIconCenter,2)+'; loop-center-dip='+[Math]::Round($loopCenter,2)+'; loop-icon-center-dip='+[Math]::Round($loopIconCenter,2)+'; source-only-overflow-dip='+[Math]::Round($sourceOnlyOverflow,2)+'; combined-overflow-dip='+[Math]::Round($overflow,2))
+   Write-Output ('Compact layout UI: 0/1/2/4 tasks, title, activity, dots, Codex/Claude loop resolution and bottom-edge geometry verified; click-ms='+$clickMilliseconds+'; action-dot-gap-dip='+[Math]::Round($activityDotGap,2)+'; action-center-dip='+[Math]::Round($activityCenter,2)+'; source-center-dip='+[Math]::Round($sourceCenter,2)+'; source-icon-center-dip='+[Math]::Round($sourceIconCenter,2)+'; loop-center-dip='+[Math]::Round($loopCenter,2)+'; loop-icon-center-dip='+[Math]::Round($loopIconCenter,2)+'; source-only-overflow-dip='+[Math]::Round($sourceOnlyOverflow,2)+'; combined-overflow-dip='+[Math]::Round($overflow,2))
   }
  if($PreviewSourceWorker){
   function Wait-PreviewSource([long]$generation) {
