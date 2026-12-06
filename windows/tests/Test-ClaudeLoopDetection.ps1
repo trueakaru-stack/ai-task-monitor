@@ -16,11 +16,16 @@ for($i=1;$i -le 4;$i++){Attempt $tracker ('a'+$i)}
 if($tracker.Warning -or $tracker.Times.Count -ne 4){throw 'A warning appeared before the threshold.'}
 Attempt $tracker 'a5'
 if(-not $tracker.Warning -or $tracker.Times.Count -ne 5){throw 'Five matching failures did not produce a warning.'}
+$firstWarningId=$tracker.WarningId
+if($firstWarningId -notmatch '^[0-9a-f]{32}$'){throw 'The warning lacks a unique identifier.'}
 $tracker.Dismissed=$true
 Attempt $tracker 'a6'
-if(-not $tracker.Warning -or -not $tracker.Dismissed){throw 'Dismissal did not persist for the same sequence.'}
+if(-not $tracker.Warning -or -not $tracker.Dismissed -or $tracker.WarningId -cne $firstWarningId){throw 'Dismissal or identity did not persist for the same sequence.'}
 Update-ClaudeLoopTracker $tracker (Event 'edit' '') $now
-if($tracker.Warning -or $tracker.Dismissed -or $tracker.Times.Count -ne 0){throw 'A file edit did not reset the sequence.'}
+if($tracker.Warning -or $tracker.Dismissed -or $tracker.WarningId -or $tracker.Times.Count -ne 0){throw 'A file edit did not reset the sequence.'}
+for($i=1;$i -le 5;$i++){Attempt $tracker ('new-warning'+$i)}
+if(-not $tracker.Warning -or -not $tracker.WarningId -or $tracker.WarningId -ceq $firstWarningId){throw 'A new warning reused the old warning identifier.'}
+Update-ClaudeLoopTracker $tracker (Event 'edit' '') $now
 
 for($i=1;$i -le 4;$i++){Attempt $tracker ('different'+$i)}
 Attempt $tracker 'different5' $different

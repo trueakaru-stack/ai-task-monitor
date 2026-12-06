@@ -146,7 +146,7 @@ Require (-not $runtime.LoopStates['codex:'+$badUtf8Id].Warning -and $runtime.Loo
 # Evaluate the actual app predicates against the observed agent state.
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $app 'CodexProgress.ps1'),[ref]$tokens,[ref]$errors)
 Require ($errors.Count -eq 0) 'Could not parse the application.'
-foreach($name in @('Prop','Task-VisualActive','Get-LoopWarning','Related-AgentFingerprint')){
+foreach($name in @('Prop','Task-VisualActive','Get-LoopWarning','Loop-VisualFingerprint','Related-AgentFingerprint')){
  $nodes=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true))
  Require ($nodes.Count -eq 1) ('Missing app function: '+$name)
  . ([scriptblock]::Create($nodes[0].Extent.Text))

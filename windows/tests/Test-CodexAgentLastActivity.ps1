@@ -4,7 +4,7 @@ Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -E
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Application source could not be parsed.'}
-$definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Localized-TaskActivity','Localized-CompactTaskActivity','Related-AgentActivity','Task-VisualActive','Get-LoopWarning','Related-AgentFingerprint','Unconfirmed-Tasks')){
+$definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Localized-TaskActivity','Localized-CompactTaskActivity','Related-AgentActivity','Task-VisualActive','Get-LoopWarning','Loop-VisualFingerprint','Related-AgentFingerprint','Unconfirmed-Tasks')){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
 }

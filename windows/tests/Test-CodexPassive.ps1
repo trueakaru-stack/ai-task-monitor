@@ -14,7 +14,7 @@ Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -E
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source failed to parse.'}
-$names=@('Prop','Tr','Localized-TaskTitle','Localized-TaskActivity','Localized-CompactTaskActivity','Source-WarningText','Lock-State','Find-PriorLifecycle','Thread-State','Codex-Uncertain','Session-File',
+$names=@('Prop','Tr','Localized-TaskTitle','Localized-TaskActivity','Localized-CompactTaskActivity','Source-WarningGroups','Source-WarningText','Lock-State','Find-PriorLifecycle','Thread-State','Codex-Uncertain','Session-File',
  'Session-Workspace','Progress-Files','Manual-Tasks','Read-TailText','Codex-Plan','Codex-TurnStartIndex','Codex-ContainsIdentifier','Codex-CurrentToolActivity','Codex-FigmaCompleted','Codex-FirstFigmaCompletion','Codex-Activity','Read-ObservedCodexTail','Codex-ObservedActivity','Codex-SafeLastText','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Confirm-CodexTerminal',
  'Plan-Progress','Codex-IndexCandidates','Codex-SubagentMetadata','Codex-ReadSubagentMetadata','Codex-UnindexedCandidates','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
 $definitions=foreach($name in $names){

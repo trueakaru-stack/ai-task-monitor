@@ -10,14 +10,14 @@ function New-CodexLoopTracker {
   Key=$Key;Since=$Since.ToUniversalTime();Threshold=$Threshold;WindowMinutes=$WindowMinutes
   Fingerprint="";ExitCode=$null;Times=(New-Object 'Collections.Generic.List[DateTimeOffset]')
   Seen=(New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal));SeenOrder=(New-Object 'Collections.Generic.Queue[string]')
-  Warning=$false;Dismissed=$false;VerifiedSource=$false;CanShow=$true
+  Warning=$false;WarningId='';Dismissed=$false;VerifiedSource=$false;CanShow=$true
   SourcePath='';SourceIdentity='';StartKey='';ExpectedThreadId='';ExpectedTurnId='';RequireEventTurn=$false;TurnEnded=$false
  }
 }
 
 function Copy-CodexLoopTracker($Tracker) {
  $copy=New-CodexLoopTracker -Key $Tracker.Key -Since $Tracker.Since -Threshold $Tracker.Threshold -WindowMinutes $Tracker.WindowMinutes
- $copy.Fingerprint=$Tracker.Fingerprint;$copy.ExitCode=$Tracker.ExitCode;$copy.Warning=$Tracker.Warning;$copy.Dismissed=$Tracker.Dismissed
+ $copy.Fingerprint=$Tracker.Fingerprint;$copy.ExitCode=$Tracker.ExitCode;$copy.Warning=$Tracker.Warning;$copy.WarningId=$Tracker.WarningId;$copy.Dismissed=$Tracker.Dismissed
  $copy.VerifiedSource=$Tracker.VerifiedSource;$copy.CanShow=$Tracker.CanShow
  $copy.SourcePath=$Tracker.SourcePath;$copy.SourceIdentity=$Tracker.SourceIdentity;$copy.StartKey=$Tracker.StartKey
  $copy.ExpectedThreadId=$Tracker.ExpectedThreadId;$copy.ExpectedTurnId=$Tracker.ExpectedTurnId;$copy.RequireEventTurn=$Tracker.RequireEventTurn;$copy.TurnEnded=$Tracker.TurnEnded
@@ -27,7 +27,7 @@ function Copy-CodexLoopTracker($Tracker) {
 }
 
 function Reset-CodexLoopSequence($Tracker) {
- $Tracker.Fingerprint="";$Tracker.ExitCode=$null;$Tracker.Times.Clear();$Tracker.Warning=$false;$Tracker.Dismissed=$false
+ $Tracker.Fingerprint="";$Tracker.ExitCode=$null;$Tracker.Times.Clear();$Tracker.Warning=$false;$Tracker.WarningId='';$Tracker.Dismissed=$false
 }
 
 function Get-CodexLoopDigest([byte[]]$Key,[string]$Context,[string]$Value) {
@@ -103,14 +103,17 @@ function Update-CodexLoopTracker($Tracker,$Record,[DateTimeOffset]$Now) {
  }
  $cutoff=$time.AddMinutes(-$Tracker.WindowMinutes)
  while($Tracker.Times.Count -gt 0 -and $Tracker.Times[0] -lt $cutoff){$Tracker.Times.RemoveAt(0)}
- if($Tracker.Times.Count -lt $Tracker.Threshold -and $Tracker.Warning){$Tracker.Warning=$false;$Tracker.Dismissed=$false}
+ if($Tracker.Times.Count -lt $Tracker.Threshold -and $Tracker.Warning){$Tracker.Warning=$false;$Tracker.WarningId='';$Tracker.Dismissed=$false}
  $Tracker.Times.Add($time)
  while($Tracker.Times.Count -gt 10){$Tracker.Times.RemoveAt(0)}
- if($Tracker.Times.Count -ge $Tracker.Threshold){$Tracker.Warning=$true}
+ if($Tracker.Times.Count -ge $Tracker.Threshold){
+  if(-not $Tracker.Warning){$Tracker.WarningId=[Guid]::NewGuid().ToString('N')}
+  $Tracker.Warning=$true
+ }
 }
 
 function Refresh-CodexLoopTracker($Tracker,[DateTimeOffset]$Now) {
  $cutoff=$Now.ToUniversalTime().AddMinutes(-$Tracker.WindowMinutes)
  while($Tracker.Times.Count -gt 0 -and $Tracker.Times[0] -lt $cutoff){$Tracker.Times.RemoveAt(0)}
- if($Tracker.Times.Count -lt $Tracker.Threshold){$Tracker.Warning=$false;$Tracker.Dismissed=$false}
+ if($Tracker.Times.Count -lt $Tracker.Threshold){$Tracker.Warning=$false;$Tracker.WarningId='';$Tracker.Dismissed=$false}
 }

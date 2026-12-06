@@ -46,10 +46,26 @@ function Source-ControllerViews {
  }
  if($null -ne $script:diagnosticRuntime){
   $runtime=$script:diagnosticRuntime;$loops=@{}
-  foreach($key in @($runtime.LoopStates.Keys)){$loop=$runtime.LoopStates[$key];$loops[[string]$key]=[PSCustomObject]@{Warning=[bool]$loop.Warning;Dismissed=[bool]$loop.Dismissed;Threshold=[int]$loop.Threshold;WindowMinutes=[int]$loop.WindowMinutes;VerifiedSource=[bool]$loop.VerifiedSource;CanShow=[bool]$loop.CanShow;SourcePath=[string]$loop.SourcePath;SourceIdentity=[string]$loop.SourceIdentity;StartKey=[string]$loop.StartKey}}
+  foreach($key in @($runtime.LoopStates.Keys)){$loop=$runtime.LoopStates[$key];$loops[[string]$key]=[PSCustomObject]@{Warning=[bool]$loop.Warning;WarningId=[string]$loop.WarningId;Dismissed=[bool]$loop.Dismissed;Threshold=[int]$loop.Threshold;WindowMinutes=[int]$loop.WindowMinutes;VerifiedSource=[bool]$loop.VerifiedSource;CanShow=[bool]$loop.CanShow;SourcePath=[string]$loop.SourcePath;SourceIdentity=[string]$loop.SourceIdentity;StartKey=[string]$loop.StartKey}}
   $diagnostics=[PSCustomObject]@{Settings=$runtime.Settings;Key=[byte[]]$runtime.Key;LoopStates=$loops}
  }
  return [PSCustomObject]@{Cloud=$cloud;Kimi=$kimi;DeepSeek=$deep;Hermes=$hermes;Diagnostics=$diagnostics;DiagnosticError=[string]$script:diagnosticError}
+}
+
+function Dismiss-VerifiedLoop($runtime,[string]$key,[string]$payload) {
+ if($null -eq $runtime -or -not $runtime.LoopStates.ContainsKey($key) -or -not $payload -or $payload.Length -gt 131072){return $false}
+ try{$proof=ConvertFrom-Json -InputObject $payload -ErrorAction Stop}catch{return $false}
+ foreach($name in @('WarningId','StartKey','SourceIdentity','SourcePath')){
+  if($null -eq $proof -or $null -eq $proof.PSObject.Properties[$name] -or $proof.$name -isnot [string] -or -not $proof.$name){return $false}
+ }
+ if($proof.WarningId -cnotmatch '^[0-9a-f]{32}$'){return $false}
+ $loop=$runtime.LoopStates[$key]
+ if(-not $loop.Warning -or -not $loop.VerifiedSource -or -not $loop.CanShow -or
+    [string]$loop.WarningId -cne $proof.WarningId -or [string]$loop.StartKey -cne $proof.StartKey -or
+    [string]$loop.SourceIdentity -cne $proof.SourceIdentity -or
+    -not [string]::Equals([string]$loop.SourcePath,$proof.SourcePath,[StringComparison]::OrdinalIgnoreCase)){return $false}
+ $loop.Dismissed=$true
+ return $true
 }
 
 try {
@@ -115,7 +131,7 @@ try {
        }
       }
      }
-     'diagnostic-dismiss' {if($null -ne $script:diagnosticRuntime -and $script:diagnosticRuntime.LoopStates.ContainsKey($request.Argument)){$script:diagnosticRuntime.LoopStates[$request.Argument].Dismissed=$true}}
+     'diagnostic-dismiss' {[void](Dismiss-VerifiedLoop $script:diagnosticRuntime $request.Argument $request.Value)}
      'diagnostic-clear' {
       Clear-DiagnosticEvents -Directory $script:diagnosticDirectory
       if($null -ne $script:diagnosticRuntime){$script:diagnosticRuntime.NextCleanup=[DateTimeOffset]::MaxValue}

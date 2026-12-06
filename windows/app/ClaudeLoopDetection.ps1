@@ -5,12 +5,12 @@ function New-ClaudeLoopTracker {
   Times=(New-Object 'Collections.Generic.List[DateTimeOffset]')
   Seen=(New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal))
   SeenOrder=(New-Object 'Collections.Generic.Queue[string]')
-  InFlight=(New-Object System.Collections.Hashtable ([StringComparer]::Ordinal));Overlap=$false;Warning=$false;Dismissed=$false;LastSeen=[DateTimeOffset]::MinValue
+  InFlight=(New-Object System.Collections.Hashtable ([StringComparer]::Ordinal));Overlap=$false;Warning=$false;WarningId='';Dismissed=$false;LastSeen=[DateTimeOffset]::MinValue
  }
 }
 
 function Reset-ClaudeLoopSequence($Tracker) {
- $Tracker.Fingerprint='';$Tracker.ExitCode=$null;$Tracker.Times.Clear();$Tracker.Warning=$false;$Tracker.Dismissed=$false
+ $Tracker.Fingerprint='';$Tracker.ExitCode=$null;$Tracker.Times.Clear();$Tracker.Warning=$false;$Tracker.WarningId='';$Tracker.Dismissed=$false
 }
 
 function Reset-ClaudeLoopTracker($Tracker) {
@@ -21,7 +21,7 @@ function Reset-ClaudeLoopTracker($Tracker) {
 function Refresh-ClaudeLoopTracker($Tracker,[DateTimeOffset]$Now) {
  $cutoff=$Now.ToUniversalTime().AddMinutes(-$Tracker.WindowMinutes)
  while($Tracker.Times.Count -gt 0 -and $Tracker.Times[0] -lt $cutoff){$Tracker.Times.RemoveAt(0)}
- if($Tracker.Times.Count -lt $Tracker.Threshold){$Tracker.Warning=$false;$Tracker.Dismissed=$false}
+ if($Tracker.Times.Count -lt $Tracker.Threshold){$Tracker.Warning=$false;$Tracker.WarningId='';$Tracker.Dismissed=$false}
  foreach($toolId in @($Tracker.InFlight.Keys)){
   if($Tracker.InFlight[$toolId].Time -lt $cutoff){Reset-ClaudeLoopTracker $Tracker;break}
  }
@@ -73,8 +73,11 @@ function Update-ClaudeLoopTracker($Tracker,$Event,[DateTimeOffset]$Now) {
  }
  $cutoff=$time.AddMinutes(-$Tracker.WindowMinutes)
  while($Tracker.Times.Count -gt 0 -and $Tracker.Times[0] -lt $cutoff){$Tracker.Times.RemoveAt(0)}
- if($Tracker.Times.Count -lt $Tracker.Threshold -and $Tracker.Warning){$Tracker.Warning=$false;$Tracker.Dismissed=$false}
+ if($Tracker.Times.Count -lt $Tracker.Threshold -and $Tracker.Warning){$Tracker.Warning=$false;$Tracker.WarningId='';$Tracker.Dismissed=$false}
  $Tracker.Times.Add($time)
  while($Tracker.Times.Count -gt 10){$Tracker.Times.RemoveAt(0)}
- if($Tracker.Times.Count -ge $Tracker.Threshold){$Tracker.Warning=$true}
+ if($Tracker.Times.Count -ge $Tracker.Threshold){
+  if(-not $Tracker.Warning){$Tracker.WarningId=[Guid]::NewGuid().ToString('N')}
+  $Tracker.Warning=$true
+ }
 }

@@ -78,10 +78,29 @@ try{
   -not $final.Views.Diagnostics.LoopStates[$parentKey].Warning -and [bool]$final.Views.Diagnostics.LoopStates[$agentKey].VerifiedSource -and
   [string]$final.Views.Diagnostics.LoopStates[$agentKey].SourceIdentity -ceq $agentIdentity -and
   @($final.Snapshot.Tasks).Count -eq 1 -and @($final.Snapshot.Tasks[0].RelatedAgentIds).Count -eq 1) 'The grouped source did not transfer the agent-only warning.'
- $generation=$mailbox.Enqueue('diagnostic-dismiss',$agentKey,'',0)
+ $observed=$final.Views.Diagnostics.LoopStates[$agentKey]
+ Require ([string]$observed.WarningId -cmatch '^[0-9a-f]{32}$') 'The current warning identity was not transferred to the UI.'
+ $proof=[ordered]@{WarningId=[string]$observed.WarningId;StartKey=[string]$observed.StartKey;SourceIdentity=[string]$observed.SourceIdentity;SourcePath=[string]$observed.SourcePath}
+ foreach($field in @('WarningId','StartKey','SourceIdentity','SourcePath')){
+  $invalid=[ordered]@{};foreach($name in $proof.Keys){$invalid[$name]=$proof[$name]};$invalid[$field]='different-'+$invalid[$field]
+  $generation=$mailbox.Enqueue('diagnostic-dismiss',$agentKey,($invalid|ConvertTo-Json -Compress),0)
+  $rejected=Request-Result $generation
+  Require ($rejected.Views.Diagnostics.LoopStates[$agentKey].Warning -and -not $rejected.Views.Diagnostics.LoopStates[$agentKey].Dismissed) ('A changed '+$field+' dismissed another warning.')
+ }
+ $reset=@{type='event_msg';timestamp=[DateTimeOffset]::UtcNow.ToString('o');payload=@{type='item_completed';turn_id='agent';item=@{type='FileChange';id='synthetic-reset';status='completed'}}}
+ [IO.File]::AppendAllText($agentPath,(($reset|ConvertTo-Json -Compress -Depth 6)+"`n"),[Text.UTF8Encoding]::new($false))
+ Write-Failures $agentPath 'agent' 6 10
+ $newWarning=Request-Result
+ $current=$newWarning.Views.Diagnostics.LoopStates[$agentKey]
+ Require ($current.Warning -and -not $current.Dismissed -and $current.WarningId -cne $proof.WarningId -and $current.StartKey -ceq $proof.StartKey) 'A new warning in the same turn did not get a new identity.'
+ $generation=$mailbox.Enqueue('diagnostic-dismiss',$agentKey,($proof|ConvertTo-Json -Compress),0)
+ $oldRejected=Request-Result $generation
+ Require ($oldRejected.Views.Diagnostics.LoopStates[$agentKey].Warning -and -not $oldRejected.Views.Diagnostics.LoopStates[$agentKey].Dismissed) 'An old dismissal suppressed a newer warning in the same turn.'
+ $proof.WarningId=[string]$current.WarningId
+ $generation=$mailbox.Enqueue('diagnostic-dismiss',$agentKey,($proof|ConvertTo-Json -Compress),0)
  $dismissed=Request-Result $generation
  Require ($dismissed.Views.Diagnostics.LoopStates[$agentKey].Dismissed -and -not $dismissed.Views.Diagnostics.LoopStates[$parentKey].Warning) 'The worker did not dismiss only the selected agent warning.'
- Write-Output 'Source worker loop: separate verified root and agent, unknown status, snapshot transfer and dismissal passed.'
+ Write-Output 'Source worker loop: verified root and agent, warning identity, stale dismissal rejection and scoped dismissal passed.'
 }finally{
  $mailbox.Close();[void]$mailbox.WaitForStop(10000)
  if($async.IsCompleted){try{$worker.EndInvoke($async)|Out-Null}catch{}}

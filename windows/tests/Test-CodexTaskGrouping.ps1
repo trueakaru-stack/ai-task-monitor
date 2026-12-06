@@ -6,7 +6,7 @@ try{$read=$stream.Read($prefix,0,3)}finally{$stream.Dispose()}
 if($read -ne 3 -or $prefix[0] -ne 0xef -or $prefix[1] -ne 0xbb -or $prefix[2] -ne 0xbf){throw 'Windows PowerShell source must retain its UTF-8 BOM.'}
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source did not parse.'}
-$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-StableHeight','Task-VisualActive','Get-LoopWarning','Source-WarningText','Source-EmptyText')
+$names=@('Prop','Group-CodexTasks','Preserve-CodexTitle','Localized-TaskTitle','Localized-TaskActivity','Related-AgentActivity','Related-AgentStatus','Related-AgentCountAtStep','Related-AgentActionText','Loop-VisualFingerprint','Related-AgentFingerprint','Prioritize-Tasks','Compact-VisibleTasks','Compact-ShowProviderLabels','Compact-HasHiddenAgentTasks','Compact-Height','Task-VisualActive','Get-LoopWarning','Source-WarningGroups','Source-WarningText','Compact-SourceWarningKey','Source-EmptyText')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
@@ -80,11 +80,26 @@ Require ((Related-AgentFingerprint $grouped[0]) -cne $firstFingerprint) 'Changin
 $lastFingerprint=Related-AgentFingerprint $grouped[0]
 $grouped[0].RelatedAgents[0]|Add-Member NoteProperty ActivityIsLast $true -Force
 Require ((Related-AgentFingerprint $grouped[0]) -cne $lastFingerprint) 'Marking a related action as last did not invalidate the display fingerprint.'
+$warningA=[PSCustomObject]@{Warning=$true;WarningId='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';Dismissed=$false;Threshold=5;WindowMinutes=10;VerifiedSource=$false}
+$warningB=$warningA.PSObject.Copy();$warningB.WarningId='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+Require ((Loop-VisualFingerprint $warningA) -cne (Loop-VisualFingerprint $warningB)) 'A new task warning did not invalidate its display fingerprint.'
+$fingerprintAgent=Task 'agent-fingerprint' 'Agent' $true
+$fingerprintParent=$parent.PSObject.Copy();$fingerprintParent|Add-Member NoteProperty RelatedAgents @($fingerprintAgent) -Force
+$script:diagnosticRuntime=[PSCustomObject]@{LoopStates=@{}}
+$script:diagnosticRuntime.LoopStates['codex:agent-fingerprint']=$warningA
+$warningAgentFingerprint=Related-AgentFingerprint $fingerprintParent
+$script:diagnosticRuntime.LoopStates['codex:agent-fingerprint']=$warningB
+Require ((Related-AgentFingerprint $fingerprintParent) -cne $warningAgentFingerprint) 'A new agent warning did not invalidate its display fingerprint.'
+$script:diagnosticRuntime=$null
 $unconfirmed=-join @(1057,1090,1072,1090,1091,1089,32,1085,1077,32,1087,1086,1076,1090,1074,1077,1088,1078,1076,1105,1085|ForEach-Object {[char]$_})
 $started=[PSCustomObject]@{Active=$false;Paused=$false;Status=$unconfirmed;StartKey='turn:started'}
 $notStarted=[PSCustomObject]@{Active=$false;Paused=$false;Status=$unconfirmed;StartKey=''}
 Require ((Task-VisualActive $started) -and -not (Task-VisualActive $notStarted)) 'A started and an unobserved task were not distinguished.'
 Require ((Source-WarningText @('Codex') @() @() $true) -ceq '' -and (Source-WarningText @('Codex') @() @('Codex') $false)) 'An ordinary coverage limitation or a real read error was misreported.'
+$sourceKey=Compact-SourceWarningKey @('DeepSeek Harness','OpenCode') @('OpenCode') @('DeepSeek Harness') $false
+$reorderedKey=Compact-SourceWarningKey @('OpenCode','DeepSeek Harness') @('OpenCode') @('DeepSeek Harness') $false
+$changedKey=Compact-SourceWarningKey @('DeepSeek Harness','OpenCode') @() @('DeepSeek Harness') $false
+Require ($sourceKey -and $sourceKey -ceq $reorderedKey -and $sourceKey -cne $changedKey -and -not (Compact-SourceWarningKey @() @() @() $false)) 'Compact warning identity changed with ordering or missed a real source-state change.'
 $neutral=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0J3QtdGCINC+0YLQvtCx0YDQsNC20LDQtdC80YvRhSDQt9Cw0LTQsNGH'))
 $confirmedEmpty=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0JDQutGC0LjQstC90YvRhSDQt9Cw0LTQsNGHINGB0LXQudGH0LDRgSDQvdC10YI='))
 Require ((Source-EmptyText $true) -ceq $neutral -and (Source-EmptyText $false) -ceq $confirmedEmpty) 'A limited-coverage empty list made an unverified empty-state claim.'
@@ -112,8 +127,11 @@ $betweenSteps=$grouped[0].PSObject.Copy();$betweenSteps.Steps=@([PSCustomObject]
 Require (-not (Related-AgentCountAtStep $betweenSteps)) 'The count was assigned to a non-active step.'
 $uncertainPlan=$grouped[0].PSObject.Copy();$uncertainPlan.PlanConfirmed=$false
 Require (-not (Related-AgentCountAtStep $uncertainPlan)) 'The count was assigned to an unconfirmed step.'
-Require ((Compact-StableHeight 180 200 $true 500) -eq 200 -and (Compact-StableHeight 220 200 $true 500) -eq 220 -and
- (Compact-StableHeight 220 200 $true 200) -eq 200 -and (Compact-StableHeight 160 200 $false 500) -eq 160) 'Compact height was not stable or exceeded available space.'
+foreach($count in @(0,1,2,4)){
+ foreach($hasWarning in @($false,$true)){
+  Require ((Compact-Height $count $hasWarning $hasWarning $hasWarning) -eq 218) 'Compact height changed with task count or warnings.'
+ }
+}
 $single=$grouped[0].PSObject.Copy();$single.RelatedAgentCount=1
 Require ((Localized-TaskTitle $single) -ceq 'Parent (1 agent)') 'English singular is incorrect.'
 Require ((Related-AgentActionText $single) -ceq '1 agent working') 'The English singular step action is incorrect.'
