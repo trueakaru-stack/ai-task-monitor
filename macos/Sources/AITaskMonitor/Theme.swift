@@ -9,11 +9,7 @@ enum MonitorTheme {
     static let secondary = Color(nsColor: .secondaryLabelColor)
     static let muted = Color(nsColor: .tertiaryLabelColor)
     static let compactHiddenCountText = NSColor(name: nil) { appearance in
-        let match = appearance.bestMatch(from: [.accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua,
-                                                .darkAqua, .aqua])
-        if match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua {
-            return .labelColor
-        }
+        let match = appearance.bestMatch(from: [.darkAqua, .aqua])
         let component: CGFloat = match == .darkAqua ? 172.0 / 255.0 : 87.0 / 255.0
         return NSColor(srgbRed: component, green: component, blue: component, alpha: 1)
     }
