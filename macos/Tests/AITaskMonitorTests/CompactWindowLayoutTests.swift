@@ -12,6 +12,12 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertEqual(fitted.maxX, -50, accuracy: 0.01)
         XCTAssertTrue(visible.contains(fitted))
 
+        let compact = compactWindowFrame(size: NSSize(width: 372, height: 165),
+                                         anchoredAt: NSPoint(x: -50, y: 175), visibleFrame: visible)
+        XCTAssertEqual(compact.minY, visible.minY, accuracy: 0.01)
+        XCTAssertEqual(compact.height, 165, accuracy: 0.01)
+        XCTAssertTrue(visible.contains(compact))
+
         let clear = compactWindowFrame(size: size, anchoredAt: NSPoint(x: -50, y: 600), visibleFrame: visible)
         XCTAssertEqual(clear.maxY, 600, accuracy: 0.01)
         XCTAssertEqual(clear.maxX, -50, accuracy: 0.01)
@@ -40,7 +46,7 @@ final class CompactWindowLayoutTests: XCTestCase {
     func testCompactHeightAndOrdinaryContentStayVisibleAsTasksChange() throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main)
-        guard screen.visibleFrame.width >= 372, screen.visibleFrame.height >= 152 else {
+        guard screen.visibleFrame.width >= 372, screen.visibleFrame.height >= 165 else {
             throw XCTSkip("The hosted display is too small for this window check")
         }
         let first = MonitoredTask(id: "fixed-height-codex", provider: .codex,
@@ -74,7 +80,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         let host = NSHostingView(rootView: RootView().environmentObject(store)
             .environment(\.compactDotsFrameObserver, observer)
             .environment(\.compactWarningHideFrameObserver, hideObserver))
-        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 152),
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 165),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -89,7 +95,7 @@ final class CompactWindowLayoutTests: XCTestCase {
                       [withExtraStepWarning, second], [first, second, third], [first], []] {
             store.testReplacePreviewTasks(tasks)
             RunLoop.current.run(until: Date().addingTimeInterval(0.7))
-            XCTAssertEqual(window.frame.height, 152, accuracy: 0.5)
+            XCTAssertEqual(window.frame.height, 165, accuracy: 0.5)
             XCTAssertEqual(window.frame.origin.x, originalFrame.origin.x, accuracy: 0.5)
             XCTAssertEqual(window.frame.origin.y, originalFrame.origin.y, accuracy: 0.5)
             let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
@@ -142,8 +148,13 @@ final class CompactWindowLayoutTests: XCTestCase {
                     XCTAssertGreaterThan(hide.height, 0)
                     XCTAssertGreaterThanOrEqual(hide.minY, 0)
                     XCTAssertLessThanOrEqual(hide.maxY, host.bounds.height + 1)
-                    XCTAssertLessThanOrEqual(hide.maxY, try XCTUnwrap(dotsFrame).minY + 0.5,
-                                             "The whole hide button must remain above the task dots")
+                    let warningDotsGap = try XCTUnwrap(dotsFrame).minY - hide.maxY
+                    XCTAssertGreaterThanOrEqual(warningDotsGap, 7.0,
+                                                "The warning button must retain its gap above the task dots")
+                    if selected.compactExtraAgentStepLabel != nil {
+                        XCTAssertEqual(warningDotsGap, 7.5, accuracy: 0.5,
+                                       "The two-line step must retain the previously observed warning gap")
+                    }
                     let hideHostRect = host.isFlipped ? hide
                         : CGRect(x: hide.minX, y: host.bounds.maxY - hide.maxY,
                                  width: hide.width, height: hide.height)
@@ -204,6 +215,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         window.setFrameOrigin(NSPoint(x: visible.minX + 20, y: visible.minY + 4))
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         let stableHeight = window.frame.height
+        XCTAssertEqual(stableHeight, 165, accuracy: 1)
         store.compactIndex = 0
         RunLoop.current.run(until: Date().addingTimeInterval(0.8))
         XCTAssertEqual(window.frame.height, stableHeight, accuracy: 1,
@@ -307,7 +319,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         let warningHeight = window.frame.height
         let top = window.frame.maxY
         let right = window.frame.maxX
-        XCTAssertEqual(warningHeight, 152, accuracy: 1)
+        XCTAssertEqual(warningHeight, 165, accuracy: 1)
 
         store.compactIndex = 1
         RunLoop.current.run(until: Date().addingTimeInterval(0.75))

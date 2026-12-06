@@ -430,9 +430,9 @@ struct RootView: View {
     }
 
     private var compactHeight: CGFloat {
-        // Reserve the additional three points needed to fit the aligned warning button.
+        // Fit the two-line step and the full aligned warning button in every compact state.
         let screen = compactScreenHeight > 0 ? compactScreenHeight : NSScreen.main?.visibleFrame.height
-        return compactWindowHeight(desired: 152, visibleHeight: screen)
+        return compactWindowHeight(desired: 165, visibleHeight: screen)
     }
 }
 

@@ -139,7 +139,7 @@ final class CompactWindowEventTests: XCTestCase {
         store.isCompact = true
         NSApplication.shared.setActivationPolicy(.prohibited)
         let hosting = NSHostingView(rootView: RootView().environmentObject(store))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 152),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 165),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
@@ -265,7 +265,7 @@ final class CompactWindowEventTests: XCTestCase {
             .environment(\.compactWarningLayoutObserver, warningObserver)
             .environment(\.activityStatusLayoutObserver, actionObserver)
             .environment(\.compactEmptyMessageObserver, emptyObserver))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 152),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 165),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
