@@ -58,12 +58,22 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 ## Скриншоты / Screenshots
 
-### Windows 0.2.15
+### Windows 0.2.16
 
 | Развёрнуто / Expanded | Компактно / Compact |
 | --- | --- |
 | ![Windows expanded, dark](screenshots/expanded-dark.png) | ![Windows compact, dark](screenshots/compact-dark.png) |
 | ![Windows expanded, light](screenshots/expanded-light.png) | ![Windows compact, light](screenshots/compact-light.png) |
+
+| Возможная петля: развёрнуто / Possible loop: expanded | Возможная петля: компактно / Possible loop: compact |
+| --- | --- |
+| ![Windows possible loop, expanded, dark](screenshots/windows-expanded-loop-dark.png) | ![Windows possible loop, compact, dark](screenshots/windows-compact-loop-dark.png) |
+| ![Windows possible loop, expanded, light](screenshots/windows-expanded-loop-light.png) | ![Windows possible loop, compact, light](screenshots/windows-compact-loop-light.png) |
+
+| Источник недоступен: развёрнуто / Source unavailable: expanded | Источник недоступен: компактно / Source unavailable: compact |
+| --- | --- |
+| ![Windows source warning, expanded, dark](screenshots/windows-expanded-source-dark.png) | ![Windows source warning, compact, dark](screenshots/windows-compact-source-dark.png) |
+| ![Windows source warning, expanded, light](screenshots/windows-expanded-source-light.png) | ![Windows source warning, compact, light](screenshots/windows-compact-source-light.png) |
 
 | Помощники / Assistants | Claude Code компактно / Compact Claude Code |
 | --- | --- |
