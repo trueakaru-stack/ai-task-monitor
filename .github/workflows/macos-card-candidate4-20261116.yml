@@ -283,7 +283,7 @@ jobs:
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
           task_helper="$task_root/source/.github/macos-image-fallback-20261123/create-hybrid-ci.sh"
           task_app="$task_root/source/macos/dist/AI Task Monitor.app"
-          task_output="$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.17.dmg"
+          task_output="$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.18.dmg"
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /bin/bash -n "$task_helper"
           if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "AITM_RELEASE_ROOT=$task_root" \
             /bin/bash "$task_helper" "$task_app" >"$task_root/temp/image-guard-count.log" 2>&1; then
@@ -493,6 +493,10 @@ jobs:
           AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CompactWindowLayoutTests "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/window-layout.log"
           if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$AITM_TEST_TASK_ROOT/window-layout.log"; then echo 'Window layout test skipped.' >&2; exit 1; fi
           grep -Eq 'Executed 8 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/window-layout.log"
+          AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CompactActivityGapTests/testCompactActivityPositionAndNativeEvidence "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/compact-activity-gap.log"
+          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$AITM_TEST_TASK_ROOT/compact-activity-gap.log"; then echo 'Compact activity spacing test skipped.' >&2; exit 1; fi
+          grep -Eq 'Executed 1 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/compact-activity-gap.log"
+          test "$(find "$AITM_TEST_TASK_ROOT/temp" -path '*/aitm-compact-gap-*/*.png' -type f | wc -l | tr -d ' ')" = 56
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CodexGroupingVisualTests/testAgentCountFollowsConfirmedStepAndPause "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$AITM_TEST_TASK_ROOT/count-placement.log"
           grep -Eq 'Executed 1 tests?, with 0 failures' "$AITM_TEST_TASK_ROOT/count-placement.log"
       - name: Verify Codex loop isolation offline
@@ -647,7 +651,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macos-native-window-${{ matrix.runner }}
-          path: ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-native-window-*/*.png
+          path: |
+            ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-native-window-*/*.png
+            ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-compact-gap-*/*.png
           if-no-files-found: error
       - name: Measure current settings alignment
         id: settings_alignment
@@ -925,9 +931,9 @@ jobs:
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env \
             "PATH=$task_path" "AITM_RELEASE_ROOT=$task_root" "CFFIXED_USER_HOME=$task_root/synthetic-home" /bin/bash ./scripts/build-app.sh
           task_app="$task_source/dist/AI Task Monitor.app"
-          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$task_app/Contents/Info.plist")" = 0.3.17
-          test "$(/usr/bin/plutil -extract AITaskMonitorReleaseVersion raw -o - "$task_app/Contents/Info.plist")" = 0.3.17
-          test "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$task_app/Contents/Info.plist")" = 21
+          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$task_app/Contents/Info.plist")" = 0.3.18
+          test "$(/usr/bin/plutil -extract AITaskMonitorReleaseVersion raw -o - "$task_app/Contents/Info.plist")" = 0.3.18
+          test "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$task_app/Contents/Info.plist")" = 22
           test "$(/usr/bin/plutil -extract LSMinimumSystemVersion raw -o - "$task_app/Contents/Info.plist")" = 13.0
           task_binary="$task_app/Contents/MacOS/AITaskMonitor"
           task_lipo="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/lipo"
@@ -975,7 +981,7 @@ jobs:
         if: ${{ !cancelled() && steps.app_candidate.outcome == 'success' && matrix.runner == 'macos-15' }}
         uses: actions/upload-artifact@v4
         with:
-          name: macos-0.3.17-diagnostic-app-${{ github.sha }}
+          name: macos-0.3.18-diagnostic-app-${{ github.sha }}
           path: ${{ runner.temp }}/aitm-card-tests.*/validated-app/*
           if-no-files-found: error
           retention-days: 7
@@ -990,7 +996,7 @@ jobs:
           task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
           task_path="$task_root/release-tools:$AITM_TASK_PATH"
           task_app="$task_source/dist/AI Task Monitor.app"
-          task_dmg="$task_source/dist/AITaskMonitor-macOS-0.3.17.dmg"
+          task_dmg="$task_source/dist/AITaskMonitor-macOS-0.3.18.dmg"
           test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "$GITHUB_SHA"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
@@ -1008,7 +1014,7 @@ jobs:
         if: ${{ !cancelled() && steps.dmg_candidate.outcome == 'success' && matrix.runner == 'macos-15' }}
         uses: actions/upload-artifact@v4
         with:
-          name: macos-0.3.17-candidate-${{ github.sha }}
+          name: macos-0.3.18-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/aitm-card-tests.*/release-artifacts/*
           if-no-files-found: error
           retention-days: 7

@@ -28,6 +28,7 @@ struct TruncatingText: NSViewRepresentable {
     var color: NSColor
     var lineLimit = 1
     var alignment: NSTextAlignment = .left
+    var additionalHint: String? = nil
 
     func makeNSView(context: Context) -> TruncatingTextField {
         let field = TruncatingTextField(labelWithString: text)
@@ -45,13 +46,16 @@ struct TruncatingText: NSViewRepresentable {
         field.alignment = alignment
         field.maximumNumberOfLines = lineLimit
         field.fullText = text
+        field.additionalHint = additionalHint
         field.needsLayout = true
     }
 }
 
 final class TruncatingTextField: NSTextField {
     var fullText = ""
+    var additionalHint: String?
     private var hintPanel: NSPanel?
+    private var displayedHintText: String?
     private var tracking: NSTrackingArea?
     private var isTruncated = false
 
@@ -68,13 +72,14 @@ final class TruncatingTextField: NSTextField {
         guard bounds.width > 0, let font else { isTruncated = false; return }
         let width = (fullText as NSString).size(withAttributes: [.font: font]).width
         isTruncated = maximumNumberOfLines == 1 && width > bounds.width + 1
-        setAccessibilityHelp(isTruncated ? fullText : nil)
-        if !isTruncated { closeHint() }
+        let hint = currentHint
+        setAccessibilityHelp(hint)
+        if hint != displayedHintText { closeHint() }
     }
 
     override func mouseEntered(with event: NSEvent) {
-        guard isTruncated, hintPanel == nil, let owner = window else { return }
-        let panel = makeHintPanel(text: fullText)
+        guard let text = currentHint, hintPanel == nil, let owner = window else { return }
+        let panel = makeHintPanel(text: text)
         let pointer = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) })?.visibleFrame
             ?? owner.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
@@ -83,6 +88,7 @@ final class TruncatingTextField: NSTextField {
         owner.addChildWindow(panel, ordered: .above)
         panel.orderFront(nil)
         hintPanel = panel
+        displayedHintText = text
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -133,10 +139,16 @@ final class TruncatingTextField: NSTextField {
         effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
+    private var currentHint: String? {
+        guard let additionalHint, !additionalHint.isEmpty else { return isTruncated ? fullText : nil }
+        return isTruncated ? fullText + "\n" + additionalHint : additionalHint
+    }
+
     private func closeHint() {
         guard let panel = hintPanel else { return }
         panel.parent?.removeChildWindow(panel)
         panel.orderOut(nil)
         hintPanel = nil
+        displayedHintText = nil
     }
 }

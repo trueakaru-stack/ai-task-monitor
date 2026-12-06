@@ -97,6 +97,18 @@ struct CompactTaskDot: Identifiable {
     var id: ID { ID(key: task.compactSelectionKey, occurrence: occurrence, generation: generation) }
 }
 
+func compactHiddenTaskCountLabel(_ count: Int) -> String {
+    let lastHundred = count % 100
+    let lastDigit = count % 10
+    let word: String
+    if (11...14).contains(lastHundred) { word = "задач" }
+    else if lastDigit == 1 { word = "задача" }
+    else if (2...4).contains(lastDigit) { word = "задачи" }
+    else { word = "задач" }
+    let englishWord = count == 1 ? "task" : "tasks"
+    return tr("Ещё \(count) \(word)", "\(count) more \(englishWord)")
+}
+
 struct MonitoredTask: Identifiable, Codable, Equatable {
     let id: String
     var provider: TaskProvider
@@ -243,6 +255,7 @@ struct MonitoredTask: Identifiable, Codable, Equatable {
     var compactProgressLabel: String? {
         guard let progress = progressLabel else { return nil }
         if progress == activeAgentStepBaseLabel, let step = compactAgentStepLabel { return step }
+        if activeAgentStepBaseLabel != nil, let count = codexAgentCountLabel { return progress + " " + count }
         return progress
     }
 

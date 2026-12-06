@@ -66,10 +66,10 @@ jobs:
             '391596013fcd0cd8b5766df4fb41e90202fb42ba67b8e0b6d3703278c557d297' macos/Sources/AITaskMonitor/ReleaseScheduleFileStore.swift \
             'ff34a7e2bc38e85c122806d866ca683869c6bbc73788310c1b127be9969c5af8' macos/Sources/AITaskMonitor/ReleaseUpdateCoordinator.swift \
             'b4a89b93fec1e809dd692dfd4c0b4fbdad7619c34f9ae4411e5cabe8a1c779d4' macos/Sources/AITaskMonitor/TaskStore.swift \
-            'bc77f995cc2b8d660ba9273c3c6de91734784ce1dfcb01bf6edd6be2fd9dcbd1' macos/Sources/AITaskMonitor/AppVersion.swift \
-            'a6f43bb319fb0113f5addfd06bdc9e6893b96d34da8f1da3d42c70f4b3fdf210' macos/Info.plist \
+            'a3957f49effcdc10344651105f81aa9f9e40eb9e4a7bf8605ce283aee61c55e2' macos/Sources/AITaskMonitor/AppVersion.swift \
+            '4b4be1c9176ed19f4bced12abfd56a900f9dab50436fc4675d2a2176b14aeefd' macos/Info.plist \
             'af3f2d92d469ed3227a6bdceffc84bfdcdabac2842039ca053c7ba99c5af6dbb' macos/Package.swift \
-            '5e35db9407fecfd2f80e343df7737e05c89ee51dc4162334932e19eb1de7773c' macos/Tests/AITaskMonitorTests/ReleaseUpdatesTests.swift \
+            'd5eeb840ae2f32cbe7e396f0145f6006a4eda350045416650807b1756268fae5' macos/Tests/AITaskMonitorTests/ReleaseUpdatesTests.swift \
             'd1c10249e66afa412953f01b152f3510aa9fda55efc2fe9ddea53bcd6e83b003' macos/Tests/AITaskMonitorTests/ReleaseRetryScheduleTests.swift \
             '0b55f57a348f6ed456c204e1bff95e3fb2872595da4da0cfb6f8a97d0b16c8bc' macos/Tests/AITaskMonitorTests/ReleaseUpdateCoordinatorTests.swift \
             '76f706c067ee0889f89982c34f1a3f665a6c8cb6b2861dc2638e68de2f7ea686' macos/Tests/AITaskMonitorTests/ReleaseRequestSyntheticTests.swift \

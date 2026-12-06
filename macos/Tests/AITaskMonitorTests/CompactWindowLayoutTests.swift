@@ -287,7 +287,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         let withoutPlan = MonitoredTask(id: "compact-no-plan", provider: .claude, title: "Review access settings",
             activity: "Checking permissions", isActive: true, progress: nil, progressKind: .none,
             steps: [], updatedAt: .distantPast)
-        XCTAssertNotNil(withPlan.compactExtraAgentStepLabel, "The plan fixture must occupy more vertical space")
+        XCTAssertNotNil(withPlan.compactExtraAgentStepLabel, "The complete step must remain available in a hint")
 
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let store = TaskStore(previewTasks: [withPlan, withoutPlan])
