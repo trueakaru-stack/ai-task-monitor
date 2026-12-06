@@ -417,11 +417,22 @@ struct CompactWarningRow: View {
     let isActive: Bool
     let accessibilityLabel: String
     var alignsWithAction: Bool = true
+    var isLoopWarning: Bool = false
     let dismiss: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
-            ActivityIndicator(isActive: isActive)
+            Group {
+                if isLoopWarning {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Color(nsColor: .systemRed))
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                } else {
+                    ActivityIndicator(isActive: isActive)
+                }
+            }
                 .background {
                     if layoutObserver != nil {
                         GeometryReader { geometry in
@@ -441,30 +452,32 @@ struct CompactWarningRow: View {
                         }
                     }
                 }
-            Spacer(minLength: 0)
-            Button(tr("Скрыть", "Hide"), action: dismiss)
-                .controlSize(.large)
-                .accessibilityLabel(accessibilityLabel)
-                .fixedSize()
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.preference(key: CompactWarningHideFrameKey.self,
-                            value: geometry.frame(in: .global))
-                            .preference(key: CompactWarningBottomOverflowKey.self,
-                                value: alignsWithAction ? (max(0, (geometry.size.height - 17) / 2)).rounded(.up) : 0)
-                    }
-                }
-                .onPreferenceChange(CompactWarningHideFrameKey.self) { frame in
-                    if frame != .zero {
-                        if abs(naturalButtonHeight - frame.height) > 0.5 {
-                            naturalButtonHeight = frame.height
+            if !isLoopWarning {
+                Spacer(minLength: 0)
+                Button(tr("Скрыть", "Hide"), action: dismiss)
+                    .controlSize(.large)
+                    .accessibilityLabel(accessibilityLabel)
+                    .fixedSize()
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: CompactWarningHideFrameKey.self,
+                                value: geometry.frame(in: .global))
+                                .preference(key: CompactWarningBottomOverflowKey.self,
+                                    value: alignsWithAction ? (max(0, (geometry.size.height - 17) / 2)).rounded(.up) : 0)
                         }
-                        hideFrameObserver?(frame)
                     }
-                }
-                .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
-                .contentShape(CompactWarningButtonHitArea(
-                    verticalOverflow: alignsWithAction ? max(0, (naturalButtonHeight - 17) / 2) : 0))
+                    .onPreferenceChange(CompactWarningHideFrameKey.self) { frame in
+                        if frame != .zero {
+                            if abs(naturalButtonHeight - frame.height) > 0.5 {
+                                naturalButtonHeight = frame.height
+                            }
+                            hideFrameObserver?(frame)
+                        }
+                    }
+                    .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
+                    .contentShape(CompactWarningButtonHitArea(
+                        verticalOverflow: alignsWithAction ? max(0, (naturalButtonHeight - 17) / 2) : 0))
+            }
         }
         .frame(height: alignsWithAction ? 17 : nil, alignment: .center)
         .coordinateSpace(name: "compact-warning-row")
@@ -487,7 +500,7 @@ struct LoopWarningView: View {
                            "Hide possible loop warning for task: \(task.title)")
             if compact {
                 CompactWarningRow(text: warning.description, isActive: task.isActive && !task.isUnconfirmed,
-                                  accessibilityLabel: label, dismiss: { store.dismissLoop(for: task.id) })
+                                  accessibilityLabel: label, isLoopWarning: true, dismiss: { store.dismissLoop(for: task.id) })
             } else {
                 HStack(alignment: .top, spacing: 8) {
                     Text(warning.description)

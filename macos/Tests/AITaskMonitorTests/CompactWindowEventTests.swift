@@ -326,29 +326,45 @@ final class CompactWindowEventTests: XCTestCase {
         let loopField = try XCTUnwrap(field(loopText))
         XCTAssertEqual(loopField.fullText, loopText)
         let loopRect = hosting.convert(loopField.bounds, from: loopField)
-        let loopButton = hostingRect(try XCTUnwrap(hideFrame))
-        XCTAssertEqual(loopRect.midY, loopButton.midY, accuracy: 1,
-                       "The loop warning text must be centered on the hide button")
+        XCTAssertNil(hideFrame, "The compact loop warning must not show a hide button")
+        XCTAssertEqual(loopField.maximumNumberOfLines, 1)
+        XCTAssertEqual(loopField.lineBreakMode, .byTruncatingTail)
+        XCTAssertEqual(loopField.accessibilityHelp(), loopText)
         let loopLayout = try XCTUnwrap(warningLayout)
+        XCTAssertEqual(loopLayout.0.width, 16, accuracy: 0.5)
+        XCTAssertEqual(loopLayout.0.height, 16, accuracy: 0.5)
         XCTAssertEqual(loopLayout.0.midY, loopLayout.1.midY, accuracy: 1,
-                       "The indicator must be centered on the warning text")
+                       "The warning icon must be centered on the warning text")
         let title = try XCTUnwrap(field(first.title))
         let titleRect = hosting.convert(title.bounds, from: title)
-        XCTAssertFalse(titleRect.intersects(loopButton),
-                       "The hide button must not overlap the title or its hit area: title=\(titleRect), button=\(loopButton)")
         XCTAssertNil(field(first.displayedActivity))
         XCTAssertNil(field(originalSourceWarning), "Loop warning has priority over source warning")
-        try clickHide(verticalFraction: 0.98)
-        let loopLowerEdgeWorked = store.tasks.first { $0.id == taskID }?.loopWarning == nil
-        print("COMPACT_HIT provider=\(provider) lowerLoopDismissed=\(loopLowerEdgeWorked)")
-        if !loopLowerEdgeWorked { try clickHide(verticalFraction: 0.02) }
-        XCTAssertTrue(loopLowerEdgeWorked, "The lower edge must dismiss a loop warning")
+
+        let loopPoint = loopField.convert(NSPoint(x: loopField.bounds.midX, y: loopField.bounds.midY), to: nil)
+        func loopHover(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: loopPoint, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        }
+        let childrenBeforeLoopHint = window.childWindows?.count ?? 0
+        loopField.mouseEntered(with: try loopHover(.mouseEntered))
+        XCTAssertEqual(window.childWindows?.count ?? 0, childrenBeforeLoopHint + 1,
+                       "The full loop warning must appear on hover")
+        loopField.mouseExited(with: try loopHover(.mouseExited))
+
+        store.isCompact = false
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        store.dismissLoop(for: taskID)
         XCTAssertNil(store.tasks.first { $0.id == taskID }?.loopWarning)
         XCTAssertNil(store.testLoopWarning(taskID: taskID), "The detector's warning must be dismissed")
+        store.isCompact = true
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        hosting.layoutSubtreeIfNeeded()
         let sourceField = try XCTUnwrap(field(originalSourceWarning))
         XCTAssertEqual(sourceField.fullText, originalSourceWarning)
         let sourceRect = hosting.convert(sourceField.bounds, from: sourceField)
-        let sourceTitle = hosting.convert(title.bounds, from: title)
+        let restoredTitle = try XCTUnwrap(field(first.title))
+        let sourceTitle = hosting.convert(restoredTitle.bounds, from: restoredTitle)
         XCTAssertEqual(sourceTitle.minX, titleRect.minX, accuracy: 0.5)
         XCTAssertEqual(sourceTitle.minY, titleRect.minY, accuracy: 0.5)
         XCTAssertEqual(sourceTitle.width, titleRect.width, accuracy: 0.5)
@@ -356,7 +372,7 @@ final class CompactWindowEventTests: XCTestCase {
         XCTAssertEqual(sourceRect.midY, sourceButton.midY, accuracy: 1)
         XCTAssertEqual(sourceRect.midY, loopRect.midY, accuracy: 1,
                        "Source and loop warning text must stay at the same vertical position")
-        XCTAssertFalse(hosting.convert(title.bounds, from: title).intersects(sourceButton), "Source button overlaps title hit area: button=\(sourceButton)")
+        XCTAssertFalse(hosting.convert(restoredTitle.bounds, from: restoredTitle).intersects(sourceButton), "Source button overlaps title hit area: button=\(sourceButton)")
         XCTAssertNil(field(first.displayedActivity))
         XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, initialDots.minY, accuracy: 0.5)
         try clickHide(verticalFraction: 0.98)
@@ -366,7 +382,7 @@ final class CompactWindowEventTests: XCTestCase {
         XCTAssertTrue(sourceLowerEdgeWorked, "The lower edge must dismiss a source warning")
         XCTAssertNil(field(originalSourceWarning))
         let action = try XCTUnwrap(field(first.displayedActivity))
-        let actionTitle = hosting.convert(title.bounds, from: title)
+        let actionTitle = hosting.convert(restoredTitle.bounds, from: restoredTitle)
         XCTAssertEqual(actionTitle.minX, titleRect.minX, accuracy: 0.5)
         XCTAssertEqual(actionTitle.minY, titleRect.minY, accuracy: 0.5)
         XCTAssertEqual(actionTitle.width, titleRect.width, accuracy: 0.5)

@@ -125,8 +125,9 @@ final class NativeWindowCaptureTests: XCTestCase {
         var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
         var compactActionFrames: [String: CGRect] = [:]
         var compactHeaderFrames: [String: (title: CGRect, progress: CGRect)] = [:]
-        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "compact-extra-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
+        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "compact-extra-loop", "full-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
                          "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
+            compactHideFrame = nil
             store.isCompact = scenario.hasPrefix("compact")
             if scenario == "full-tabs" {
                 let secondTask = MonitoredTask(id: "second-synthetic-task", provider: .claude,
@@ -150,6 +151,10 @@ final class NativeWindowCaptureTests: XCTestCase {
                     unavailable: scenario == "compact-source" ? [.kimi, .deepseek] : [],
                     partiallyUnavailable: scenario == "compact-source" ? [.deepseek] : [])
                 store.selectCompactTask(dot: store.compactDots[scenario == "compact-no-plan" ? 1 : 0])
+            } else if scenario == "full-loop" {
+                var loopTask = task
+                loopTask.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+                store.testSetExternalAvailability(previous: [loopTask], unavailable: [], partiallyUnavailable: [])
             } else if scenario == "full-source-warning" {
                 store.testSetExternalAvailability(previous: [task], unavailable: [.kimi, .deepseek],
                                                   partiallyUnavailable: [.deepseek])
@@ -222,11 +227,9 @@ final class NativeWindowCaptureTests: XCTestCase {
                         let textFrame = host.convert(field.bounds, from: field)
                         let baseline = try XCTUnwrap(compactActionFrames[label])
                         XCTAssertEqual(textFrame.midY, baseline.midY, accuracy: 1)
-                        let button = try XCTUnwrap(compactHideFrame)
-                        let buttonFrame = host.isFlipped ? button
-                            : CGRect(x: button.minX, y: host.bounds.maxY - button.maxY,
-                                     width: button.width, height: button.height)
-                        XCTAssertEqual(textFrame.midY, buttonFrame.midY, accuracy: 1)
+                        if scenario == "compact-loop" {
+                            XCTAssertNil(compactHideFrame, "A compact loop warning must not show a hide button")
+                        }
                         let title = try XCTUnwrap(findField(task.title, in: host))
                         let titleFrame = host.convert(title.bounds, from: title)
                         let progressLabel = try XCTUnwrap(task.compactProgressLabel)
@@ -239,13 +242,35 @@ final class NativeWindowCaptureTests: XCTestCase {
                         XCTAssertEqual(progressFrame.minX, header.progress.minX, accuracy: 0.5)
                         XCTAssertEqual(progressFrame.minY, header.progress.minY, accuracy: 0.5)
                         XCTAssertEqual(progressFrame.maxX, header.progress.maxX, accuracy: 0.5)
-                        XCTAssertFalse(titleFrame.intersects(buttonFrame),
-                                       "Warning button overlaps title hit area: title=\(titleFrame), button=\(buttonFrame)")
-                        XCTAssertFalse(progressFrame.intersects(buttonFrame),
-                                       "Warning button overlaps step hit area: step=\(progressFrame), button=\(buttonFrame)")
+                        if scenario == "compact-source" {
+                            let button = try XCTUnwrap(compactHideFrame)
+                            let buttonFrame = host.isFlipped ? button
+                                : CGRect(x: button.minX, y: host.bounds.maxY - button.maxY,
+                                         width: button.width, height: button.height)
+                            XCTAssertEqual(textFrame.midY, buttonFrame.midY, accuracy: 1)
+                            XCTAssertFalse(titleFrame.intersects(buttonFrame),
+                                           "Warning button overlaps title hit area: title=\(titleFrame), button=\(buttonFrame)")
+                            XCTAssertFalse(progressFrame.intersects(buttonFrame),
+                                           "Warning button overlaps step hit area: step=\(progressFrame), button=\(buttonFrame)")
+                        }
                         let layout = try XCTUnwrap(compactWarningLayout)
+                        XCTAssertEqual(layout.0.width, 16, accuracy: 0.5)
+                        XCTAssertEqual(layout.0.height, 16, accuracy: 0.5)
                         XCTAssertEqual(layout.0.midY, layout.1.midY, accuracy: 1)
                     }
+                }
+                if scenario == "compact-extra-loop" {
+                    let dots = try XCTUnwrap(compactDotsFrame)
+                    let planned = try XCTUnwrap(compactPlanFrames[label])
+                    XCTAssertEqual(dots.minY, planned.dots.minY, accuracy: 0.5)
+                    XCTAssertNil(compactHideFrame)
+                    let message = LoopWarning(threshold: 5, windowMinutes: 10).description
+                    let field = try XCTUnwrap(findField(message, in: host))
+                    XCTAssertGreaterThanOrEqual(field.visibleRect.height, field.bounds.height - 1)
+                    XCTAssertEqual(field.maximumNumberOfLines, 1)
+                    let layout = try XCTUnwrap(compactWarningLayout)
+                    XCTAssertEqual(layout.0.width, 16, accuracy: 0.5)
+                    XCTAssertEqual(layout.0.height, 16, accuracy: 0.5)
                 }
                 if scenario.hasPrefix("full-overflow-") {
                     let active = try XCTUnwrap(findField("Check data processing", in: host))

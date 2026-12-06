@@ -75,11 +75,14 @@ final class CompactWindowLayoutTests: XCTestCase {
         store.isCompact = true
         var dotsFrame: CGRect?
         var hideFrame: CGRect?
+        var warningLayout: (CGRect, CGRect)?
         let observer: (CGRect) -> Void = { dotsFrame = $0 }
+        let warningObserver: (CGRect, CGRect) -> Void = { warningLayout = ($0, $1) }
         let hideObserver: (CGRect) -> Void = { hideFrame = $0 }
         let host = NSHostingView(rootView: RootView().environmentObject(store)
             .environment(\.compactDotsFrameObserver, observer)
-            .environment(\.compactWarningHideFrameObserver, hideObserver))
+            .environment(\.compactWarningHideFrameObserver, hideObserver)
+            .environment(\.compactWarningLayoutObserver, warningObserver))
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 165),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -144,51 +147,43 @@ final class CompactWindowLayoutTests: XCTestCase {
                     host.layoutSubtreeIfNeeded()
                     XCTAssertEqual(detailField.accessibilityHelp(), warning.description,
                                    "The truncated warning must expose its complete text")
-                    let hide = try XCTUnwrap(hideFrame)
-                    XCTAssertGreaterThan(hide.height, 0)
-                    XCTAssertGreaterThanOrEqual(hide.minY, 0)
-                    XCTAssertLessThanOrEqual(hide.maxY, host.bounds.height + 1)
-                    let warningDotsGap = try XCTUnwrap(dotsFrame).minY - hide.maxY
-                    XCTAssertGreaterThanOrEqual(warningDotsGap, 7.0,
-                                                "The warning button must retain its gap above the task dots")
-                    if selected.compactExtraAgentStepLabel != nil {
-                        XCTAssertEqual(warningDotsGap, 7.5, accuracy: 0.5,
-                                       "The two-line step must retain the previously observed warning gap")
-                    }
-                    let hideHostRect = host.isFlipped ? hide
-                        : CGRect(x: hide.minX, y: host.bounds.maxY - hide.maxY,
-                                 width: hide.width, height: hide.height)
-                    let clipHostRect = host.convert(scroll.contentView.bounds, from: scroll.contentView)
-                    XCTAssertGreaterThanOrEqual(hideHostRect.minY, clipHostRect.minY - 0.5,
-                                                "The whole hide button must remain in the scroll viewport")
-                    XCTAssertLessThanOrEqual(hideHostRect.maxY, clipHostRect.maxY + 0.5,
-                                             "The whole hide button must remain in the scroll viewport")
-                    let y = host.isFlipped ? hide.midY : host.bounds.maxY - hide.midY
-                    let point = host.convert(NSPoint(x: hide.midX, y: y), to: nil)
-                    func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
-                        try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                            context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-                    }
-                    let mouseDown = try mouse(.leftMouseDown)
-                    let mouseUp = try mouse(.leftMouseUp)
-                    NSApplication.shared.postEvent(mouseUp, atStart: true)
-                    window.sendEvent(mouseDown)
-                    if let pending = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
-                                                                    inMode: .default, dequeue: true) {
-                        if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
-                        else { NSApplication.shared.postEvent(pending, atStart: true) }
-                    }
+                    XCTAssertEqual(detailField.maximumNumberOfLines, 1)
+                    XCTAssertEqual(detailField.lineBreakMode, .byTruncatingTail)
+                    XCTAssertNil(hideFrame, "The compact loop warning must not show a hide button")
+                    let indicator = try XCTUnwrap(warningLayout).0
+                    XCTAssertEqual(indicator.width, 16, accuracy: 0.5)
+                    XCTAssertEqual(indicator.height, 16, accuracy: 0.5)
+                    var afterWarning = store.tasks
+                    let changed = try XCTUnwrap(afterWarning.firstIndex { $0.id == selected.id })
+                    afterWarning[changed].loopWarning = nil
+                    store.testReplacePreviewTasks(afterWarning)
                     RunLoop.current.run(until: Date().addingTimeInterval(0.7))
-                    XCTAssertNil(store.tasks.first { $0.id == selected.id }?.loopWarning)
                     XCTAssertTrue(descendants(host).compactMap { $0 as? TruncatingTextField }
                         .contains { $0.stringValue == selected.displayedActivity },
-                        "The action must return after dismissing the warning")
+                        "The action must return after the loop warning clears")
                     let restoredDots = try XCTUnwrap(dotsFrame)
                     XCTAssertEqual(restoredDots.minY, baselineDots?.minY ?? restoredDots.minY, accuracy: 0.5)
                 }
             }
         }
+
+        hideFrame = nil
+        store.testSetExternalAvailability(previous: [withExtraStep, second], unavailable: [.kimi])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+        host.layoutSubtreeIfNeeded()
+        let source = store.compactUnavailableMessage
+        XCTAssertFalse(source.isEmpty)
+        let sourceField = try XCTUnwrap(descendants(host).compactMap { $0 as? TruncatingTextField }
+            .first { $0.stringValue == source })
+        XCTAssertEqual(sourceField.maximumNumberOfLines, 1)
+        let sourceButton = try XCTUnwrap(hideFrame)
+        let sourceGap = try XCTUnwrap(dotsFrame).minY - sourceButton.maxY
+        XCTAssertEqual(sourceGap, 7.5, accuracy: 0.5,
+                       "The source warning button must retain its gap above the dots")
+        let sourceScroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
+        let sourceDocument = try XCTUnwrap(sourceScroll.documentView)
+        XCTAssertLessThanOrEqual(sourceDocument.bounds.height, sourceScroll.contentView.bounds.height + 1,
+                                 "A source warning with a two-line step must fit without scrolling")
     }
     #endif
 
