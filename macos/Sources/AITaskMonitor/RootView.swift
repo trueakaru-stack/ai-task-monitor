@@ -431,7 +431,7 @@ struct RootView: View {
                         }
                     }
                 }
-                .padding(.top, task.compactExtraAgentStepLabel == nil ? 5 : 3)
+                .padding(.top, task.compactExtraAgentStepLabel == nil ? 5 : 2)
                 if let planNote = task.planStatusNote {
                     Text(planNote).font(.system(size: 11.5))
                         .foregroundStyle(colorScheme == .light ? MonitorTheme.primary : MonitorTheme.secondary)

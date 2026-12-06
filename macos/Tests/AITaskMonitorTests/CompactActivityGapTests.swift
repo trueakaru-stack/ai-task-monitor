@@ -119,8 +119,10 @@ final class CompactActivityGapTests: XCTestCase {
                     XCTAssertEqual(window.frame.height, 165, accuracy: 0.5)
                     let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
                     let document = try XCTUnwrap(scroll.documentView)
-                    XCTAssertLessThanOrEqual(document.bounds.height, scroll.contentView.bounds.height + 1,
+                    XCTAssertLessThanOrEqual(document.bounds.height, scroll.contentView.bounds.height + 0.5,
                                              "\(scenario.name) must fit without vertical scrolling")
+                    XCTAssertGreaterThanOrEqual(scroll.contentView.bounds.width, host.bounds.width - 1,
+                                                "A vertical scroller must not take width from compact content")
                     if let id = scenario.selectedID {
                         let selected = try XCTUnwrap(store.compactTasks.first { $0.id == id })
                         XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, id)
@@ -137,7 +139,7 @@ final class CompactActivityGapTests: XCTestCase {
                             XCTAssertGreaterThan(abs(titleFrame.midY - expectedTitleY), 1,
                                                  "The extra step may move the heading, but not the action")
                         }
-                        if let expectedActionY { XCTAssertEqual(action.midY, expectedActionY, accuracy: 1) }
+                        if let expectedActionY { XCTAssertEqual(action.midY, expectedActionY, accuracy: 0.5) }
                         else { expectedActionY = action.midY }
                         let shownText = store.compactUnavailableMessage.isEmpty
                             ? (selected.compactLoopWarning?.description ?? selected.displayedActivity)
@@ -154,7 +156,8 @@ final class CompactActivityGapTests: XCTestCase {
                         } else {
                             let gap = max(actionFrame.minY - titleFrame.maxY, titleFrame.minY - actionFrame.maxY)
                             print("COMPACT_HEADER_GAP scenario=\(scenario.name) gap=\(gap)")
-                            XCTAssertLessThanOrEqual(gap, 6, "The task title and action must remain a close group")
+                            // The original 5 pt SwiftUI padding measures 8 pt between NSTextFields.
+                            XCTAssertLessThanOrEqual(gap, 8.5, "The task title and action must remain a close group")
                         }
                         if selected.compactLoopWarning != nil || !store.compactUnavailableMessage.isEmpty {
                             let warning = try XCTUnwrap(warningLayout)
@@ -164,10 +167,10 @@ final class CompactActivityGapTests: XCTestCase {
                             XCTAssertFalse(note.isEmpty)
                             let noteFrame = try XCTUnwrap(current.note)
                             XCTAssertGreaterThan(noteFrame.height, 0)
-                            XCTAssertLessThanOrEqual(action.maxY, noteFrame.minY + 0.5,
+                            XCTAssertLessThanOrEqual(action.maxY, noteFrame.minY + 0.1,
                                                      "The action and plan note must not overlap")
                             if scenario.tasks.count > 1 {
-                                XCTAssertLessThanOrEqual(noteFrame.maxY, try XCTUnwrap(dots).minY + 0.5,
+                                XCTAssertLessThanOrEqual(noteFrame.maxY, try XCTUnwrap(dots).minY + 0.1,
                                                          "The plan note and task dots must not overlap")
                             }
                         }
