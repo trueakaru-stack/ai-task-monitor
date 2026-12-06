@@ -89,7 +89,7 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 Task titles and activities are examples. The Windows images are WPF previews of the app.
 
-### macOS 0.3.15
+### macOS 0.3.16
 
 #### Нативные окна / Native windows
 
@@ -97,6 +97,16 @@ Task titles and activities are examples. The Windows images are WPF previews of 
 | --- | --- | --- |
 | ![macOS native expanded, dark](screenshots/macos-native-expanded-dark.png) | ![macOS native compact with plan, dark](screenshots/macos-native-compact-plan-dark.png) | ![macOS native compact without plan, dark](screenshots/macos-native-compact-no-plan-dark.png) |
 | ![macOS native expanded, light](screenshots/macos-native-expanded-light.png) | ![macOS native compact with plan, light](screenshots/macos-native-compact-plan-light.png) | ![macOS native compact without plan, light](screenshots/macos-native-compact-no-plan-light.png) |
+
+| Возможная петля: развёрнуто / Possible loop: expanded | Возможная петля: компактно / Possible loop: compact |
+| --- | --- |
+| ![macOS possible loop, expanded, dark](screenshots/macos-native-expanded-loop-dark.png) | ![macOS possible loop, compact, dark](screenshots/macos-native-compact-loop-dark.png) |
+| ![macOS possible loop, expanded, light](screenshots/macos-native-expanded-loop-light.png) | ![macOS possible loop, compact, light](screenshots/macos-native-compact-loop-light.png) |
+
+| Источник недоступен: развёрнуто / Source unavailable: expanded | Источник недоступен: компактно / Source unavailable: compact |
+| --- | --- |
+| ![macOS source warning, expanded, dark](screenshots/macos-native-expanded-source-dark.png) | ![macOS source warning, compact, dark](screenshots/macos-native-compact-source-dark.png) |
+| ![macOS source warning, expanded, light](screenshots/macos-native-expanded-source-light.png) | ![macOS source warning, compact, light](screenshots/macos-native-compact-source-light.png) |
 
 | Настройки: начало / Settings: top | Настройки: журнал / Settings: journal |
 | --- | --- |
