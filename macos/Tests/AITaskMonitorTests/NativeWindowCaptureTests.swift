@@ -114,7 +114,7 @@ final class NativeWindowCaptureTests: XCTestCase {
         }
 
         var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
-        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "full-overflow-top", "full-overflow-bottom",
+        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-loop", "full-overflow-top", "full-overflow-bottom",
                          "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
             store.isCompact = scenario.hasPrefix("compact")
             if scenario == "full-tabs" {
@@ -123,12 +123,16 @@ final class NativeWindowCaptureTests: XCTestCase {
                     progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
                 store.testReplacePreviewTasks([task, secondTask])
                 XCTAssertEqual(store.providers.count, 2, "The capture must include the provider tabs")
-            } else if scenario == "compact-plan" || scenario == "compact-no-plan" {
+            } else if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-loop" {
                 let secondTask = MonitoredTask(id: "second-synthetic-task", provider: .claude,
                     title: "Review access settings", activity: "Checking permissions", isActive: true,
                     progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
-                store.testReplacePreviewTasks([task, secondTask])
-                store.selectCompactTask(dot: store.compactDots[scenario == "compact-plan" ? 0 : 1])
+                var selectedTask = task
+                if scenario == "compact-loop" {
+                    selectedTask.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+                }
+                store.testReplacePreviewTasks([selectedTask, secondTask])
+                store.selectCompactTask(dot: store.compactDots[scenario == "compact-no-plan" ? 1 : 0])
             } else if scenario == "full" || scenario == "compact" {
                 store.testReplacePreviewTasks([task])
             } else if scenario.hasPrefix("full-overflow-") {
@@ -167,7 +171,7 @@ final class NativeWindowCaptureTests: XCTestCase {
                     XCTAssertEqual(icon.width, 16, accuracy: 0.5)
                     XCTAssertEqual(icon.height, 16, accuracy: 0.5)
                 }
-                if scenario == "compact-plan" || scenario == "compact-no-plan" {
+                if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-loop" {
                     let dots = try XCTUnwrap(compactDotsFrame, "The compact dots must be visible")
                     if scenario == "compact-plan" {
                         compactPlanFrames[label] = (dots: dots, window: window.frame)
@@ -176,6 +180,14 @@ final class NativeWindowCaptureTests: XCTestCase {
                         XCTAssertEqual(dots.minY, planned.dots.minY, accuracy: 0.5)
                         XCTAssertEqual(window.frame.height, planned.window.height, accuracy: 0.5)
                         XCTAssertEqual(window.frame.maxY, planned.window.maxY, accuracy: 0.5)
+                    }
+                    if scenario == "compact-loop" {
+                        let warning = LoopWarning(threshold: 5, windowMinutes: 10)
+                        let field = try XCTUnwrap(findField(warning.description, in: host),
+                                                  "The warning must appear in the task action row")
+                        XCTAssertGreaterThan(field.visibleRect.height, 0)
+                        XCTAssertNil(findField(task.displayedActivity, in: host),
+                                     "The warning must replace the current action")
                     }
                 }
                 if scenario.hasPrefix("full-overflow-") {

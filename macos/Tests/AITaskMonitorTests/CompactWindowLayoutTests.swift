@@ -35,6 +35,123 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertEqual(compactWindowHeight(desired: 200, visibleHeight: nil), 200)
     }
 
+    #if DEBUG
+    @MainActor
+    func testCompactHeightAndOrdinaryContentStayVisibleAsTasksChange() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        guard screen.visibleFrame.width >= 372, screen.visibleFrame.height >= 149 else {
+            throw XCTSkip("The hosted display is too small for this window check")
+        }
+        let first = MonitoredTask(id: "fixed-height-codex", provider: .codex,
+            title: "Review event loading", activity: "Checking the event source", isActive: true,
+            progress: 50, progressKind: .exact,
+            steps: [TaskStep(title: "Inspect the event source", status: .done),
+                    TaskStep(title: "Check data processing", status: .active),
+                    TaskStep(title: "Compare results", status: .pending)],
+            updatedAt: .distantPast, codexAgentCount: 2)
+        XCTAssertNotNil(first.compactProgressLabel)
+        XCTAssertNil(first.compactExtraAgentStepLabel)
+        var withExtraStep = first
+        withExtraStep.progressBasis = .task
+        XCTAssertNotNil(withExtraStep.compactExtraAgentStepLabel)
+        var withWarning = first
+        withWarning.loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
+        let second = MonitoredTask(id: "fixed-height-claude", provider: .claude,
+            title: "Review access settings", activity: "Checking permissions", isActive: true,
+            progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
+        let third = MonitoredTask(id: "fixed-height-codex-2", provider: .codex,
+            title: "Review application layout", activity: "Checking alignment", isActive: true,
+            progress: nil, progressKind: .none, steps: [], updatedAt: .distantPast)
+        let store = TaskStore(previewTasks: [])
+        store.isCompact = true
+        var dotsFrame: CGRect?
+        let observer: (CGRect) -> Void = { dotsFrame = $0 }
+        let host = NSHostingView(rootView: RootView().environmentObject(store)
+            .environment(\.compactDotsFrameObserver, observer))
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 149),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        RunLoop.current.run(until: Date().addingTimeInterval(1.2))
+        let originalFrame = window.frame
+
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        var baselineDots: CGRect?
+        for tasks in [[], [first], [first, second], [withExtraStep, second], [withWarning, second],
+                      [first, second, third], [first], []] {
+            store.testReplacePreviewTasks(tasks)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+            XCTAssertEqual(window.frame.height, 149, accuracy: 0.5)
+            XCTAssertEqual(window.frame.origin.x, originalFrame.origin.x, accuracy: 0.5)
+            XCTAssertEqual(window.frame.origin.y, originalFrame.origin.y, accuracy: 0.5)
+            let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
+            let document = try XCTUnwrap(scroll.documentView)
+            XCTAssertLessThanOrEqual(document.bounds.height, scroll.contentView.bounds.height + 1,
+                                     "Ordinary compact content must fit without vertical scrolling")
+            if tasks.count > 1 {
+                let dots = try XCTUnwrap(dotsFrame)
+                XCTAssertGreaterThanOrEqual(dots.minY, 0)
+                XCTAssertLessThanOrEqual(dots.maxY, host.bounds.height + 1)
+                if let baselineDots {
+                    XCTAssertEqual(dots.minY, baselineDots.minY, accuracy: 0.5,
+                                   "The task dots must not move when content or task count changes")
+                } else {
+                    baselineDots = dots
+                }
+                XCTAssertEqual(store.compactDots.count, tasks.count)
+            }
+            if !tasks.isEmpty {
+                let selected = store.compactTasks[store.compactSelectedIndex]
+                let detail = selected.loopWarning?.description ?? selected.displayedActivity
+                let fields = descendants(host).compactMap { $0 as? TruncatingTextField }
+                let title = try XCTUnwrap(fields.first { $0.stringValue == selected.title })
+                let detailField = try XCTUnwrap(fields.first { $0.stringValue == detail })
+                XCTAssertGreaterThanOrEqual(title.visibleRect.height, title.bounds.height - 1,
+                                            "The task title must remain fully visible")
+                XCTAssertGreaterThanOrEqual(detailField.visibleRect.height, detailField.bounds.height - 1,
+                                            "The action or warning must remain fully visible")
+                if selected.loopWarning == nil {
+                    let titleFont = try XCTUnwrap(title.font)
+                    let actionFont = try XCTUnwrap(detailField.font)
+                    XCTAssertEqual(titleFont.pointSize - actionFont.pointSize,
+                                   2, accuracy: 0.01, "The title must be two points larger than the action")
+                }
+                if selected.id == first.id && selected.compactExtraAgentStepLabel == nil {
+                    let progressLabel = try XCTUnwrap(selected.compactProgressLabel)
+                    let progress = try XCTUnwrap(fields.first { $0.stringValue == progressLabel })
+                    XCTAssertEqual(try XCTUnwrap(progress.font).pointSize, try XCTUnwrap(title.font).pointSize,
+                                   accuracy: 0.01, "Task and step labels must retain equal font sizes")
+                }
+                if let warning = selected.loopWarning {
+                    XCTAssertFalse(fields.contains { $0.stringValue == selected.displayedActivity },
+                                   "A loop warning must replace the action")
+                    XCTAssertEqual(detailField.fullText, warning.description,
+                                   "The complete warning must remain available for the hover hint")
+                    host.layoutSubtreeIfNeeded()
+                    XCTAssertEqual(detailField.accessibilityHelp(), warning.description,
+                                   "The truncated warning must expose its complete text")
+                    let label = tr("Скрыть предупреждение о возможном цикле для задачи: \(selected.title)",
+                                   "Hide possible loop warning for task: \(selected.title)")
+                    let hide = try XCTUnwrap(descendants(host).compactMap { $0 as? NSButton }
+                        .first { $0.accessibilityLabel() == label || $0.title == tr("Скрыть", "Hide") })
+                    XCTAssertGreaterThanOrEqual(hide.visibleRect.height, hide.bounds.height - 1, "The hide button must stay fully visible")
+                    hide.performClick(nil)
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+                    XCTAssertNil(store.tasks.first { $0.id == selected.id }?.loopWarning)
+                    XCTAssertTrue(descendants(host).compactMap { $0 as? TruncatingTextField }
+                        .contains { $0.stringValue == selected.displayedActivity },
+                        "The action must return after dismissing the warning")
+                    let restoredDots = try XCTUnwrap(dotsFrame)
+                    XCTAssertEqual(restoredDots.minY, baselineDots?.minY ?? restoredDots.minY, accuracy: 0.5)
+                }
+            }
+        }
+    }
+    #endif
+
     @MainActor
     func testNativeCompactGrowthNearBottomRemainsVisible() throws {
         _ = NSApplication.shared
@@ -155,12 +272,13 @@ final class CompactWindowLayoutTests: XCTestCase {
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let title = try XCTUnwrap(descendants(host).compactMap { $0 as? TruncatingTextField }
             .first { $0.stringValue == store.tasks[0].title })
-        XCTAssertEqual(try XCTUnwrap(title.font).pointSize, 16, accuracy: 0.01)
+        let titleFont = try XCTUnwrap(title.font)
+        XCTAssertEqual(titleFont.pointSize, 13.5, accuracy: 0.01)
         XCTAssertGreaterThanOrEqual(title.bounds.height, title.intrinsicContentSize.height - 1)
         let warningHeight = window.frame.height
         let top = window.frame.maxY
         let right = window.frame.maxX
-        XCTAssertGreaterThan(warningHeight, 150)
+        XCTAssertEqual(warningHeight, 149, accuracy: 1)
 
         store.compactIndex = 1
         RunLoop.current.run(until: Date().addingTimeInterval(0.75))
@@ -170,7 +288,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertEqual(window.frame.maxX, right, accuracy: 1)
         let nextTitle = try XCTUnwrap(descendants(host).compactMap { $0 as? TruncatingTextField }
             .first { $0.stringValue == store.tasks[1].title })
-        XCTAssertEqual(try XCTUnwrap(nextTitle.font).pointSize, 16, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(nextTitle.font).pointSize, titleFont.pointSize, accuracy: 0.01)
         let titleRect = host.convert(nextTitle.bounds, from: nextTitle)
         XCTAssertTrue(host.bounds.insetBy(dx: 0, dy: -1).contains(titleRect), "The task title must remain visible after resizing")
 

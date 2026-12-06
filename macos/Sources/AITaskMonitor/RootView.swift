@@ -43,23 +43,21 @@ struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.settingsIconSizeObserver) private var settingsIconSizeObserver
     @Environment(\.compactDotsFrameObserver) private var compactDotsFrameObserver
-    @State private var compactMeasurement = CompactContentMeasurement()
     @State private var compactScreenHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
             titleBar
             if store.isCompact {
-                ScrollView(.vertical) {
-                    compactContent
-                        .fixedSize(horizontal: false, vertical: true)
-                        .background(GeometryReader { geometry in
-                            Color.clear.preference(key: CompactContentHeightKey.self,
-                                value: CompactContentMeasurement(identity: compactLayoutIdentity,
-                                    count: min(store.compactTasks.count, 3), height: geometry.size.height))
-                        })
+                VStack(spacing: 0) {
+                    ScrollView(.vertical) {
+                        compactContent
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .scrollIndicators(.hidden)
+                    compactDots
+                        .padding(.bottom, 16)
                 }
-                .scrollIndicators(.hidden)
             }
             else if store.showsJournal { JournalView() }
             else if store.showsAbout { AboutView() }
@@ -77,14 +75,6 @@ struct RootView: View {
         .background(WindowConfigurator(isCompact: store.isCompact, compactHeight: compactHeight) { height in
             if height > 0 && abs(compactScreenHeight - height) > 0.5 { compactScreenHeight = height }
         })
-        .onPreferenceChange(CompactContentHeightKey.self) { measurement in
-            guard measurement.height > 0 else { return }
-            if measurement.identity != compactMeasurement.identity || measurement.count != compactMeasurement.count {
-                compactMeasurement = measurement
-            } else if measurement.height > compactMeasurement.height + 0.5 {
-                compactMeasurement.height = measurement.height
-            }
-        }
         .preferredColorScheme(preferredScheme)
         .environment(\.locale, Locale(identifier: AppLanguage.resolve(AppLanguage(rawValue: languageRaw) ?? .system, preferredLanguages: Locale.preferredLanguages).rawValue))
     }
@@ -246,37 +236,46 @@ struct RootView: View {
                         .foregroundStyle(MonitorTheme.secondary)
                         .lineLimit(2)
                 }
-                if compactTasks.count > 1 {
-                    HStack(spacing: 7) {
-                        ForEach(Array(store.compactDots.enumerated()), id: \.element.id) { item, target in
-                            Button { store.selectCompactTask(dot: target) } label: {
-                                Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted).frame(width: 6, height: 6)
-                            }
-                            .buttonStyle(.plain)
-                            .contentShape(Rectangle().inset(by: -3.5))
-                            .modifier(PointingHandCursor())
-                            .accessibilityLabel(tr("Задача \(item + 1)", "Task \(item + 1)"))
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .background {
-                        if compactDotsFrameObserver != nil {
-                            GeometryReader { geometry in
-                                Color.clear.preference(key: CompactDotsFrameKey.self,
-                                    value: geometry.frame(in: .global))
-                            }
-                        }
-                    }
-                    .onPreferenceChange(CompactDotsFrameKey.self) { frame in
-                        if frame != .zero { compactDotsFrameObserver?(frame) }
-                    }
-                }
             }
         }
         .padding(.horizontal, 18)
-        .padding(.bottom, 16)
     }
 
+    private var compactDots: some View {
+        Group {
+            if store.compactTasks.count > 1 {
+                let index = min(store.compactSelectedIndex, store.compactTasks.count - 1)
+                HStack(spacing: 7) {
+                    ForEach(Array(store.compactDots.enumerated()), id: \.element.id) { item, target in
+                        Button { store.selectCompactTask(dot: target) } label: {
+                            Circle().fill(item == index ? Color.accentColor : MonitorTheme.muted).frame(width: 6, height: 6)
+                        }
+                        .buttonStyle(.plain)
+                        .contentShape(Rectangle().inset(by: -3.5))
+                        .modifier(PointingHandCursor())
+                        .accessibilityLabel(tr("Задача \(item + 1)", "Task \(item + 1)"))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .background {
+                    if compactDotsFrameObserver != nil {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: CompactDotsFrameKey.self,
+                                value: geometry.frame(in: .global))
+                        }
+                    }
+                }
+                .onPreferenceChange(CompactDotsFrameKey.self) { frame in
+                    if frame != .zero { compactDotsFrameObserver?(frame) }
+                }
+            } else {
+                Color.clear
+                    .frame(height: 6)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
     private func compactTaskDetails(_ task: MonitoredTask) -> some View {
         VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -287,33 +286,36 @@ struct RootView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         if task.codexAgentCountAtTitle, let count = task.codexAgentCountLabel {
                             HStack(alignment: .firstTextBaseline, spacing: 0) {
-                                TruncatingText(text: task.title, font: .systemFont(ofSize: 16, weight: .semibold), color: .labelColor)
-                                    .frame(maxWidth: measuredTaskLabelWidth(task.title, font: .systemFont(ofSize: 16, weight: .semibold)), minHeight: 18, alignment: .leading)
-                                Text(" " + count).font(.system(size: 16, weight: .semibold)).lineLimit(1).fixedSize()
+                                TruncatingText(text: task.title, font: .systemFont(ofSize: 13.5, weight: .semibold), color: .labelColor)
+                                    .frame(maxWidth: measuredTaskLabelWidth(task.title, font: .systemFont(ofSize: 13.5, weight: .semibold)), minHeight: 18, alignment: .leading)
+                                Text(" " + count).font(.system(size: 13.5, weight: .semibold)).lineLimit(1).fixedSize()
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
-                            TruncatingText(text: task.title, font: .systemFont(ofSize: 16, weight: .semibold), color: .labelColor)
+                            TruncatingText(text: task.title, font: .systemFont(ofSize: 13.5, weight: .semibold), color: .labelColor)
                                 .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
                         }
                         if let extra = task.compactExtraAgentStepLabel {
                             VStack(alignment: .trailing, spacing: 0) {
                                 if let label = task.compactProgressLabel {
-                                    Text(label).font(.system(size: 16, weight: .semibold)).monospacedDigit()
+                                    Text(label).font(.system(size: 13.5, weight: .semibold)).monospacedDigit()
                                 }
                                 TruncatingText(text: extra, font: .systemFont(ofSize: 11.5), color: .secondaryLabelColor, alignment: .right)
                                     .frame(width: compactProgressWidth(extra, font: .systemFont(ofSize: 11.5)), height: 16, alignment: .trailing)
                             }
                         } else if let label = task.compactProgressLabel {
                             if task.compactAgentStepLabel == label {
-                                TruncatingText(text: label, font: .systemFont(ofSize: 16, weight: .semibold), color: .labelColor, alignment: .right)
-                                    .frame(width: compactProgressWidth(label, font: .systemFont(ofSize: 16, weight: .semibold)), height: 18, alignment: .trailing)
+                                TruncatingText(text: label, font: .systemFont(ofSize: 13.5, weight: .semibold), color: .labelColor, alignment: .right)
+                                    .frame(width: compactProgressWidth(label, font: .systemFont(ofSize: 13.5, weight: .semibold)), height: 18, alignment: .trailing)
                             } else {
-                                Text(label).font(.system(size: 16, weight: .semibold)).monospacedDigit()
+                                Text(label).font(.system(size: 13.5, weight: .semibold)).monospacedDigit()
                             }
                         }
                     }
-                    if !task.displayedActivity.isEmpty {
+                    if task.loopWarning != nil {
+                        LoopWarningView(task: task, compact: true)
+                            .padding(.top, 2)
+                    } else if !task.displayedActivity.isEmpty {
                         ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 11.5)
                             .padding(.top, 2)
                     }
@@ -322,7 +324,6 @@ struct RootView: View {
                     Text(planNote).font(.system(size: 11.5))
                         .foregroundStyle(colorScheme == .light ? MonitorTheme.primary : MonitorTheme.secondary)
                 }
-                if task.loopWarning != nil { LoopWarningView(task: task, compact: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -344,42 +345,10 @@ struct RootView: View {
         return min(measuredTaskLabelWidth(text, font: font), available * 0.60)
     }
 
-    private var compactLayoutIdentity: Set<CompactLayoutIdentity> {
-        Set(store.compactTasks.prefix(3).map { CompactLayoutIdentity(provider: $0.provider.rawValue, id: $0.id) })
-    }
-
     private var compactHeight: CGFloat {
-        let tasks = store.compactTasks
-        let base: CGFloat = tasks.count > 1 ? 182 : 156
-        let sourceExtra: CGFloat = !tasks.isEmpty && !store.compactUnavailableMessage.isEmpty ? 24 : 0
-        let extra = tasks.prefix(3).map { task -> CGFloat in
-            (task.loopWarning == nil ? 0 : 64) + (task.planStatusNote == nil ? 0 : 22) +
-                (task.compactExtraAgentStepLabel == nil ? 0 : 18)
-        }.max() ?? 0
-        let measured = compactMeasurement.identity == compactLayoutIdentity &&
-            compactMeasurement.count == min(tasks.count, 3) ? compactMeasurement.height : 0
-        let desired = measured > 0 ? ceil(58 + measured) : base + sourceExtra + extra
+        // Matches the verified native window with source label, task, action and dots.
         let screen = compactScreenHeight > 0 ? compactScreenHeight : NSScreen.main?.visibleFrame.height
-        return compactWindowHeight(desired: desired, visibleHeight: screen)
-    }
-}
-
-private struct CompactLayoutIdentity: Hashable {
-    let provider: String
-    let id: String
-}
-
-private struct CompactContentMeasurement: Equatable {
-    var identity: Set<CompactLayoutIdentity> = []
-    var count: Int = 0
-    var height: CGFloat = 0
-}
-
-private struct CompactContentHeightKey: PreferenceKey {
-    static var defaultValue = CompactContentMeasurement()
-    static func reduce(value: inout CompactContentMeasurement, nextValue: () -> CompactContentMeasurement) {
-        let next = nextValue()
-        if next.height > value.height { value = next }
+        return compactWindowHeight(desired: 149, visibleHeight: screen)
     }
 }
 

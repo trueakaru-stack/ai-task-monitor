@@ -359,11 +359,19 @@ struct LoopWarningView: View {
 
     var body: some View {
         if let warning = task.loopWarning {
-            HStack(alignment: .top, spacing: 8) {
-                Text(warning.description)
-                    .font(.system(size: compact ? 11.5 : 12))
-                    .foregroundStyle(MonitorTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: compact ? 6 : 8) {
+                if compact {
+                    ActivityIndicator(isActive: task.isActive && !task.isUnconfirmed)
+                        .padding(.top, 1)
+                    TruncatingText(text: warning.description, font: .systemFont(ofSize: 11.5),
+                                   color: .secondaryLabelColor)
+                        .frame(maxWidth: .infinity, minHeight: 17, alignment: .leading)
+                } else {
+                    Text(warning.description)
+                        .font(.system(size: 12))
+                        .foregroundStyle(MonitorTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 0)
                 Button(tr("Скрыть", "Hide")) { store.dismissLoop(for: task.id) }
                     .controlSize(.large)
