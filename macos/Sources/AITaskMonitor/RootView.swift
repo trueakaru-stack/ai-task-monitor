@@ -365,7 +365,7 @@ struct RootView: View {
                 .overlay(alignment: .leading) {
                     if hiddenCount > 0 {
                         let text = compactHiddenTaskCountLabel(hiddenCount)
-                        TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: .tertiaryLabelColor)
+                        TruncatingText(text: text, font: .systemFont(ofSize: 11.5), color: .secondaryLabelColor)
                             .frame(width: max(0, (372 - dotsWidth) / 2 - 26), height: 14, alignment: .leading)
                             .padding(.leading, 18)
                     }
