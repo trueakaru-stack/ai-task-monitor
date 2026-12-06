@@ -140,7 +140,7 @@ $uncertainPlan=$grouped[0].PSObject.Copy();$uncertainPlan.PlanConfirmed=$false
 Require (-not (Related-AgentCountAtStep $uncertainPlan)) 'The count was assigned to an unconfirmed step.'
 foreach($count in @(0,1,2,4)){
  foreach($hasWarning in @($false,$true)){
-  Require ((Compact-Height $count $hasWarning $hasWarning $hasWarning) -eq 218) 'Compact height changed with task count or warnings.'
+  Require ((Compact-Height $count $hasWarning $hasWarning $hasWarning) -eq 197) 'Compact height changed with task count or warnings.'
  }
 }
 $single=$grouped[0].PSObject.Copy();$single.RelatedAgentCount=1

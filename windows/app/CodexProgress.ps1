@@ -824,7 +824,7 @@ try{
  $script:codexCloudController=New-CodexCloudController
  $script:codexCloudModulesAvailable=$true
 }catch{}
-$script:currentVersion='0.2.17'
+$script:currentVersion='0.2.18'
 $script:availableUpdate=$null
 $script:dismissedUpdate=''
 $script:updateRequest=$null
@@ -1333,12 +1333,15 @@ function Tr([string]$text){
      </StackPanel>
     </Grid>
      <Grid Grid.Row="1" Margin="16,10,16,12">
-      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="21.5"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <ScrollViewer x:Name="CompactContentScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalContentAlignment="Stretch" Focusable="False">
        <StackPanel x:Name="CompactTasksPanel"/>
       </ScrollViewer>
-      <StackPanel x:Name="CompactDotsPanel" Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,0"/>
-      <TextBlock x:Name="CompactMoreText" Grid.Row="2" Visibility="Collapsed" Margin="0,6,0,0" FontFamily="Segoe UI Variable Text" FontSize="11.5" Foreground="{DynamicResource TextMuted}"/>
+      <Grid Grid.Row="1">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+       <TextBlock x:Name="CompactMoreText" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontFamily="Segoe UI Variable Text" FontSize="11.5" Foreground="{DynamicResource TextMuted}"/>
+       <StackPanel x:Name="CompactDotsPanel" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,0"/>
+      </Grid>
      </Grid>
    </Grid>
 
@@ -4930,7 +4933,7 @@ function Add-LoopWarning($container,$loop,[bool]$compact) {
  if($compact){
   $label.TextWrapping='NoWrap';$label.TextTrimming='CharacterEllipsis';$label.VerticalAlignment='Center'
   Add-ConditionalHint $label $message 'line';[Windows.Automation.AutomationProperties]::SetAutomationId($label,'compact-loop-warning')
-  $row=New-Object Windows.Controls.Grid;$row.Height=28;$row.Children.Add($label)|Out-Null
+  $row=New-Object Windows.Controls.Grid;$row.Height=16;$row.Children.Add($label)|Out-Null
   $container.Children.Add($row)|Out-Null
  }else{$container.Children.Add($label)|Out-Null}
  [Windows.Automation.AutomationProperties]::SetName($label,$message)
@@ -4938,7 +4941,7 @@ function Add-LoopWarning($container,$loop,[bool]$compact) {
 
 function Add-CompactSourceWarning($container,[string]$message,[bool]$emptyState=$false) {
  $row=New-Object Windows.Controls.Grid
- $row.Height=28
+ $row.Height=if($emptyState){28}else{16}
  if($emptyState){
   $iconColumn=New-Object Windows.Controls.ColumnDefinition;$iconColumn.Width=New-Object Windows.GridLength(22);$row.ColumnDefinitions.Add($iconColumn)
   $icon=New-LoopWarningIcon 'compact-source-icon';$row.Children.Add($icon)|Out-Null
@@ -5266,7 +5269,7 @@ function Add-CompactTask($task,[string]$sourceWarning='') {
  $loop=if($script:compactWorkerError){$null}else{Get-TaskOrAgentLoopWarning $task}
  $showLoop=($null -ne $loop -and -not $sourceWarning)
  $hasWarning=($showLoop -or [bool]$sourceWarning)
- $activityRow=New-Object Windows.Controls.Grid; $activityRow.Height=28; $activityRow.Margin=New-Object Windows.Thickness(0,2,0,0)
+ $activityRow=New-Object Windows.Controls.Grid; $activityRow.Height=16; $activityRow.Margin=New-Object Windows.Thickness(0,2,0,0)
  $activityMarkColumn=New-Object Windows.Controls.ColumnDefinition; $activityMarkColumn.Width=New-Object Windows.GridLength(22); $activityTextColumn=New-Object Windows.Controls.ColumnDefinition; $activityTextColumn.Width=New-Object Windows.GridLength(1,"Star"); $activityRow.ColumnDefinitions.Add($activityMarkColumn); $activityRow.ColumnDefinitions.Add($activityTextColumn)
  if($sourceWarning){
   $warningIcon=New-LoopWarningIcon 'compact-source-icon'
@@ -5276,7 +5279,7 @@ function Add-CompactTask($task,[string]$sourceWarning='') {
   $activityRow.Children.Add($warningIcon)|Out-Null
  }elseif($activityText -or $hasWarning){
   $indicatorHost=New-ActivityIndicatorHost (Task-VisualActive $task)
-  $indicatorHost.Margin=New-Object Windows.Thickness(0,6,0,0)
+  $indicatorHost.Margin=New-Object Windows.Thickness(0)
   $activityRow.Children.Add($indicatorHost)|Out-Null
  }
  if($sourceWarning){
@@ -5296,10 +5299,10 @@ function Add-CompactTask($task,[string]$sourceWarning='') {
  [Windows.Controls.Grid]::SetRow($activityRow,1); $container.Children.Add($activityRow)|Out-Null
  $warningPanel=New-Object Windows.Controls.StackPanel
  $planNoteText=Plan-StatusNote $task
- if($planNoteText){$planNote=Text $planNoteText 11.5 $script:palette.Muted;$planNote.Margin=New-Object Windows.Thickness(0,4,0,0);$warningPanel.Children.Add($planNote)|Out-Null}
+ if($planNoteText){$planNote=Text $planNoteText 11.5 $script:palette.Muted;$warningPanel.Children.Add($planNote)|Out-Null}
  [Windows.Controls.Grid]::SetRow($warningPanel,2); $container.Children.Add($warningPanel)|Out-Null
  $hideClaudePlanState=([string]$task.Provider -in @('claude','codex') -and (-not [bool](Prop $task 'PlanConfirmed' $true) -or [string](Prop $task 'Status' '') -eq 'Статус не подтверждён'))
- if(-not $hideClaudePlanState -and $task.ProgressKind -ne "none" -and $null -ne $task.Progress){$bar=New-Object Windows.Controls.ProgressBar; $bar.Maximum=100; $bar.Value=$task.Progress; $bar.Height=2; $bar.Margin=New-Object Windows.Thickness(0,7,0,0); [Windows.Controls.Grid]::SetRow($bar,3); $container.Children.Add($bar)|Out-Null}
+ if(-not $hideClaudePlanState -and $task.ProgressKind -ne "none" -and $null -ne $task.Progress){$bar=New-Object Windows.Controls.ProgressBar; $bar.Maximum=100; $bar.Value=$task.Progress; $bar.Height=2; $bar.Margin=New-Object Windows.Thickness(0,4,0,0); [Windows.Controls.Grid]::SetRow($bar,3); $container.Children.Add($bar)|Out-Null}
  $compactTasksPanel.Children.Add($container)|Out-Null
 }
 
@@ -5462,7 +5465,7 @@ function Render-CompactTasks($tasks) {
 
 function Compact-Height([int]$activeCount,[bool]$hasSourceErrors=$false,[bool]$hasLoopWarning=$false,[bool]$hasUnconfirmedPlan=$false) {
  # Reserve the existing multi-source compact frame even when no tasks are shown.
- return 218
+ return 197
 }
 
 function Move-CompactWindow {
@@ -6515,7 +6518,7 @@ if ($SnapshotFile) {
    }
    $window.Top=[Windows.SystemParameters]::WorkArea.Bottom-$window.Height
    $layoutTop=$window.Top;$layoutHeight=$window.Height
-   if($layoutHeight -ne 218){throw 'The compact window did not use the agreed fixed frame.'}
+   if($layoutHeight -ne 197){throw 'The compact window did not use the agreed fixed frame.'}
    $referenceDotAxis=$null;$savedCompactCounts=@{}
    foreach($count in @(0,1,2,4,2,4)){
     $PreviewActiveTasks=$count;$script:fingerprint='';Update-View
@@ -6550,10 +6553,65 @@ if ($SnapshotFile) {
      if($dotOrigin.Y -lt 0 -or $dotOrigin.Y+$compactDotsPanel.ActualHeight -gt $window.ActualHeight){throw 'The compact task dots are clipped.'}
      if($null -eq $referenceDotAxis){$referenceDotAxis=$dotOrigin.Y}
      elseif([Math]::Abs($dotOrigin.Y-$referenceDotAxis) -gt 0.5){throw 'The compact task dots moved when the number of tasks changed.'}
+     $dot=$compactDotsPanel.Children[0].Content
+     $dotInFrame=$dot.TranslatePoint([Windows.Point]::new(0,0),$windowFrame)
+     $dotBottomGap=$windowFrame.ActualHeight-($dotInFrame.Y+$dot.ActualHeight)
+     if($dotBottomGap -lt 14 -or $dotBottomGap -gt 20){throw ('The compact dots have an incorrect bottom gap: '+$dotBottomGap)}
     }
-    if($count -gt 3 -and $compactMoreText.Visibility -ne 'Visible'){throw 'The additional-task count disappeared.'}
+    if($count -gt 3){
+     if($compactMoreText.Visibility -ne 'Visible'){throw 'The additional-task count disappeared.'}
+     $moreOrigin=$compactMoreText.TranslatePoint([Windows.Point]::new(0,0),$window)
+     if($moreOrigin.X+$compactMoreText.ActualWidth -gt $dotOrigin.X+0.5){throw 'The additional-task count overlaps the compact task dots.'}
+    }
     if(-not $savedCompactCounts.ContainsKey([string]$count)){Save-CompactLayoutFrame ('tasks-'+$count);$savedCompactCounts[[string]$count]=$true}
    }
+   # A single Claude task can contain both a plan note and a progress bar.
+   # Keep that dense state visible without borrowing the dots' row.
+   $claudeTask=@($script:lastAllTasks|Where-Object {[string]$_.Id -ceq 'preview-1'})[0].PSObject.Copy()
+   $savedErrors=$script:sourceErrors;$savedConnections=$script:sourcePartialConnections;$savedData=$script:sourcePartialData;$savedIncomplete=$script:sourceCodexIncomplete
+   foreach($claudeCase in @('planned','source-warning','unconfirmed-plan')){
+    $claudeTask.PlanConfirmed=($claudeCase -ne 'unconfirmed-plan')
+    $script:sourceErrors=@();if($claudeCase -eq 'source-warning'){$script:sourceErrors=@('Claude Code')}
+    $script:sourcePartialConnections=@();$script:sourcePartialData=@();$script:sourceCodexIncomplete=$false
+    $script:compactTaskId=[string]$claudeTask.Id;Render-CompactTasks @($claudeTask);$window.UpdateLayout()
+    if($compactContentScroll.ComputedVerticalScrollBarVisibility -eq 'Visible' -or $compactContentScroll.ScrollableHeight -gt 0.5){throw ('A single Claude task overflowed: '+$claudeCase)}
+    if($compactDotsPanel.Children.Count -ne 0 -or $window.Height -ne $layoutHeight){throw 'A single Claude task changed the compact frame.'}
+    $claudeContainer=@($compactTasksPanel.Children|Where-Object {$_ -is [Windows.Controls.Grid]}|Select-Object -First 1)
+    $claudeBars=@($claudeContainer[0].Children|Where-Object {$_ -is [Windows.Controls.ProgressBar]})
+    if(($claudeCase -eq 'unconfirmed-plan' -and $claudeBars.Count -ne 0) -or ($claudeCase -ne 'unconfirmed-plan' -and $claudeBars.Count -ne 1)){throw 'The single Claude task lost its expected plan progress.'}
+    $claudeNotes=@($claudeContainer[0].Children|Where-Object {$_ -is [Windows.Controls.StackPanel] -and [Windows.Controls.Grid]::GetRow($_) -eq 2}|ForEach-Object {$_.Children}|Where-Object {$_ -is [Windows.Controls.TextBlock]})
+    if($claudeNotes.Count -ne 1 -or [string]$claudeNotes[0].Text -cne (Plan-StatusNote $claudeTask)){throw 'The single Claude task plan note is missing.'}
+    $noteOrigin=$claudeNotes[0].TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll)
+    if($noteOrigin.Y -lt -0.5 -or $noteOrigin.Y+$claudeNotes[0].ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The single Claude task plan note is clipped.'}
+    foreach($bar in $claudeBars){
+     $barOrigin=$bar.TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll)
+     if($barOrigin.Y+$bar.ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The single Claude task progress is clipped.'}
+    }
+    $claudeWarning=Find-CompactLayoutElement $compactTasksPanel 'compact-source-warning'
+    if($claudeCase -eq 'source-warning' -and $null -eq $claudeWarning){throw 'The single Claude task source warning is missing.'}
+    if($claudeCase -ne 'source-warning' -and ($null -ne $claudeWarning -or $null -eq (Find-CompactLayoutElement $compactTasksPanel 'compact-task-activity'))){throw 'The single Claude task action was replaced by an unexpected warning.'}
+    Save-CompactLayoutFrame ('claude-'+$claudeCase)
+   }
+   $script:sourceErrors=$savedErrors;$script:sourcePartialConnections=$savedConnections;$script:sourcePartialData=$savedData;$script:sourceCodexIncomplete=$savedIncomplete
+   $codexTask=@($script:lastAllTasks|Where-Object {[string]$_.Id -ceq 'preview-0'})[0]
+   foreach($claudeCase in @('planned','source-warning','unconfirmed-plan')){
+    $claudeTask.PlanConfirmed=($claudeCase -ne 'unconfirmed-plan')
+    $script:sourceErrors=@();if($claudeCase -eq 'source-warning'){$script:sourceErrors=@('Claude Code')}
+    $script:sourcePartialConnections=@();$script:sourcePartialData=@();$script:sourceCodexIncomplete=$false
+    $script:compactTaskId=[string]$claudeTask.Id;Render-CompactTasks @($codexTask,$claudeTask);$window.UpdateLayout()
+    Save-CompactLayoutFrame ('claude-mixed-'+$claudeCase)
+    if(-not $script:compactShowProviderLabels -or $compactDotsPanel.Children.Count -ne 2 -or
+       $compactContentScroll.ComputedVerticalScrollBarVisibility -eq 'Visible' -or $compactContentScroll.ScrollableHeight -gt 0.5){throw ('A Claude task overflowed when another source was present: '+$claudeCase+'; overflow='+$compactContentScroll.ScrollableHeight)}
+    $claudeContainer=@($compactTasksPanel.Children|Where-Object {$_ -is [Windows.Controls.Grid]}|Select-Object -First 1)
+    $claudeNotes=@($claudeContainer[0].Children|Where-Object {$_ -is [Windows.Controls.StackPanel] -and [Windows.Controls.Grid]::GetRow($_) -eq 2}|ForEach-Object {$_.Children}|Where-Object {$_ -is [Windows.Controls.TextBlock]})
+    if($claudeNotes.Count -ne 1 -or [string]$claudeNotes[0].Text -cne (Plan-StatusNote $claudeTask)){throw 'The mixed-source Claude plan note is missing.'}
+    $noteOrigin=$claudeNotes[0].TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll)
+    if($noteOrigin.Y+$claudeNotes[0].ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The mixed-source Claude plan note is clipped.'}
+    $claudeBars=@($claudeContainer[0].Children|Where-Object {$_ -is [Windows.Controls.ProgressBar]})
+    if(($claudeCase -eq 'unconfirmed-plan' -and $claudeBars.Count -ne 0) -or ($claudeCase -ne 'unconfirmed-plan' -and $claudeBars.Count -ne 1)){throw 'The mixed-source Claude progress is incorrect.'}
+    foreach($bar in $claudeBars){$barOrigin=$bar.TranslatePoint([Windows.Point]::new(0,0),$compactContentScroll);if($barOrigin.Y+$bar.ActualHeight -gt $compactContentScroll.ViewportHeight+0.5){throw 'The mixed-source Claude progress is clipped.'}}
+   }
+   $script:sourceErrors=$savedErrors;$script:sourcePartialConnections=$savedConnections;$script:sourcePartialData=$savedData;$script:sourceCodexIncomplete=$savedIncomplete
    $script:lastAllTasks=@($script:lastAllTasks|Sort-Object -Property Id)
    $script:compactTaskId='preview-0';Render-CompactTasks $script:lastAllTasks;$window.UpdateLayout()
    function Compact-PreviewCenterY($element){
