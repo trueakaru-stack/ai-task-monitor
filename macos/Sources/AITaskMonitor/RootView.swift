@@ -25,6 +25,18 @@ private struct CompactDotsFrameObserverKey: EnvironmentKey {
     static var defaultValue: ((CGRect) -> Void)? = nil
 }
 
+private struct CompactContentFrameKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
+}
+
+private struct CompactContentFrameObserverKey: EnvironmentKey {
+    static var defaultValue: ((CGRect) -> Void)? = nil
+}
+
 private struct CompactEmptyMessageObserverKey: EnvironmentKey {
     static var defaultValue: ((String) -> Void)? = nil
 }
@@ -43,6 +55,11 @@ extension EnvironmentValues {
         set { self[CompactDotsFrameObserverKey.self] = newValue }
     }
 
+    var compactContentFrameObserver: ((CGRect) -> Void)? {
+        get { self[CompactContentFrameObserverKey.self] }
+        set { self[CompactContentFrameObserverKey.self] = newValue }
+    }
+
     var compactEmptyMessageObserver: ((String) -> Void)? {
         get { self[CompactEmptyMessageObserverKey.self] }
         set { self[CompactEmptyMessageObserverKey.self] = newValue }
@@ -57,6 +74,7 @@ struct RootView: View {
     @Environment(\.settingsIconSizeObserver) private var settingsIconSizeObserver
     @Environment(\.compactDotsFrameObserver) private var compactDotsFrameObserver
     @Environment(\.compactEmptyMessageObserver) private var compactEmptyMessageObserver
+    @Environment(\.compactContentFrameObserver) private var compactContentFrameObserver
     @State private var compactScreenHeight: CGFloat = 0
     @State private var dismissedCompactSourceWarning: UInt64?
 
@@ -270,6 +288,18 @@ struct RootView: View {
             }
         }
         .padding(.horizontal, 18)
+        .background {
+            if compactContentFrameObserver != nil {
+                GeometryReader { geometry in
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .preference(key: CompactContentFrameKey.self, value: geometry.frame(in: .global))
+                }
+            }
+        }
+        .onPreferenceChange(CompactContentFrameKey.self) { frame in
+            if frame != .zero { compactContentFrameObserver?(frame) }
+        }
     }
 
     private func compactDots(onSelection: @escaping (CompactTaskDot) -> Void) -> some View {

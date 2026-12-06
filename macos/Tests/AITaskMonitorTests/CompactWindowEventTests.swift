@@ -248,17 +248,20 @@ final class CompactWindowEventTests: XCTestCase {
         NSApplication.shared.setActivationPolicy(.prohibited)
         var hideFrame: CGRect?
         var dotsFrame: CGRect?
+        var contentFrame: CGRect?
         var warningLayout: (CGRect, CGRect)?
         var actionLayout: (CGRect, CGRect)?
         var emptyMessage: String?
         let hideObserver: (CGRect) -> Void = { hideFrame = $0 }
         let dotsObserver: (CGRect) -> Void = { dotsFrame = $0 }
+        let contentObserver: (CGRect) -> Void = { contentFrame = $0 }
         let warningObserver: (CGRect, CGRect) -> Void = { warningLayout = ($0, $1) }
         let actionObserver: (CGRect, CGRect) -> Void = { actionLayout = ($0, $1) }
         let emptyObserver: (String) -> Void = { emptyMessage = $0 }
         let hosting = NSHostingView(rootView: RootView().environmentObject(store)
             .environment(\.compactWarningHideFrameObserver, hideObserver)
             .environment(\.compactDotsFrameObserver, dotsObserver)
+            .environment(\.compactContentFrameObserver, contentObserver)
             .environment(\.compactWarningLayoutObserver, warningObserver)
             .environment(\.activityStatusLayoutObserver, actionObserver)
             .environment(\.compactEmptyMessageObserver, emptyObserver))
@@ -288,6 +291,17 @@ final class CompactWindowEventTests: XCTestCase {
             let globalY = rect.minY + rect.height * verticalFraction
             let y = hosting.isFlipped ? globalY : hosting.bounds.maxY - globalY
             let point = hosting.convert(NSPoint(x: rect.midX, y: y), to: nil)
+            let receiver = hosting.hitTest(point)
+            var hierarchy: [String] = []
+            var candidate = receiver
+            while let view = candidate {
+                hierarchy.append("\(String(describing: type(of: view))):\(hosting.convert(view.bounds, from: view))")
+                candidate = view.superview
+            }
+            let clipFrame = descendants(hosting).compactMap { $0 as? NSScrollView }.first.map {
+                hosting.convert($0.contentView.bounds, from: $0.contentView)
+            }
+            print("COMPACT_HIT provider=\(provider) fraction=\(verticalFraction) button=\(rect) content=\(String(describing: contentFrame)) dots=\(dots) windowPoint=\(point) flipped=\(hosting.isFlipped) clip=\(String(describing: clipFrame)) hierarchy=\(hierarchy)")
             func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
                 try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -323,7 +337,11 @@ final class CompactWindowEventTests: XCTestCase {
                        "The hide button must not overlap the title or its hit area: title=\(titleRect), button=\(loopButton)")
         XCTAssertNil(field(first.displayedActivity))
         XCTAssertNil(field(originalSourceWarning), "Loop warning has priority over source warning")
-        try clickHide(verticalFraction: 0.02)
+        try clickHide(verticalFraction: 0.98)
+        let loopLowerEdgeWorked = store.tasks.first { $0.id == taskID }?.loopWarning == nil
+        print("COMPACT_HIT provider=\(provider) lowerLoopDismissed=\(loopLowerEdgeWorked)")
+        if !loopLowerEdgeWorked { try clickHide(verticalFraction: 0.02) }
+        XCTAssertTrue(loopLowerEdgeWorked, "The lower edge must dismiss a loop warning")
         XCTAssertNil(store.tasks.first { $0.id == taskID }?.loopWarning)
         XCTAssertNil(store.testLoopWarning(taskID: taskID), "The detector's warning must be dismissed")
         let sourceField = try XCTUnwrap(field(originalSourceWarning))
@@ -341,6 +359,10 @@ final class CompactWindowEventTests: XCTestCase {
         XCTAssertNil(field(first.displayedActivity))
         XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, initialDots.minY, accuracy: 0.5)
         try clickHide(verticalFraction: 0.98)
+        let sourceLowerEdgeWorked = field(originalSourceWarning) == nil
+        print("COMPACT_HIT provider=\(provider) lowerSourceDismissed=\(sourceLowerEdgeWorked)")
+        if !sourceLowerEdgeWorked { try clickHide(verticalFraction: 0.5) }
+        XCTAssertTrue(sourceLowerEdgeWorked, "The lower edge must dismiss a source warning")
         XCTAssertNil(field(originalSourceWarning))
         let action = try XCTUnwrap(field(first.displayedActivity))
         let actionTitle = hosting.convert(title.bounds, from: title)
