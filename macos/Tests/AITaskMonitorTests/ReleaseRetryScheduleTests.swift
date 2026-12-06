@@ -173,7 +173,7 @@ final class ReleaseRetryScheduleTests: XCTestCase {
 
     func testSharedLeasePreservesRateLimitAcrossIndependentSchedules() throws {
         try withDefaults { defaults in
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("release-synthetic-" + UUID().uuidString)
+            let dir = try makeReleaseFixtureDirectory(prefix: "release-synthetic-")
             defer { try? FileManager.default.removeItem(at: dir) }
             let clock = SyntheticReleaseClock()
             let first = ReleaseRetrySchedule(defaults: defaults, clock: clock.sharedClock,
@@ -195,7 +195,7 @@ final class ReleaseRetryScheduleTests: XCTestCase {
 
     func testSharedClockResetAfterRebootExtendsRatherThanShortensWait() throws {
         try withDefaults { defaults in
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("release-reboot-" + UUID().uuidString)
+            let dir = try makeReleaseFixtureDirectory(prefix: "release-reboot-")
             defer { try? FileManager.default.removeItem(at: dir) }
             let clock = SyntheticReleaseClock()
             clock.monotonic = 10_000
@@ -218,7 +218,7 @@ final class ReleaseRetryScheduleTests: XCTestCase {
 
     func testBusyLeaseIsRetriedImmediatelyAfterItIsReleased() throws {
         try withDefaults { defaults in
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("release-busy-" + UUID().uuidString)
+            let dir = try makeReleaseFixtureDirectory(prefix: "release-busy-")
             defer { try? FileManager.default.removeItem(at: dir) }
             let fileStore = ReleaseScheduleFileStore(directory: dir)
             var held: ReleaseScheduleFileStore.Lease? = try XCTUnwrap(fileStore.acquire())

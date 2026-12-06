@@ -372,7 +372,7 @@ jobs:
           print("Synthetic network-deny probe passed: loopback connection denied")
           PY
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$AITM_TEST_PYTHON_BIN" -I -S -B "$AITM_TEST_TASK_ROOT/temp/updater-network-probe.py"
-          for entry in ReleaseUpdatesTests:6 ReleaseRetryScheduleTests:11 ReleaseUpdateCoordinatorTests:17 ReleaseRequestSyntheticTests:13 ReleaseRedirectDiagnosticTests:3; do
+          for entry in ReleaseUpdatesTests:6 ReleaseRetryScheduleTests:11 ReleaseUpdateCoordinatorTests:17 ReleaseRequestSyntheticTests:14 ReleaseRedirectDiagnosticTests:3; do
             suite="${entry%:*}"
             count="${entry#*:}"
             log="$AITM_TEST_TASK_ROOT/updater-$suite.log"

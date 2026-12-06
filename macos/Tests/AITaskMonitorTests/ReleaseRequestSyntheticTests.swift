@@ -208,6 +208,14 @@ final class ReleaseRequestSyntheticTests: XCTestCase {
                        "https://api.github.com/repos/trueakaru-stack/ai-task-monitor/releases?per_page=100")
     }
 
+    func testFixtureRejectsUnsafeRootsAndPrefixes() {
+        let untrusted = ["CI": "true", "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+                         "RUNNER_OS": "macOS", "AITM_SYNTHETIC_TEST_ROOT": "/tmp/untrusted", "TMPDIR": "/tmp/untrusted"]
+        XCTAssertThrowsError(try makeReleaseFixtureDirectory(prefix: "release-", environment: untrusted))
+        XCTAssertThrowsError(try makeReleaseFixtureDirectory(prefix: "../escape", environment: [:]))
+        XCTAssertThrowsError(try makeReleaseFixtureDirectory(prefix: "release-", environment: ["GITHUB_ACTIONS": "true"]))
+    }
+
     func testPointerSuccessDoesNotContactFallback() throws {
         guard case .success(let data) = try run("/available", fallbackPath: "/service") else { return XCTFail("Expected pointer success.") }
         let update = try XCTUnwrap(ReleaseSelector.inspect(data: data, currentVersion: "0.3.16").update)
@@ -294,7 +302,7 @@ final class ReleaseRequestSyntheticTests: XCTestCase {
         let suite = "AITaskMonitor.synthetic-http-schedule." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("release-http-retry-" + UUID().uuidString)
+        let directory = try makeReleaseFixtureDirectory(prefix: "release-http-retry-")
         defer { try? FileManager.default.removeItem(at: directory) }
         let time = SyntheticUpdaterClock()
         let schedule = ReleaseRetrySchedule(defaults: defaults, clock: time.clock,

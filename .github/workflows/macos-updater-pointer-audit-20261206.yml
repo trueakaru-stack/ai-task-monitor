@@ -14,6 +14,7 @@ on:
       - "macos/Tests/AITaskMonitorTests/ReleaseRetryScheduleTests.swift"
       - "macos/Tests/AITaskMonitorTests/ReleaseUpdateCoordinatorTests.swift"
       - "macos/Tests/AITaskMonitorTests/ReleaseRequestSyntheticTests.swift"
+      - "macos/Tests/AITaskMonitorTests/ReleaseFixtureSupport.swift"
       - "macos/Tests/AITaskMonitorTests/ReleaseRedirectDiagnosticTests.swift"
       - "macos/integration-tests/release-lease-fixture/main.swift"
 
@@ -69,11 +70,12 @@ jobs:
             'a6f43bb319fb0113f5addfd06bdc9e6893b96d34da8f1da3d42c70f4b3fdf210' macos/Info.plist \
             'af3f2d92d469ed3227a6bdceffc84bfdcdabac2842039ca053c7ba99c5af6dbb' macos/Package.swift \
             '5e35db9407fecfd2f80e343df7737e05c89ee51dc4162334932e19eb1de7773c' macos/Tests/AITaskMonitorTests/ReleaseUpdatesTests.swift \
-            '0deca4bfbee521c8680b3ddda2d591b9f52611e5fdb1838442b77a2c47bf1af0' macos/Tests/AITaskMonitorTests/ReleaseRetryScheduleTests.swift \
-            '16b36f9d19df4c6b8a246a532b5ded339e938b980981a6a678680b003280a887' macos/Tests/AITaskMonitorTests/ReleaseUpdateCoordinatorTests.swift \
-            'e9b2160f6769ce672db3e9dee0b0815574ee73f75fbb0e266c5336e2e2d479c0' macos/Tests/AITaskMonitorTests/ReleaseRequestSyntheticTests.swift \
+            'd1c10249e66afa412953f01b152f3510aa9fda55efc2fe9ddea53bcd6e83b003' macos/Tests/AITaskMonitorTests/ReleaseRetryScheduleTests.swift \
+            '0b55f57a348f6ed456c204e1bff95e3fb2872595da4da0cfb6f8a97d0b16c8bc' macos/Tests/AITaskMonitorTests/ReleaseUpdateCoordinatorTests.swift \
+            '76f706c067ee0889f89982c34f1a3f665a6c8cb6b2861dc2638e68de2f7ea686' macos/Tests/AITaskMonitorTests/ReleaseRequestSyntheticTests.swift \
+            '7fe76707120e315408b24ad5c2b456b3e741b75e41eaf3ff977c1ac8b538e1cf' macos/Tests/AITaskMonitorTests/ReleaseFixtureSupport.swift \
             '5f1d4c865e72bc9e490ca17770a614e5fa1fc38da8e7c5589ce27fc546d600a5' macos/Tests/AITaskMonitorTests/ReleaseRedirectDiagnosticTests.swift \
-            '5a6ad25a3f4105e2285cf7caef22a930f2c5ff8038c9cab8066cc2919809e675' macos/integration-tests/release-lease-fixture/main.swift \
+            '1d3b7b7e0e1dd4c60cbfbfa1ca88ee2823e01e6e6f7d6ed34815ff4ba9fd1a7d' macos/integration-tests/release-lease-fixture/main.swift \
             | shasum -a 256 -c -
 
       - name: Run offline synthetic suites and two-process fixture
@@ -81,16 +83,20 @@ jobs:
         run: |
           set -euo pipefail
           TREE="$GITHUB_WORKSPACE/updater-direct-head"
-          mkdir -p "$RUNNER_TEMP/aitm-direct-tmp" "$RUNNER_TEMP/aitm-direct-support" "$RUNNER_TEMP/aitm-direct-home"
+          TASK_ROOT="$(mktemp -d "$RUNNER_TEMP/aitm-updater-audit.XXXXXXXX")"
+          mkdir -m 700 "$TASK_ROOT/temp" "$TASK_ROOT/support" "$TASK_ROOT/home" "$TASK_ROOT/clang-cache"
           DEVELOPER="$DEVELOPER_DIR"
           test -d "$DEVELOPER"
-          PROFILE='(version 1) (allow default) (deny network*)'
+          PROFILE='(version 1) (allow default) (deny network*) (deny file-write*)
+          (allow file-write* (subpath (param "TASK_ROOT")) (subpath (param "TASK_CHECKOUT")))
+          (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))'
           run_isolated() {
             /usr/bin/env -i "PATH=/usr/bin:/bin" "DEVELOPER_DIR=$DEVELOPER" \
-              "CFFIXED_USER_HOME=$RUNNER_TEMP/aitm-direct-home" \
-              "TMPDIR=$RUNNER_TEMP/aitm-direct-tmp/" \
-              "AI_TASK_MONITOR_SUPPORT_DIR=$RUNNER_TEMP/aitm-direct-support" \
-              /usr/bin/sandbox-exec -p "$PROFILE" "$@"
+              "CFFIXED_USER_HOME=$TASK_ROOT/home" "TMPDIR=$TASK_ROOT/temp/" \
+              "AI_TASK_MONITOR_SUPPORT_DIR=$TASK_ROOT/support" "AITM_SYNTHETIC_TEST_ROOT=$TASK_ROOT/temp" \
+              "CI=true" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "RUNNER_OS=$RUNNER_OS" \
+              "AITM_SYNTHETIC_REQUIRED=1" "CLANG_MODULE_CACHE_PATH=$TASK_ROOT/clang-cache" XCRUN_NO_CACHE=1 \
+              /usr/bin/sandbox-exec -D "TASK_ROOT=$TASK_ROOT" -D "TASK_CHECKOUT=$TREE" -p "$PROFILE" "$@"
           }
           cat > "$RUNNER_TEMP/aitm-direct-network-probe.py" <<'PY'
           import errno
@@ -113,11 +119,24 @@ jobs:
           print("Synthetic network-deny probe passed: loopback connection denied")
           PY
           run_isolated /usr/bin/python3 -I -S -B "$RUNNER_TEMP/aitm-direct-network-probe.py"
+          DENIED_FILE="$(mktemp "$RUNNER_TEMP/aitm-updater-audit-denied.XXXXXXXX")"
+          case "$DENIED_FILE" in "$RUNNER_TEMP"/aitm-updater-audit-denied.*) ;; *) exit 1;; esac
+          printf 'unchanged\n' > "$DENIED_FILE"
+          if run_isolated /bin/sh -c 'printf changed > "$1"' sh "$DENIED_FILE" >/dev/null 2>&1; then
+            echo 'Sandbox allowed writing outside the synthetic tree.' >&2; exit 1
+          fi
+          test "$(cat "$DENIED_FILE")" = unchanged
+          /bin/ln -s "$DENIED_FILE" "$TASK_ROOT/temp/denied-link"
+          if run_isolated /bin/sh -c 'printf changed > "$1"' sh "$TASK_ROOT/temp/denied-link" >/dev/null 2>&1; then
+            echo 'Sandbox allowed writing outside the synthetic tree through a symlink.' >&2; exit 1
+          fi
+          test "$(cat "$DENIED_FILE")" = unchanged
+          run_isolated /usr/bin/touch "$TASK_ROOT/temp/write-probe"
           run_isolated /usr/bin/which codesign
           cd "$TREE/macos"
           run_isolated /usr/bin/xcrun swift --version
           audit_status=0
-          for entry in ReleaseUpdatesTests:6 ReleaseRetryScheduleTests:11 ReleaseUpdateCoordinatorTests:17 ReleaseRequestSyntheticTests:13 ReleaseRedirectDiagnosticTests:3; do
+          for entry in ReleaseUpdatesTests:6 ReleaseRetryScheduleTests:11 ReleaseUpdateCoordinatorTests:17 ReleaseRequestSyntheticTests:14 ReleaseRedirectDiagnosticTests:3; do
             suite="${entry%:*}"
             count="${entry#*:}"
             log="$RUNNER_TEMP/aitm-direct-$suite.log"
@@ -136,8 +155,8 @@ jobs:
           done
           printf '%s\n' 'Running synthetic two-process lease fixture'
           if run_isolated /usr/bin/xcrun swiftc Sources/AITaskMonitor/ReleaseScheduleFileStore.swift \
-            integration-tests/release-lease-fixture/main.swift -o "$RUNNER_TEMP/aitm-direct-lease-fixture"; then
-            if ! run_isolated "$RUNNER_TEMP/aitm-direct-lease-fixture"; then audit_status=1; fi
+            integration-tests/release-lease-fixture/main.swift -o "$TASK_ROOT/temp/aitm-direct-lease-fixture"; then
+            if ! run_isolated "$TASK_ROOT/temp/aitm-direct-lease-fixture"; then audit_status=1; fi
           else
             audit_status=1
           fi

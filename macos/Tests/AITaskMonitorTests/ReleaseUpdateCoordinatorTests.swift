@@ -107,7 +107,7 @@ final class ReleaseUpdateCoordinatorTests: XCTestCase {
         let suite = "AITaskMonitor.synthetic-clock-restore." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("release-clock-restore-" + UUID().uuidString)
+        let directory = try makeReleaseFixtureDirectory(prefix: "release-clock-restore-")
         defer { try? FileManager.default.removeItem(at: directory) }
         let withoutShared = UpdateFixtureClock()
         let first = ReleaseRetrySchedule(defaults: defaults, clock: withoutShared.clock,
@@ -353,7 +353,9 @@ final class ReleaseUpdateCoordinatorTests: XCTestCase {
         let suite = "AITaskMonitor.synthetic-storage-failure." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("release-not-directory-" + UUID().uuidString)
+        let directory = try makeReleaseFixtureDirectory(prefix: "release-not-directory-")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("not-directory")
         try Data([1]).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let clock = UpdateFixtureClock()
@@ -460,7 +462,7 @@ final class ReleaseUpdateCoordinatorTests: XCTestCase {
         let suite = "AITaskMonitor.synthetic-parse-stop." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("release-parse-stop-" + UUID().uuidString)
+        let directory = try makeReleaseFixtureDirectory(prefix: "release-parse-stop-")
         defer { try? FileManager.default.removeItem(at: directory) }
         let clock = UpdateFixtureClock()
         let schedule = ReleaseRetrySchedule(defaults: defaults, clock: clock.sharedClock,
@@ -519,7 +521,7 @@ final class ReleaseUpdateCoordinatorTests: XCTestCase {
         let suite = "AITaskMonitor.synthetic-parse-timeout." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("release-parse-timeout-" + UUID().uuidString)
+        let directory = try makeReleaseFixtureDirectory(prefix: "release-parse-timeout-")
         defer { try? FileManager.default.removeItem(at: directory) }
         let clock = UpdateFixtureClock()
         let schedule = ReleaseRetrySchedule(defaults: defaults, clock: clock.sharedClock,
