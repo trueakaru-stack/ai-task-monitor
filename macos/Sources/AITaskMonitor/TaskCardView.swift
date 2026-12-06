@@ -77,8 +77,8 @@ struct TaskCardView: View {
                         .monospacedDigit()
                 }
             }
-            if task.loopWarning != nil {
-                LoopWarningView(task: task, compact: false)
+            if task.loopWarning != nil || (agentPlacement == .hidden && task.compactLoopWarning != nil) {
+                LoopWarningView(task: task, compact: false, includeAgentWarning: agentPlacement == .hidden)
                     .padding(.top, 4)
             } else if !task.displayedActivity.isEmpty {
                 ActivityStatusRow(text: task.displayedActivity, isActive: task.isActive && !task.isUnconfirmed, fontSize: 12,
@@ -429,9 +429,10 @@ struct CompactWarningRow: View {
 struct LoopWarningView: View {
     let task: MonitoredTask
     let compact: Bool
+    var includeAgentWarning: Bool = false
 
     var body: some View {
-        if let warning = (compact ? task.compactLoopWarning : task.loopWarning) {
+        if let warning = (compact || includeAgentWarning ? task.compactLoopWarning : task.loopWarning) {
             if compact {
                 CompactWarningRow(text: warning.description)
             } else {

@@ -126,7 +126,7 @@ final class NativeWindowCaptureTests: XCTestCase {
         var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
         var compactActionFrames: [String: CGRect] = [:]
         var compactHeaderFrames: [String: (title: CGRect, progress: CGRect)] = [:]
-        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-source-loop", "compact-empty-source", "compact-loop", "compact-agent-loop", "compact-extra-loop", "full-loop", "full-loop-source", "full-agent-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
+        for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-source-loop", "compact-empty-source", "compact-loop", "compact-agent-loop", "compact-extra-loop", "full-loop", "full-loop-source", "full-agent-loop-collapsed", "full-agent-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
                          "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
             store.isCompact = scenario.hasPrefix("compact")
             if scenario == "full-tabs" {
@@ -165,7 +165,9 @@ final class NativeWindowCaptureTests: XCTestCase {
                 store.testSetExternalAvailability(previous: [loopTask],
                     unavailable: scenario == "full-loop-source" ? [.kimi, .deepseek] : [],
                     partiallyUnavailable: scenario == "full-loop-source" ? [.deepseek] : [])
-            } else if scenario == "full-agent-loop" {
+            } else if scenario == "full-agent-loop" || scenario == "full-agent-loop-collapsed" {
+                let shouldExpand = scenario == "full-agent-loop"
+                if store.isCodexGroupExpanded(task.id) != shouldExpand { store.toggleCodexGroup(task.id) }
                 var agentTask = task
                 var agentDetails = agents
                 agentDetails[0].loopWarning = LoopWarning(threshold: 5, windowMinutes: 10)
@@ -301,6 +303,15 @@ final class NativeWindowCaptureTests: XCTestCase {
                         XCTAssertFalse(store.unavailableMessage.isEmpty)
                     }
                 }
+                if scenario == "full-agent-loop-collapsed" {
+                    let message = LoopWarning(threshold: 5, windowMinutes: 10).description
+                    XCTAssertNotNil(findField(message, in: host))
+                    XCTAssertNil(findField(agents[0].title, in: host))
+                    XCTAssertNil(findField(task.displayedActivity, in: host),
+                                 "A collapsed assistant warning must replace the task action")
+                    XCTAssertEqual(descendants(host).compactMap { $0 as? TruncatingTextField }
+                        .filter { $0.stringValue == message }.count, 1)
+                }
                 if scenario == "full-agent-loop" {
                     let message = LoopWarning(threshold: 5, windowMinutes: 10).description
                     let warning = try XCTUnwrap(findField(message, in: host))
@@ -310,6 +321,10 @@ final class NativeWindowCaptureTests: XCTestCase {
                                  "The assistant warning must replace that assistant's action")
                     XCTAssertNotNil(findField(agents[1].displayedActivity, in: host),
                                     "Other assistants must retain their actions")
+                    XCTAssertNotNil(findField(task.displayedActivity, in: host))
+                    XCTAssertEqual(descendants(host).compactMap { $0 as? TruncatingTextField }
+                        .filter { $0.stringValue == message }.count, 1,
+                        "The opened assistant warning must not be duplicated on the task")
                     let warningFrame = host.convert(warning.bounds, from: warning)
                     let nameFrame = host.convert(name.bounds, from: name)
                     XCTAssertGreaterThanOrEqual(warningFrame.minX, nameFrame.maxX,

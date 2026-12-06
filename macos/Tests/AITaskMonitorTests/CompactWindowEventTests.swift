@@ -357,6 +357,7 @@ final class CompactWindowEventTests: XCTestCase {
             agent.loopWarning = first.loopWarning
             var withAgent = first
             withAgent.loopWarning = nil
+            withAgent.codexAgentCount = 1
             withAgent.codexAgents = [agent]
             store.testSetExternalAvailability(previous: [withAgent, second], unavailable: [.kimi])
             RunLoop.current.run(until: Date().addingTimeInterval(0.4))
@@ -367,6 +368,38 @@ final class CompactWindowEventTests: XCTestCase {
             XCTAssertNotNil(field(loopText), "An assistant warning must appear after source recovery")
             XCTAssertNil(field(agent.title), "The compact warning must not show the assistant name")
             XCTAssertNil(field(withAgent.displayedActivity))
+
+            store.isCompact = false
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNotNil(field(loopText), "A collapsed assistant warning must appear on the task")
+            XCTAssertNil(field(agent.title))
+            XCTAssertNil(field(withAgent.displayedActivity))
+            store.toggleCodexGroup(withAgent.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNotNil(field(agent.title))
+            XCTAssertNotNil(field(withAgent.displayedActivity))
+            XCTAssertEqual(descendants(hosting).compactMap { $0 as? TruncatingTextField }
+                .filter { $0.stringValue == loopText }.count, 1,
+                "The expanded assistant warning must not be duplicated on the task")
+            store.toggleCodexGroup(withAgent.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNotNil(field(loopText))
+            XCTAssertNil(field(agent.title))
+
+            var bothWarnings = store.tasks
+            let rootIndex = try XCTUnwrap(bothWarnings.firstIndex { $0.id == withAgent.id })
+            let ownWarning = LoopWarning(threshold: 7, windowMinutes: 20)
+            bothWarnings[rootIndex].loopWarning = ownWarning
+            store.testReplacePreviewTasks(bothWarnings)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            XCTAssertNotNil(field(ownWarning.description), "The task warning takes priority on its row")
+            XCTAssertNil(field(loopText), "The collapsed child warning must not replace the task warning")
+            store.toggleCodexGroup(withAgent.id)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            XCTAssertNotNil(field(ownWarning.description))
+            XCTAssertNotNil(field(loopText), "The expanded child keeps its own warning")
+            store.isCompact = true
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
 
         store.testSetExternalAvailability(previous: [], unavailable: [.kimi])
