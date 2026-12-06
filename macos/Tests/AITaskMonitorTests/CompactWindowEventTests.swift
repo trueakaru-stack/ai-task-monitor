@@ -98,8 +98,15 @@ final class CompactWindowEventTests: XCTestCase {
                 context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
         }
         let started = ProcessInfo.processInfo.systemUptime
-        window.sendEvent(try mouse(.leftMouseDown))
-        window.sendEvent(try mouse(.leftMouseUp))
+        let mouseDown = try mouse(.leftMouseDown)
+        let mouseUp = try mouse(.leftMouseUp)
+        NSApplication.shared.postEvent(mouseUp, atStart: true)
+        window.sendEvent(mouseDown)
+        if let pending = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
+                                                        inMode: .default, dequeue: true) {
+            if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
+            else { NSApplication.shared.postEvent(pending, atStart: true) }
+        }
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 1)
         XCTAssertTrue(blockClaude ? store.testClaudeReadInFlight : store.testCodexReadInFlight)
@@ -132,7 +139,7 @@ final class CompactWindowEventTests: XCTestCase {
         store.isCompact = true
         NSApplication.shared.setActivationPolicy(.prohibited)
         let hosting = NSHostingView(rootView: RootView().environmentObject(store))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 149),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 152),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
@@ -167,8 +174,15 @@ final class CompactWindowEventTests: XCTestCase {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
         }
-        window.sendEvent(try mouse(.leftMouseDown))
-        window.sendEvent(try mouse(.leftMouseUp))
+        let mouseDown = try mouse(.leftMouseDown)
+        let mouseUp = try mouse(.leftMouseUp)
+        NSApplication.shared.postEvent(mouseUp, atStart: true)
+        window.sendEvent(mouseDown)
+        if let pending = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
+                                                        inMode: .default, dequeue: true) {
+            if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
+            else { NSApplication.shared.postEvent(pending, atStart: true) }
+        }
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         hosting.layoutSubtreeIfNeeded()
         XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, updatedShort.id)
@@ -248,7 +262,7 @@ final class CompactWindowEventTests: XCTestCase {
             .environment(\.compactWarningLayoutObserver, warningObserver)
             .environment(\.activityStatusLayoutObserver, actionObserver)
             .environment(\.compactEmptyMessageObserver, emptyObserver))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 149),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 372, height: 152),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
@@ -279,8 +293,15 @@ final class CompactWindowEventTests: XCTestCase {
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
             }
-            window.sendEvent(try mouse(.leftMouseDown))
-            window.sendEvent(try mouse(.leftMouseUp))
+            let mouseDown = try mouse(.leftMouseDown)
+            let mouseUp = try mouse(.leftMouseUp)
+            NSApplication.shared.postEvent(mouseUp, atStart: true)
+            window.sendEvent(mouseDown)
+            if let pending = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
+                                                            inMode: .default, dequeue: true) {
+                if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
+                else { NSApplication.shared.postEvent(pending, atStart: true) }
+            }
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
             hosting.layoutSubtreeIfNeeded()
         }
@@ -299,25 +320,33 @@ final class CompactWindowEventTests: XCTestCase {
         let title = try XCTUnwrap(field(first.title))
         let titleRect = hosting.convert(title.bounds, from: title)
         XCTAssertFalse(titleRect.intersects(loopButton),
-                       "The hide button must not overlap the task title: title=\(titleRect), button=\(loopButton)")
+                       "The hide button must not overlap the title or its hit area: title=\(titleRect), button=\(loopButton)")
         XCTAssertNil(field(first.displayedActivity))
         XCTAssertNil(field(originalSourceWarning), "Loop warning has priority over source warning")
-        try clickHide(verticalFraction: 0.15)
+        try clickHide(verticalFraction: 0.02)
         XCTAssertNil(store.tasks.first { $0.id == taskID }?.loopWarning)
         XCTAssertNil(store.testLoopWarning(taskID: taskID), "The detector's warning must be dismissed")
         let sourceField = try XCTUnwrap(field(originalSourceWarning))
         XCTAssertEqual(sourceField.fullText, originalSourceWarning)
         let sourceRect = hosting.convert(sourceField.bounds, from: sourceField)
+        let sourceTitle = hosting.convert(title.bounds, from: title)
+        XCTAssertEqual(sourceTitle.minX, titleRect.minX, accuracy: 0.5)
+        XCTAssertEqual(sourceTitle.minY, titleRect.minY, accuracy: 0.5)
+        XCTAssertEqual(sourceTitle.width, titleRect.width, accuracy: 0.5)
         let sourceButton = hostingRect(try XCTUnwrap(hideFrame))
         XCTAssertEqual(sourceRect.midY, sourceButton.midY, accuracy: 1)
         XCTAssertEqual(sourceRect.midY, loopRect.midY, accuracy: 1,
                        "Source and loop warning text must stay at the same vertical position")
-        XCTAssertFalse(hosting.convert(title.bounds, from: title).intersects(sourceButton), "Source button overlaps title: button=\(sourceButton)")
+        XCTAssertFalse(hosting.convert(title.bounds, from: title).intersects(sourceButton), "Source button overlaps title hit area: button=\(sourceButton)")
         XCTAssertNil(field(first.displayedActivity))
         XCTAssertEqual(try XCTUnwrap(dotsFrame).minY, initialDots.minY, accuracy: 0.5)
-        try clickHide(verticalFraction: 0.85)
+        try clickHide(verticalFraction: 0.98)
         XCTAssertNil(field(originalSourceWarning))
         let action = try XCTUnwrap(field(first.displayedActivity))
+        let actionTitle = hosting.convert(title.bounds, from: title)
+        XCTAssertEqual(actionTitle.minX, titleRect.minX, accuracy: 0.5)
+        XCTAssertEqual(actionTitle.minY, titleRect.minY, accuracy: 0.5)
+        XCTAssertEqual(actionTitle.width, titleRect.width, accuracy: 0.5)
         XCTAssertEqual(hosting.convert(action.bounds, from: action).midY, loopRect.midY, accuracy: 1,
                        "The restored action must stay at the warning text's vertical position")
         let activity = try XCTUnwrap(actionLayout)
@@ -371,6 +400,31 @@ final class CompactWindowEventTests: XCTestCase {
                                           partiallyUnavailable: [.deepseek])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         XCTAssertNotNil(field(originalSourceWarning), "A warning returning after a change must be shown again")
+
+        var longTasks = store.tasks
+        let firstIndex = try XCTUnwrap(longTasks.firstIndex { $0.id == taskID })
+        let longTitle = "A long synthetic task title for verifying that truncation still shows its complete hint while a source warning is visible"
+        longTasks[firstIndex].title = longTitle
+        store.testReplacePreviewTasks(longTasks)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        hosting.layoutSubtreeIfNeeded()
+        let longField = try XCTUnwrap(field(longTitle))
+        XCTAssertEqual(longField.accessibilityHelp(), longTitle)
+        let localPoint = NSPoint(x: min(12, longField.bounds.width / 2), y: longField.bounds.midY)
+        let point = longField.convert(localPoint, to: nil)
+        let receiver = hosting.hitTest(point)
+        XCTAssertTrue(receiver === longField || (receiver?.isDescendant(of: longField) ?? false),
+                      "The uncovered title area must still receive hover events")
+        func hover(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        }
+        let childrenBefore = window.childWindows?.count ?? 0
+        longField.mouseEntered(with: try hover(.mouseEntered))
+        XCTAssertEqual(window.childWindows?.count ?? 0, childrenBefore + 1,
+                       "The truncated title must show its complete hint")
+        longField.mouseExited(with: try hover(.mouseExited))
 
         store.testSetExternalAvailability(previous: [], unavailable: [.kimi, .deepseek],
                                           partiallyUnavailable: [.deepseek])

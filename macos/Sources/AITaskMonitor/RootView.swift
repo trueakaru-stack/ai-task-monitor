@@ -57,10 +57,8 @@ struct RootView: View {
     @Environment(\.settingsIconSizeObserver) private var settingsIconSizeObserver
     @Environment(\.compactDotsFrameObserver) private var compactDotsFrameObserver
     @Environment(\.compactEmptyMessageObserver) private var compactEmptyMessageObserver
-    @Environment(\.compactWarningHideFrameObserver) private var outerCompactWarningHideFrameObserver
     @State private var compactScreenHeight: CGFloat = 0
     @State private var dismissedCompactSourceWarning: UInt64?
-    @State private var compactWarningButtonWidth: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -84,12 +82,7 @@ struct RootView: View {
                         .padding(.bottom, 16)
                     }
                 }
-                .environment(\.compactWarningHideFrameObserver, { frame in
-                    if frame.width > 0 && abs(compactWarningButtonWidth - frame.width) > 0.5 {
-                        compactWarningButtonWidth = frame.width
-                    }
-                    outerCompactWarningHideFrameObserver?(frame)
-                })
+
             }
             else if store.showsJournal { JournalView() }
             else if store.showsAbout { AboutView() }
@@ -350,9 +343,7 @@ struct RootView: View {
                             }
                         }
                     }
-                    .padding(.trailing, task.loopWarning != nil || visibleCompactSourceWarning != nil
-                             ? compactWarningButtonWidth : 0)
-                    let detailTop: CGFloat = task.compactExtraAgentStepLabel == nil ? 2 : 0
+                    let detailTop: CGFloat = task.compactExtraAgentStepLabel == nil ? 5 : 3
                     if task.loopWarning != nil {
                         LoopWarningView(task: task, compact: true)
                             .padding(.top, detailTop)
@@ -404,9 +395,9 @@ struct RootView: View {
     }
 
     private var compactHeight: CGFloat {
-        // Matches the verified native window with source label, task, action and dots.
+        // Reserve the additional three points needed to fit the aligned warning button.
         let screen = compactScreenHeight > 0 ? compactScreenHeight : NSScreen.main?.visibleFrame.height
-        return compactWindowHeight(desired: 149, visibleHeight: screen)
+        return compactWindowHeight(desired: 152, visibleHeight: screen)
     }
 }
 

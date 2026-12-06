@@ -40,7 +40,7 @@ final class CompactWindowLayoutTests: XCTestCase {
     func testCompactHeightAndOrdinaryContentStayVisibleAsTasksChange() throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main)
-        guard screen.visibleFrame.width >= 372, screen.visibleFrame.height >= 149 else {
+        guard screen.visibleFrame.width >= 372, screen.visibleFrame.height >= 152 else {
             throw XCTSkip("The hosted display is too small for this window check")
         }
         let first = MonitoredTask(id: "fixed-height-codex", provider: .codex,
@@ -72,7 +72,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         let host = NSHostingView(rootView: RootView().environmentObject(store)
             .environment(\.compactDotsFrameObserver, observer)
             .environment(\.compactWarningHideFrameObserver, hideObserver))
-        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 149),
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 372, height: 152),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -87,7 +87,7 @@ final class CompactWindowLayoutTests: XCTestCase {
                       [first, second, third], [first], []] {
             store.testReplacePreviewTasks(tasks)
             RunLoop.current.run(until: Date().addingTimeInterval(0.7))
-            XCTAssertEqual(window.frame.height, 149, accuracy: 0.5)
+            XCTAssertEqual(window.frame.height, 152, accuracy: 0.5)
             XCTAssertEqual(window.frame.origin.x, originalFrame.origin.x, accuracy: 0.5)
             XCTAssertEqual(window.frame.origin.y, originalFrame.origin.y, accuracy: 0.5)
             let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
@@ -147,8 +147,15 @@ final class CompactWindowLayoutTests: XCTestCase {
                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                             context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
                     }
-                    window.sendEvent(try mouse(.leftMouseDown))
-                    window.sendEvent(try mouse(.leftMouseUp))
+                    let mouseDown = try mouse(.leftMouseDown)
+                    let mouseUp = try mouse(.leftMouseUp)
+                    NSApplication.shared.postEvent(mouseUp, atStart: true)
+                    window.sendEvent(mouseDown)
+                    if let pending = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: Date(),
+                                                                    inMode: .default, dequeue: true) {
+                        if pending.windowNumber == window.windowNumber { window.sendEvent(pending) }
+                        else { NSApplication.shared.postEvent(pending, atStart: true) }
+                    }
                     RunLoop.current.run(until: Date().addingTimeInterval(0.7))
                     XCTAssertNil(store.tasks.first { $0.id == selected.id }?.loopWarning)
                     XCTAssertTrue(descendants(host).compactMap { $0 as? TruncatingTextField }
@@ -288,7 +295,7 @@ final class CompactWindowLayoutTests: XCTestCase {
         let warningHeight = window.frame.height
         let top = window.frame.maxY
         let right = window.frame.maxX
-        XCTAssertEqual(warningHeight, 149, accuracy: 1)
+        XCTAssertEqual(warningHeight, 152, accuracy: 1)
 
         store.compactIndex = 1
         RunLoop.current.run(until: Date().addingTimeInterval(0.75))

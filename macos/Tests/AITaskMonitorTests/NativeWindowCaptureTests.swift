@@ -124,6 +124,7 @@ final class NativeWindowCaptureTests: XCTestCase {
 
         var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
         var compactActionFrames: [String: CGRect] = [:]
+        var compactHeaderFrames: [String: (title: CGRect, progress: CGRect)] = [:]
         for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
                          "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
             store.isCompact = scenario.hasPrefix("compact")
@@ -192,6 +193,11 @@ final class NativeWindowCaptureTests: XCTestCase {
                         compactPlanFrames[label] = (dots: dots, window: window.frame)
                         let action = try XCTUnwrap(findField(task.displayedActivity, in: host))
                         compactActionFrames[label] = host.convert(action.bounds, from: action)
+                        let title = try XCTUnwrap(findField(task.title, in: host))
+                        let progressLabel = try XCTUnwrap(task.compactProgressLabel)
+                        let progress = try XCTUnwrap(findField(progressLabel, in: host))
+                        compactHeaderFrames[label] = (host.convert(title.bounds, from: title),
+                                                      host.convert(progress.bounds, from: progress))
                         let layout = try XCTUnwrap(compactActivityLayout)
                         XCTAssertEqual(layout.0.midY, layout.1.midY, accuracy: 1)
                     } else {
@@ -219,13 +225,20 @@ final class NativeWindowCaptureTests: XCTestCase {
                         XCTAssertEqual(textFrame.midY, buttonFrame.midY, accuracy: 1)
                         let title = try XCTUnwrap(findField(task.title, in: host))
                         let titleFrame = host.convert(title.bounds, from: title)
-                        XCTAssertFalse(titleFrame.intersects(buttonFrame),
-                                       "Warning button overlaps title: title=\(titleFrame), button=\(buttonFrame)")
                         let progressLabel = try XCTUnwrap(task.compactProgressLabel)
                         let progress = try XCTUnwrap(findField(progressLabel, in: host))
                         let progressFrame = host.convert(progress.bounds, from: progress)
+                        let header = try XCTUnwrap(compactHeaderFrames[label])
+                        XCTAssertEqual(titleFrame.minX, header.title.minX, accuracy: 0.5)
+                        XCTAssertEqual(titleFrame.minY, header.title.minY, accuracy: 0.5)
+                        XCTAssertEqual(titleFrame.width, header.title.width, accuracy: 0.5)
+                        XCTAssertEqual(progressFrame.minX, header.progress.minX, accuracy: 0.5)
+                        XCTAssertEqual(progressFrame.minY, header.progress.minY, accuracy: 0.5)
+                        XCTAssertEqual(progressFrame.maxX, header.progress.maxX, accuracy: 0.5)
+                        XCTAssertFalse(titleFrame.intersects(buttonFrame),
+                                       "Warning button overlaps title hit area: title=\(titleFrame), button=\(buttonFrame)")
                         XCTAssertFalse(progressFrame.intersects(buttonFrame),
-                                       "Warning button overlaps step: step=\(progressFrame), button=\(buttonFrame)")
+                                       "Warning button overlaps step hit area: step=\(progressFrame), button=\(buttonFrame)")
                         let layout = try XCTUnwrap(compactWarningLayout)
                         XCTAssertEqual(layout.0.midY, layout.1.midY, accuracy: 1)
                     }
