@@ -223,6 +223,38 @@ jobs:
           grep -q '^OK$' "$AITM_TEST_TASK_ROOT/liveness.log"
           "$task_run" "$task_python" -I -B integration-tests/Test-HermesPublication.py "$AITM_TEST_TASK_ROOT/hermes-source" 2>&1 | tee "$AITM_TEST_TASK_ROOT/publication.log"
           grep -q 'Hermes 0.22.7 PM selection publication: isolation and conflict checks passed.' "$AITM_TEST_TASK_ROOT/publication.log"
+      - name: Diagnose manager and run remaining Hermes checks
+        if: failure()
+        shell: bash
+        run: |
+          set -u
+          task_run="$AITM_TEST_TASK_ROOT/run-isolated"
+          task_python="$AITM_TEST_TASK_ROOT/venv/bin/python"
+          cd "$AITM_TEST_TASK_ROOT/source/macos"
+          "$task_run" "$task_python" -I -S -B integration-tests/Test-HermesLiveness.py "$AITM_TEST_TASK_ROOT/hermes-source/hermes_cli/active_sessions.py"
+          echo "Liveness status: $?"
+          "$task_run" "$task_python" -I -B integration-tests/Test-HermesPublication.py "$AITM_TEST_TASK_ROOT/hermes-source"
+          echo "Publication status: $?"
+          cat > "$AITM_TEST_TASK_ROOT/manager-debug.py" <<'PY'
+          import importlib.util
+          import pathlib
+          import sys
+          import unittest
+          source = pathlib.Path(sys.argv[1])
+          fixture = source / "macos/integration-tests/Test-HermesManager.py"
+          sys.argv = ["manager-debug", str(source / "macos/integrations"), sys.argv[2]]
+          spec = importlib.util.spec_from_file_location("manager_debug_fixture", fixture)
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          def trace(frame, event, arg):
+              if event == "exception" and frame.f_code.co_filename.endswith("hermes-manager.py"):
+                  print("TRACE", frame.f_code.co_name, frame.f_lineno, arg[0].__name__, flush=True)
+              return trace
+          sys.settrace(trace)
+          suite = unittest.TestSuite([module.HermesManagerTests("test_pending_update_refuses_before_any_manager_process")])
+          unittest.TextTestRunner(verbosity=2).run(suite)
+          PY
+          "$task_run" "$task_python" -I -B "$AITM_TEST_TASK_ROOT/manager-debug.py" "$AITM_TEST_TASK_ROOT/source" "$AITM_TEST_TASK_ROOT/hermes-source"
       - name: Report test scope
         shell: bash
         run: |
