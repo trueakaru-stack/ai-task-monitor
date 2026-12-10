@@ -251,7 +251,7 @@ jobs:
                   print("TRACE", frame.f_code.co_name, frame.f_lineno, arg[0].__name__, flush=True)
               return trace
           sys.settrace(trace)
-          suite = unittest.TestSuite([module.HermesManagerTests("test_pending_update_refuses_before_any_manager_process")])
+          suite = unittest.defaultTestLoader.loadTestsFromTestCase(module.HermesManagerTests)
           unittest.TextTestRunner(verbosity=2).run(suite)
           PY
           "$task_run" "$task_python" -I -B "$AITM_TEST_TASK_ROOT/manager-debug.py" "$AITM_TEST_TASK_ROOT/source" "$AITM_TEST_TASK_ROOT/hermes-source"
