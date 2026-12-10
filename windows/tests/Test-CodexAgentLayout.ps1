@@ -4,7 +4,7 @@ Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
 $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The monitor source did not parse.'}
-$names=@('Prop','Brush','Text','Get-CursorHintPosition','New-CursorHint','Update-ConditionalHint','Add-ConditionalHint','Localized-TaskActivity','Related-AgentStatus','Related-AgentActivity','Task-VisualActive','Get-LoopWarning','Related-FirstLoopIndex','Loop-WarningMessage','New-LoopWarningIcon','Add-RelatedAgentContent')
+$names=@('Prop','Brush','Text','Get-CursorHintPosition','New-CursorHint','Update-ConditionalHint','Add-ConditionalHint','Localized-TaskActivity','Related-AgentStatus','Related-AgentActivity','Task-VisualActive','Get-LoopWarning','Related-FirstLoopIndex','Related-LoopWarnings','Previous-TaskWarningKeys','Loop-VisualFingerprint','Restore-PendingTaskScroll','Loop-WarningMessage','New-LoopWarningIcon','Add-RelatedAgentContent')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
