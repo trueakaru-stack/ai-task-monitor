@@ -8,12 +8,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { deepSeekProfileState, listDeepSeekProfiles, setDeepSeekConnected } from '../integrations/deepseek-integration.mjs';
 
+const sandbox = process.platform === 'darwin' ? createRequire(import.meta.url)('./DeepSeekIntegrationSandbox.cjs') : null;
+const sandboxInfo = sandbox ? sandbox.validateSandbox() : null;
+
 const [anchorArgument, pnpmArgument] = process.argv.slice(2);
 assert.ok(anchorArgument && pnpmArgument, 'Pass isolated DeepSeek package.json and pnpm script paths.');
 const anchor = await realpath(anchorArgument);
 const pnpmScript = await realpath(pnpmArgument);
-const execute = promisify(execFile);
 const temp = await realpath(tmpdir());
+if (sandboxInfo) {
+  const taskRoot = dirname(sandboxInfo.testRoot);
+  assert.equal(temp, sandboxInfo.testRoot, 'The fixture must use the checked synthetic temp root.');
+  assert.equal(anchor, join(taskRoot, 'dsh/node_modules/@deepseek-ai/dsh/package.json'));
+  assert.equal(pnpmScript, join(taskRoot, 'dsh/node_modules/pnpm/bin/pnpm.mjs'));
+}
 const fixture = await mkdtemp(join(temp, 'aitm-dsh-controller-'));
 const home = join(fixture, 'dsh-home');
 const foreign = join(fixture, 'foreign');
@@ -25,11 +33,16 @@ const marker = join(fixture, 'foreign-script-ran');
 const setup = join(assets, 'deepseek-setup.mjs');
 const inherited = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT', 'OS', 'LANG', 'LC_ALL']
   .filter(name => typeof process.env[name] === 'string').map(name => [name, process.env[name]]));
-const env = { ...inherited, USERPROFILE: fixture, HOME: fixture, APPDATA: fixture, LOCALAPPDATA: fixture,
+const env = { ...inherited, USERPROFILE: fixture, APPDATA: fixture, LOCALAPPDATA: fixture,
   DSH_HOME: home, XDG_CONFIG_HOME: join(fixture, 'xdg-config'), XDG_CACHE_HOME: join(fixture, 'xdg-cache'),
   NPM_CONFIG_CACHE: join(fixture, 'cache'), NPM_CONFIG_USERCONFIG: join(fixture, 'empty-npmrc'),
   PNPM_CONFIG_STORE_DIR: join(fixture, 'store'), PNPM_CONFIG_OFFLINE: 'true', PNPM_CONFIG_IGNORE_SCRIPTS: 'true',
   PNPM_CONFIG_IGNORE_PNPMFILE: 'true', AITM_SCRIPT_MARKER: marker };
+if (sandbox) {
+  Object.assign(env, sandbox.activate(fixture), { TMPDIR: fixture, TMP: fixture, TEMP: fixture });
+} else {
+  env.HOME = fixture;
+}
 if (process.platform !== 'win32') {
   const binDirectory = join(fixture, 'fixture-bin');
   await mkdir(binDirectory);
@@ -37,6 +50,18 @@ if (process.platform !== 'win32') {
   env.PATH = [binDirectory, dirname(process.execPath), process.env.PATH || '/usr/bin:/bin'].join(delimiter);
 }
 Object.assign(process.env, env);
+const execute = promisify(execFile);
+
+if (sandbox) {
+  const unsafe = { ...env, HOME: fixture };
+  assert.throws(() => spawn(process.execPath, ['-e', ''], { env: unsafe }), /profile guard/);
+  const unguarded = { ...env };
+  delete unguarded.NODE_OPTIONS;
+  assert.throws(() => spawn(process.execPath, ['-e', ''], { env: unguarded }), /profile guard/);
+  const grandchild = "const a=require('node:assert/strict');a.equal(require('node:os').homedir(),process.env.AITM_FIXTURE_ROOT);a.ok(!('HOME' in process.env)&&!('CODEX_HOME' in process.env));";
+  const child = "const a=require('node:assert/strict');a.equal(require('node:os').homedir(),process.env.AITM_FIXTURE_ROOT);a.ok(!('HOME' in process.env)&&!('CODEX_HOME' in process.env));require('node:child_process').execFileSync(process.execPath,['-e'," + JSON.stringify(grandchild) + "],{env:process.env});";
+  await execute(process.execPath, ['-e', child], { env, cwd: fixture, windowsHide: true, timeout: 10000 });
+}
 
 async function bridge(request) {
   const child = spawn(process.execPath, [setup], { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -156,6 +181,10 @@ try {
   assert.deepEqual(desktopList.response.result.find(item => item.name === 'desktop'),
     { name: 'desktop', state: 'error', error: 'unsupported-desktop' });
   assert.equal(await readFile(desktopManifest, 'utf8'), desktopContents);
+  if (sandbox) {
+    const trace = await readFile(join(fixture, '.aitm-dsh-sandbox-trace'), 'utf8');
+    assert.ok(trace.split('\n').filter(event => event === 'activate').length >= 3, 'Child and grandchild must verify the profile sandbox.');
+  }
   console.log('DeepSeek controller: isolated upstream add/remove, scripts, ownership and shared-lock checks passed.');
 } finally {
   const rel = relative(temp, fixture);
