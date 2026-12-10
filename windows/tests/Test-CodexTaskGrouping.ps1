@@ -59,6 +59,20 @@ foreach($ordered in @(@($parent,$first,$second,$nested,$finished,$second),@($sec
   $grouped[0].Progress -eq 55 -and $grouped[0].PlanConfirmed -and @($grouped[0].Steps).Count -eq 1 -and
   @($grouped[0].RelatedAgents).Count -eq 3) 'Grouping changed parent data or discarded its related agent records.'
 }
+$script:resolvedLanguage='en'
+$countLinks=@{};$countLinks[$p]=[PSCustomObject]@{IsRoot=$true};$countInputs=@($parent)
+for($index=0;$index -lt 24;$index++){
+ $countId='30000000-0000-0000-0000-{0:D12}' -f $index
+ $countLinks[$countId]=[PSCustomObject]@{ParentThreadId=$p};$countInputs+=@(Task $countId ('Agent '+$index))
+}
+foreach($expectedCount in @(0,1,2,24,1,0)){
+ for($index=1;$index -lt $countInputs.Count;$index++){$countInputs[$index].Active=($index -le $expectedCount)}
+ $countCard=@(Group-CodexTasks $countInputs $countLinks $titles)
+ Require ($countCard.Count -eq 1 -and [int](Prop $countCard[0] 'RelatedAgentCount' 0) -eq $expectedCount) 'Changing the number of running agents produced the wrong group count.'
+ $suffix=Localized-TaskTitle $countCard[0] -SuffixOnly
+ if($expectedCount -eq 0){Require (-not $suffix -and -not (Related-AgentActionText $countCard[0])) 'A zero agent count produced a visible label.'}
+ else{Require ($suffix -match ('\('+ $expectedCount+' agents?\)') -and (Related-AgentCountAtStep $countCard[0])) 'A running agent count lost its label or active-step placement.'}
+}
 $genericParent=$parent.PSObject.Copy();$genericParent.Title='Generic task';$genericParent.TitleGenerated=$true
 $resolvedTitle=@(Group-CodexTasks @($genericParent,$first) $links $titles)
 Require ($resolvedTitle.Count -eq 1 -and $resolvedTitle[0].Title -ceq 'Parent' -and -not $resolvedTitle[0].TitleGenerated) 'The verified parent title was lost during grouping.'

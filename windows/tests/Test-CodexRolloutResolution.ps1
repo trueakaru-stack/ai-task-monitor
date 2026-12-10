@@ -371,10 +371,12 @@ try{
  Require (-not $identityState.BaselineReady -or $identityState.IdentityToken -cne $identity) 'The replacement reused the prior file identity.'
  $script:fixtureNoActivity=$true
  $replacementView=Source-Snapshot
- Require (@($replacementView.Tasks).Count -eq 2 -and @($replacementView.Tasks|Where-Object Id -eq $firstId).Count -eq 1) 'A replaced file remained grouped under its previous parent.'
- $replacementChild=@($replacementView.Tasks|Where-Object Id -eq $firstId)
+ Require (@($replacementView.Tasks).Count -eq 1 -and @($replacementView.Tasks|Where-Object Id -eq $parentId).Count -eq 1 -and
+  @($replacementView.Tasks|Where-Object Id -eq $firstId).Count -eq 0) 'An identity-pending former assistant appeared as a separate task.'
+ $replacementChild=@($script:lastCodexTasks|Where-Object Id -eq $firstId)
  Require ($replacementChild.Count -eq 1 -and -not $replacementChild[0].Active -and $replacementChild[0].TitleGenerated -and
   [string]$replacementChild[0].Title -ceq $generatedTitle -and -not [string]$replacementChild[0].AgentNickname -and
+  [bool](Prop $replacementChild[0] 'PreviouslyVerifiedAssistantPending' $false) -and
   -not [bool](Prop $replacementChild[0] 'ActivityIsLast' $false) -and [string]$replacementChild[0].Activity -ceq $unconfirmed -and
   @($replacementChild[0].Steps).Count -eq 0) 'A cached title, start, plan or action crossed a same-path file replacement.'
  $watch.Restart()

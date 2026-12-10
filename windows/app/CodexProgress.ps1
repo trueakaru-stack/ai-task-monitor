@@ -47,6 +47,8 @@
  [ValidateRange(-1,6)][int]$PreviewActiveTasks = -1,
  [switch]$PreviewManyProviders,
  [switch]$PreviewRelatedAgents,
+ [ValidateRange(0,24)][int]$PreviewRelatedAgentCount = 3,
+ [switch]$PreviewAgentCountUiTest,
  [switch]$PreviewRelatedAgentsUiTest,
  [switch]$PreviewRelatedAgentsExpanded,
  [switch]$PreviewRelatedAgentsNamedTitle,
@@ -194,6 +196,17 @@ if($PreviewRelatedAgentsSelectClaude -and (-not $PreviewRelatedAgentsShowcase -o
 if($PreviewRelatedAgentLoopUiTest -and (-not $PreviewRelatedAgentsShowcase -or -not $PreviewRelatedAgentsExpanded -or -not $PreviewOffscreen -or $CompactMode -or -not $DiagnosticDirectory)){throw 'Agent loop checks require an expanded, isolated synthetic showcase.'}
 if($PreviewRelatedAgentLoopNarrow -and -not $PreviewRelatedAgentLoopUiTest){throw 'Narrow agent loop previews require the isolated agent warning check.'}
 if($PreviewRelatedAgentsUiTest -and (-not $PreviewRelatedAgents -or -not $PreviewOffscreen -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_ACTIONS -cne 'true')){throw 'Agent grouping UI checks require a disposable hosted Windows preview.'}
+if($PreviewRelatedAgentsUiTest -and $PreviewRelatedAgentCount -ne 3){throw 'The existing agent grouping UI check requires the default three-agent preview.'}
+if($PSBoundParameters.ContainsKey('PreviewRelatedAgentCount') -or $PreviewAgentCountUiTest){
+ if(-not $PreviewRelatedAgents -or -not $PreviewOffscreen -or -not $SnapshotFile -or -not $PreferencesFile -or -not $DiagnosticDirectory -or
+    -not $env:RUNNER_TEMP -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_ACTIONS -cne 'true'){
+  throw 'Agent count previews require a disposable hosted Windows runner and isolated synthetic preview paths.'
+ }
+ $agentPreviewRoot=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'
+ foreach($agentPreviewPath in @($SnapshotFile,$PreferencesFile,$DiagnosticDirectory)){
+  if(-not [IO.Path]::GetFullPath($agentPreviewPath).StartsWith($agentPreviewRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'Agent count preview paths must stay in the hosted runner temporary directory.'}
+ }
+}
 if($PreviewOffscreen -and (-not $SnapshotFile -or $PreviewActiveTasks -lt 0)){throw "Offscreen previews require synthetic tasks and a snapshot."}
 if(($PreviewAbout -or $PreviewAboutUiTest) -and (-not $PreviewAbout -or -not $SnapshotFile -or $PreviewActiveTasks -lt 0)){throw "About previews require synthetic tasks and a snapshot."}
 if($PreviewClipboardUiTest -and -not $PreviewAboutUiTest){throw 'Clipboard UI testing requires the isolated About preview.'}
@@ -6320,19 +6333,24 @@ function Update-View {
     }
     $previewTasks=@($rootTask)
     $agentIndex=0
-    foreach($agentId in @($first,$second,$nested)){
+    $previewAgentIds=New-Object 'Collections.Generic.List[string]'
+    for($previewAgentIndex=0;$previewAgentIndex -lt $PreviewRelatedAgentCount;$previewAgentIndex++){
+     $previewAgentIds.Add(('10000000-0000-0000-0000-{0:D12}' -f ($previewAgentIndex+2)))
+    }
+    foreach($agentId in $previewAgentIds){
      $agent=$rootTask.PSObject.Copy();$agent.Id=$agentId;$agent.Active=$false;$agent.Status='Статус не подтверждён'
      $agent.Activity='Статус не подтверждён';$agent.Progress=$null;$agent.ProgressKind='none';$agent.Steps=@();$agent.PlanConfirmed=$false
      if($null -ne $agent.PSObject.Properties['TaskLastActivity']){$agent.TaskLastActivity=''}
-     $agent|Add-Member -MemberType NoteProperty -Name AgentNickname -Value (@('Atlas','Boreal','Cedar')[$agentIndex]) -Force
+     $previewTextIndex=$agentIndex%3
+     $agent|Add-Member -MemberType NoteProperty -Name AgentNickname -Value $(if($agentIndex -lt 3){@('Atlas','Boreal','Cedar')[$previewTextIndex]}else{'Synthetic '+($agentIndex+1)}) -Force
      # Synthetic snapshots represent helpers that were working before a
      # temporarily unavailable source, so their approved count remains visible.
      $agent|Add-Member -MemberType NoteProperty -Name AgentLastKnownActive -Value $true -Force
-     $agent|Add-Member -MemberType NoteProperty -Name AgentLastActivity -Value (@((Preview-Text 'Проверка исходных данных' 'Checking source data'),(Preview-Text 'Проверка сохранения результатов' 'Checking saved results'),(Preview-Text 'Сравнение результатов' 'Comparing results'))[$agentIndex]) -Force
+     $agent|Add-Member -MemberType NoteProperty -Name AgentLastActivity -Value (@((Preview-Text 'Проверка исходных данных' 'Checking source data'),(Preview-Text 'Проверка сохранения результатов' 'Checking saved results'),(Preview-Text 'Сравнение результатов' 'Comparing results'))[$previewTextIndex]) -Force
      if($agentIndex -eq 0){$agent.Activity=Preview-Text 'Проверяю исходные данные' 'Checking source data';$agent.ActivityObserved=$true}
      if($PreviewRelatedAgentsShowcase){
-      $agent.AgentNickname=@('Curie','Averroes','Noether')[$agentIndex]
-      $agent.Activity=@((Preview-Text 'Проверка обработки ошибок' 'Checking error handling'),(Preview-Text 'Проверка загрузки данных' 'Checking data loading'),(Preview-Text 'Сравнение результатов проверок' 'Comparing check results'))[$agentIndex]
+      if($agentIndex -lt 3){$agent.AgentNickname=@('Curie','Averroes','Noether')[$previewTextIndex]}
+      $agent.Activity=@((Preview-Text 'Проверка обработки ошибок' 'Checking error handling'),(Preview-Text 'Проверка загрузки данных' 'Checking data loading'),(Preview-Text 'Сравнение результатов проверок' 'Comparing check results'))[$previewTextIndex]
       $agent.Active=$false;$agent.Status='Статус не подтверждён';$agent.ActivityObserved=$true
      }
      if($PreviewRelatedAgentsLongActivity -and $agentIndex -eq 0){
@@ -6342,13 +6360,14 @@ function Update-View {
      $agentIndex++
      $previewTasks+=@($agent)
     }
-    $previewLinks=@{};$previewLinks[$parent]=[PSCustomObject]@{IsRoot=$true};$previewLinks[$first]=[PSCustomObject]@{ParentThreadId=$parent};$previewLinks[$second]=[PSCustomObject]@{ParentThreadId=$parent};$previewLinks[$nested]=[PSCustomObject]@{ParentThreadId=$first}
+    $previewLinks=@{};$previewLinks[$parent]=[PSCustomObject]@{IsRoot=$true}
+    foreach($agentId in $previewAgentIds){$previewLinks[$agentId]=[PSCustomObject]@{ParentThreadId=$(if($agentId -ceq $nested){$first}else{$parent})}}
     $previewTitlesById=@{};$previewTitlesById[$parent]=$rootTask.Title
     if($PreviewRelatedAgentsShowcase){$previewTasks+=@($allTasks[1])}
     $allTasks=@(Group-CodexTasks $previewTasks $previewLinks $previewTitlesById)
     $previewParent=@($allTasks|Where-Object {[string]$_.Id -eq $parent})
-    if($allTasks.Count -ne $(if($PreviewRelatedAgentsShowcase){2}else{1}) -or $previewParent.Count -ne 1 -or [int]$previewParent[0].RelatedAgentCount -ne 3){throw 'Synthetic grouping preview failed.'}
-    if($PreviewRelatedAgentsExpanded -and $null -eq (Get-Variable -Scope Script -Name previewRelatedExpandedInitialized -ErrorAction SilentlyContinue)){
+    if($allTasks.Count -ne $(if($PreviewRelatedAgentsShowcase){2}else{1}) -or $previewParent.Count -ne 1 -or [int](Prop $previewParent[0] 'RelatedAgentCount' 0) -ne $PreviewRelatedAgentCount){throw 'Synthetic grouping preview failed.'}
+    if($PreviewRelatedAgentsExpanded -and $PreviewRelatedAgentCount -gt 0 -and $null -eq (Get-Variable -Scope Script -Name previewRelatedExpandedInitialized -ErrorAction SilentlyContinue)){
      $script:relatedAgentsExpanded[$parent]=$true;$script:previewRelatedExpandedInitialized=$true
     }
    }
@@ -7285,6 +7304,32 @@ if ($SnapshotFile) {
   if($script:compactTaskId -cne $otherId -or $script:sourceMailbox.MaxConcurrent -ne 1 -or $script:sourceSnapshotGeneration -ne $expectedGeneration){throw 'A stale source snapshot, overlapping collection or lost compact selection was observed.'}
   if($null -eq $script:diagnosticRuntime -or $script:diagnosticError){throw 'The synthetic background diagnostics did not remain available.'}
   Write-Output ('Pending source UI: compact click and rendered title switch '+$watch.ElapsedMilliseconds+' ms; settings generation, selection and single collector verified.')
+ }
+ if($PreviewAgentCountUiTest){
+  function Collect-PreviewAgentCountText($parent,$collector){
+   if($parent -is [Windows.Controls.TextBlock] -and $parent.IsVisible){$collector.Add($parent)}
+   for($index=0;$index -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$index++){
+    Collect-PreviewAgentCountText ([Windows.Media.VisualTreeHelper]::GetChild($parent,$index)) $collector
+   }
+  }
+  $previewParent=@($script:lastAllTasks|Where-Object {[string](Prop $_ 'Id' '') -ceq '10000000-0000-0000-0000-000000000001'})
+  if($previewParent.Count -ne 1 -or [int](Prop $previewParent[0] 'RelatedAgentCount' 0) -ne $PreviewRelatedAgentCount){throw 'Synthetic agent count did not reach the rendered task.'}
+  $previewTexts=New-Object 'Collections.Generic.List[object]'
+  $previewSurface=if($CompactMode){$compactTasksPanel}else{$tasksPanel}
+  Collect-PreviewAgentCountText $previewSurface $previewTexts
+  $suffix=Localized-TaskTitle $previewParent[0] -SuffixOnly
+  if($PreviewRelatedAgentCount -eq 0){
+   $previewMode=if($CompactMode){'compact'}else{'expanded'}
+   $previewButtonKey=$previewMode+'|'+[string]$previewParent[0].Id
+   if($suffix -or $script:relatedAgentButtons.ContainsKey($previewButtonKey) -or
+      @($previewTexts|Where-Object {$_.Tag -ceq 'related-agent-count' -or $_.Text -match '(?i)(?:^|\D)0\s+(?:agents?|агент(?:а|ов)?)'}).Count -gt 0){
+    throw 'An agent-count label was displayed for zero agents.'
+   }
+  }else{
+   $expected=if($CompactMode){$suffix}elseif(Related-AgentCountAtStep $previewParent[0]){Related-AgentActionText $previewParent[0]}else{$suffix}
+   if(-not $expected -or @($previewTexts|Where-Object {$_.Text.Contains($expected)}).Count -eq 0){throw 'The current synthetic agent count was not visible.'}
+  }
+  Write-Output ('Hosted agent count UI: count='+$PreviewRelatedAgentCount+'; mode='+$(if($CompactMode){'compact'}else{'expanded'})+'; label verified.')
  }
  if($PreviewRelatedAgentsUiTest){
   function Find-RelatedPreview($parent,[string]$kind){

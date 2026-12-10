@@ -277,21 +277,159 @@ try{
  Wait-SyntheticPrefixBaseline $child
  Write-SyntheticEvent $childPath 'task_complete' 'assistant-b2' ([DateTime]::UtcNow.AddSeconds(5))
  [void](Wait-SyntheticAgentCount 0 'A matching verified terminal did not remove the assistant.')
+ [IO.File]::AppendAllText($childPath,($paddingLine*16),[Text.UTF8Encoding]::new($false))
  Write-SyntheticEvent $childPath 'task_started' 'assistant-c' ([DateTime]::UtcNow.AddSeconds(6))
  [void](Wait-SyntheticAgentCount 1 'A completed assistant was not counted when restarted.')
  Wait-SyntheticPrefixBaseline $child
  # Both the old turn's end and an entire newer turn occur between two polls.
- Write-SyntheticEvent $childPath 'task_complete' 'assistant-c' ([DateTime]::UtcNow.AddSeconds(7))
- Write-SyntheticEvent $childPath 'task_started' 'assistant-d' ([DateTime]::UtcNow.AddSeconds(8))
- Write-SyntheticEvent $childPath 'task_complete' 'assistant-d' ([DateTime]::UtcNow.AddSeconds(9))
- [void](Wait-SyntheticAgentCount 0 'Two completed turns between polls left an assistant in the count.')
+ # Delay the verification worker to append once before its first block, then
+ # append between polls while the retried worker is advancing.
+ $script:fixturePrefixObserver.Dispose();$terminalGate=[Threading.ManualResetEvent]::new($false)
+ $script:fixturePrefixObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory,$terminalGate)
+ try{
+  Write-SyntheticEvent $childPath 'task_complete' 'assistant-c' ([DateTime]::UtcNow.AddSeconds(7))
+  Write-SyntheticEvent $childPath 'task_started' 'assistant-d' ([DateTime]::UtcNow.AddSeconds(8))
+  Write-SyntheticEvent $childPath 'task_complete' 'assistant-d' ([DateTime]::UtcNow.AddSeconds(9))
+  [void](Wait-SyntheticAgentCount 1 'A skipped terminal was accepted before its prefix was verified.')
+  $terminalStart=$script:codexObservedStarts[$child]
+  $firstTerminalLength=[long]$terminalStart.TerminalVersionLength;$firstTerminalStamp=[long]$terminalStart.TerminalVersionStamp
+  Write-SyntheticEvent $childPath 'token_count' '' ([DateTime]::UtcNow.AddSeconds(10))
+  [void](Source-Snapshot);[void]$terminalGate.Set();$invalidTerminal=$false
+  for($pass=0;$pass -lt 80;$pass++){
+   $proof=$script:fixturePrefixObserver.LifecyclePrefix($child,$childPath,$childIdentity,[long]$terminalStart.PrefixLength,$firstTerminalLength,$firstTerminalStamp,$true)
+   if($proof.Invalid){$invalidTerminal=$true;break};Start-Sleep -Milliseconds 25
+  }
+  Require $invalidTerminal 'Growth before the first terminal-proof block was incorrectly accepted.'
+  [void](Source-Snapshot);$terminalStart=$script:codexObservedStarts[$child]
+  Require ([long]$terminalStart.TerminalVersionLength -gt $firstTerminalLength) 'The invalid terminal proof was not retried.'
+  $terminalProgress=$false
+  for($pass=0;$pass -lt 80;$pass++){
+   $proof=$script:fixturePrefixObserver.LifecyclePrefix($child,$childPath,$childIdentity,[long]$terminalStart.PrefixLength,
+    [long]$terminalStart.TerminalVersionLength,[long]$terminalStart.TerminalVersionStamp,$true)
+   if($proof.BytesScanned -gt 0 -or $proof.Ready){$terminalProgress=$true;break};Start-Sleep -Milliseconds 10
+  }
+  Require $terminalProgress 'The retried terminal proof did not advance.'
+  for($pass=0;$pass -lt 8;$pass++){
+   Write-SyntheticEvent $childPath 'token_count' '' ([DateTime]::UtcNow.AddSeconds(11+$pass))
+   [void](Source-Snapshot);Start-Sleep -Milliseconds 20
+  }
+  [void](Wait-SyntheticAgentCount 0 'Two completed turns between polls left an assistant in the count.')
+ }finally{[void]$terminalGate.Set();$script:fixturePrefixObserver.Dispose();$terminalGate.Dispose();$script:fixturePrefixObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory)}
  Write-SyntheticEvent $childPath 'task_started' 'assistant-e' ([DateTime]::UtcNow.AddSeconds(10))
  [void](Wait-SyntheticAgentCount 1 'A new turn after two completed turns was not counted.')
  Wait-SyntheticPrefixBaseline $child
  Write-SyntheticEvent $childPath 'turn_aborted' 'assistant-e' ([DateTime]::UtcNow.AddSeconds(11))
  [void](Wait-SyntheticAgentCount 0 'A matching verified interruption did not remove the assistant.')
+ $paddingOffset=([IO.FileInfo]::new($childPath)).Length+500
+ [IO.File]::AppendAllText($childPath,('{"type":"synthetic_padding","value":"'+('x'*2048)+'"}'+"`n"),[Text.UTF8Encoding]::new($false))
  Write-SyntheticEvent $childPath 'task_started' 'assistant-f' ([DateTime]::UtcNow.AddSeconds(12))
  [void](Wait-SyntheticAgentCount 1 'An assistant did not return after interruption.')
+ Wait-SyntheticPrefixBaseline $child
+ # Rewrite only the middle of the already observed file, retaining its file
+ # identity, header, length, timestamp and end anchor. The old prefix cannot
+ # prove a later terminal even when both complete turns are now in the tail.
+ $beforeRewrite=[IO.File]::ReadAllBytes($childPath);$beforeStamp=[IO.File]::GetLastWriteTimeUtc($childPath)
+ $beforeIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($childPath,$child)
+ $middle=[IO.File]::Open($childPath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+ try{$middle.Position=$paddingOffset;$middle.WriteByte([byte][char]'y');$middle.Flush()}finally{$middle.Dispose()}
+ [IO.File]::SetLastWriteTimeUtc($childPath,$beforeStamp);$afterRewrite=[IO.File]::ReadAllBytes($childPath)
+ Require ($beforeRewrite.Length -eq $afterRewrite.Length -and [IO.File]::GetLastWriteTimeUtc($childPath).Ticks -eq $beforeStamp.Ticks -and
+  [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($childPath,$child) -ceq $beforeIdentity -and
+  [Convert]::ToBase64String($beforeRewrite,$beforeRewrite.Length-256,256) -ceq [Convert]::ToBase64String($afterRewrite,$afterRewrite.Length-256,256) -and
+  $beforeRewrite[$paddingOffset] -ne $afterRewrite[$paddingOffset]) 'The synthetic middle rewrite did not preserve its required identity and anchors.'
+ Write-SyntheticEvent $childPath 'task_complete' 'assistant-f' ([DateTime]::UtcNow.AddSeconds(13))
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-g' ([DateTime]::UtcNow.AddSeconds(14))
+ Write-SyntheticEvent $childPath 'task_complete' 'assistant-g' ([DateTime]::UtcNow.AddSeconds(15))
+ for($pass=0;$pass -lt 20;$pass++){
+  $rewritten=Source-Snapshot;$rewrittenParent=@($rewritten.Tasks|Where-Object {$_.Id -ceq $parent})
+  Require ($rewrittenParent.Count -eq 1 -and [int](Prop $rewrittenParent[0] 'RelatedAgentCount' 0) -eq 1) 'A rewritten old prefix proved a later terminal.'
+  Start-Sleep -Milliseconds 50
+ }
+ Require ((Thread-State $child).StartKey -ceq 'turn:assistant-g' -and
+  $script:codexObservedStarts[$child].StartKey -ceq 'turn:assistant-f') 'The rewritten history was not tested against the observed old start.'
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-h' ([DateTime]::UtcNow.AddSeconds(16))
+ [void](Wait-SyntheticAgentCount 1 'A fresh start after rewritten history was not counted.')
+ Write-SyntheticEvent $childPath 'task_complete' 'assistant-h' ([DateTime]::UtcNow.AddSeconds(17))
+ [void](Wait-SyntheticAgentCount 0 'A matching same-turn terminal after rewritten history was not accepted.')
+ # The bounded prefix worker must recover if the file grows before its first
+ # block, and keep advancing during later appends instead of restarting on
+ # every poll. All records below are synthetic fixture data.
+ [IO.File]::AppendAllText($childPath,($paddingLine*24),[Text.UTF8Encoding]::new($false))
+ $script:fixturePrefixObserver.Dispose();$prefixGate=[Threading.ManualResetEvent]::new($false)
+ $script:fixturePrefixObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory,$prefixGate)
+ try{
+  Write-SyntheticEvent $childPath 'task_started' 'assistant-i' ([DateTime]::UtcNow.AddSeconds(18))
+  [void](Wait-SyntheticAgentCount 1 'A fresh start after a verified terminal was not counted.')
+  $initialPrefix=$script:codexObservedStarts[$child]
+  Write-SyntheticEvent $childPath 'token_count' '' ([DateTime]::UtcNow.AddSeconds(19))
+  [void](Source-Snapshot)
+  [void]$prefixGate.Set();$invalidFirst=$false
+  for($pass=0;$pass -lt 80;$pass++){
+   $proof=$script:fixturePrefixObserver.LifecyclePrefix($child,$childPath,$childIdentity,[long]$initialPrefix.PrefixLength,
+    [long]$initialPrefix.PrefixVersionLength,[long]$initialPrefix.PrefixVersionStamp,$true)
+   if($proof.Invalid){$invalidFirst=$true;break};Start-Sleep -Milliseconds 25
+  }
+  Require $invalidFirst 'Growth before the first proof block was incorrectly accepted.'
+  [void](Source-Snapshot)
+  $rebased=$script:codexObservedStarts[$child];$progressed=$false
+  Require ([long]$rebased.PrefixVersionLength -gt [long]$initialPrefix.PrefixVersionLength) 'An explicitly observed live start did not retry the invalid baseline.'
+  for($pass=0;$pass -lt 80;$pass++){
+   $proof=$script:fixturePrefixObserver.LifecyclePrefix($child,$childPath,$childIdentity,[long]$rebased.PrefixLength,
+    [long]$rebased.PrefixVersionLength,[long]$rebased.PrefixVersionStamp,$true)
+   if($proof.BytesScanned -gt 0 -or $proof.Ready){$progressed=$true;break};Start-Sleep -Milliseconds 10
+  }
+  Require $progressed 'The retried prefix worker did not advance.'
+  for($pass=0;$pass -lt 8;$pass++){
+   Write-SyntheticEvent $childPath 'token_count' '' ([DateTime]::UtcNow.AddSeconds(20+$pass))
+   [void](Source-Snapshot);Start-Sleep -Milliseconds 20
+  }
+  Wait-SyntheticPrefixBaseline $child
+  Require ([long]$script:codexObservedStarts[$child].PrefixVersionLength -eq [long]$rebased.PrefixVersionLength) 'Repeated appends reset an advancing prefix proof.'
+ }finally{[void]$prefixGate.Set();$script:fixturePrefixObserver.Dispose();$prefixGate.Dispose();$script:fixturePrefixObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory)}
+ Write-SyntheticEvent $childPath 'task_complete' 'assistant-i' ([DateTime]::UtcNow.AddSeconds(30))
+ [void](Wait-SyntheticAgentCount 0 'A same-turn terminal after a growing baseline was not accepted.')
+ # While an initial proof is blocked, erase the actual start in-place and
+ # append without replacing the header or file identity. A seeded cached start
+ # must not authorize a new baseline for the rewritten file.
+ [IO.File]::AppendAllText($childPath,($paddingLine*17),[Text.UTF8Encoding]::new($false))
+ $script:fixturePrefixObserver.Dispose();$seedGate=[Threading.ManualResetEvent]::new($false)
+ $script:fixturePrefixObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory,$seedGate)
+ try{
+  Write-SyntheticEvent $childPath 'task_started' 'assistant-j' ([DateTime]::UtcNow.AddSeconds(31))
+  [void](Wait-SyntheticAgentCount 1 'The seeded-start fixture did not become active.')
+  $seedStart=$script:codexObservedStarts[$child];$seedBytes=[IO.File]::ReadAllBytes($childPath)
+  $seedText=[Text.Encoding]::UTF8.GetString($seedBytes);$location=$seedText.LastIndexOf('task_started',[StringComparison]::Ordinal)
+  $lineStart=if($location -ge 0){$seedText.LastIndexOf("`n",$location)}else{-1}
+  $lineEnd=if($location -ge 0){$seedText.IndexOf("`n",$location)}else{-1}
+  Require ($location -ge 0 -and $lineEnd -gt $location -and $seedText.Substring($lineStart+1,$lineEnd-$lineStart-1).Contains('assistant-j')) 'The synthetic start was not located.'
+  $byteOffset=[Text.Encoding]::UTF8.GetByteCount($seedText.Substring(0,$location));$seedStamp=[IO.File]::GetLastWriteTimeUtc($childPath)
+  $seedFile=[IO.File]::Open($childPath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+  try{$seedFile.Position=$byteOffset;$change=[Text.Encoding]::UTF8.GetBytes('token_count_');$seedFile.Write($change,0,$change.Length);$seedFile.Flush()}finally{$seedFile.Dispose()}
+  [IO.File]::SetLastWriteTimeUtc($childPath,$seedStamp)
+  Require ([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($childPath,$child) -ceq $childIdentity) 'The seeded rewrite changed file identity.'
+  Write-SyntheticEvent $childPath 'token_count' '' ([DateTime]::UtcNow.AddSeconds(32))
+  [void]$seedGate.Set();$invalidSeed=$false
+  for($pass=0;$pass -lt 80;$pass++){
+   $proof=$script:fixturePrefixObserver.LifecyclePrefix($child,$childPath,$childIdentity,[long]$seedStart.PrefixLength,
+    [long]$seedStart.PrefixVersionLength,[long]$seedStart.PrefixVersionStamp,$true)
+   if($proof.Invalid){$invalidSeed=$true;break};Start-Sleep -Milliseconds 25
+  }
+  Require $invalidSeed 'A rewrite before the first proof block was accepted.'
+  [void](Source-Snapshot);$seedState=Thread-State $child
+  Require (-not [bool]$seedState.StartObservedInTail -and $seedState.StartKey -ceq 'turn:assistant-j' -and
+   -not [string]$script:codexObservedStarts[$child].PrefixDigest -and
+   [long]$script:codexObservedStarts[$child].PrefixVersionLength -eq [long]$seedStart.PrefixVersionLength) 'A stale seeded start authorized a new prefix baseline.'
+  Write-SyntheticEvent $childPath 'task_complete' 'assistant-j' ([DateTime]::UtcNow.AddSeconds(33))
+  Write-SyntheticEvent $childPath 'task_started' 'assistant-k' ([DateTime]::UtcNow.AddSeconds(34))
+  Write-SyntheticEvent $childPath 'task_complete' 'assistant-k' ([DateTime]::UtcNow.AddSeconds(35))
+  for($pass=0;$pass -lt 10;$pass++){
+   $seedSnapshot=Source-Snapshot;$seedParent=@($seedSnapshot.Tasks|Where-Object {$_.Id -ceq $parent})
+   Require ($seedParent.Count -eq 1 -and [int](Prop $seedParent[0] 'RelatedAgentCount' 0) -eq 1) 'A stale seeded start confirmed a later terminal.'
+   Start-Sleep -Milliseconds 50
+  }
+ }finally{[void]$seedGate.Set();$script:fixturePrefixObserver.Dispose();$seedGate.Dispose();$script:fixturePrefixObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory)}
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-l' ([DateTime]::UtcNow.AddSeconds(36))
+ [void](Wait-SyntheticAgentCount 1 'A freshly observed start after an invalid baseline was not counted.')
  # Replace the assistant rollout with a different file at the same path,
  # length and timestamp; old activity must not transfer across identities.
  $oldChild=Get-Item -LiteralPath $childPath
@@ -300,8 +438,7 @@ try{
  $replacementChildHeader=[Text.UTF8Encoding]::new($false).GetBytes($childHeader+"`n")
  $replacementChildTail=[Text.UTF8Encoding]::new($false).GetBytes("`n"+$replacementChildEvent+"`n")
  Require (($replacementChildHeader.Length+$replacementChildTail.Length) -le $childLength) 'The synthetic child replacement cannot preserve its length.'
- $replacementChildBytes=[byte[]]::new($childLength);[Array]::Copy($replacementChildHeader,$replacementChildBytes,$replacementChildHeader.Length)
- for($index=$replacementChildHeader.Length;$index -lt ($childLength-$replacementChildTail.Length);$index++){$replacementChildBytes[$index]=32}
+ $replacementChildBytes=[Text.Encoding]::UTF8.GetBytes((' '*$childLength));[Array]::Copy($replacementChildHeader,$replacementChildBytes,$replacementChildHeader.Length)
  [Array]::Copy($replacementChildTail,0,$replacementChildBytes,$childLength-$replacementChildTail.Length,$replacementChildTail.Length)
  $replacementChildPath=Join-Path $dated 'synthetic-child-replacement.tmp';$savedChildPath=Join-Path $dated 'synthetic-child-original.tmp'
  Require ([string]::Equals([IO.Directory]::GetParent([IO.Path]::GetFullPath($replacementChildPath)).FullName,$dated,[StringComparison]::OrdinalIgnoreCase) -and
