@@ -19,6 +19,8 @@ struct CodexTaskSnapshot {
     var terminalIDs: Set<String> = []
     var terminalEvidence: [String: CodexTerminalEvidence] = [:]
     var terminalActivities: [String: CodexTerminalActivity] = [:]
+    // Only a freshly proven child may have a continuity proof.
+    var verifiedAppendProofs: [String: CodexAppendFingerprintCache.Proof] = [:]
     var interruptedIDs: Set<String> = []
     var toolEvents: [String: [CodexToolEvent]] = [:]
     var subagentParents: [String: String] = [:]
@@ -62,6 +64,9 @@ struct CodexTaskSnapshot {
         var result = self
         result.verifiedAgentIdentities = verifiedAgentIdentities.filter { id, proof in
             earlier.verifiedAgentIdentities[id] == proof
+        }
+        result.verifiedAppendProofs = verifiedAppendProofs.filter { id, proof in
+            earlier.verifiedAppendProofs[id] == proof
         }
         let earlierTasks = Dictionary(grouping: earlier.tasks, by: { $0.id.lowercased() })
         let currentTasks = Dictionary(grouping: result.tasks, by: { $0.id.lowercased() })
@@ -111,6 +116,13 @@ struct CodexTaskReader {
         let headerDigest: Data
     }
 
+    private struct ContinuityCandidate {
+        let file: URL
+        let stamp: AgentProofStamp
+        let metadata: CodexSubagentMetadataWorker.Stamp
+        let state: CodexLifecycleState
+    }
+
     let codexHome: URL
     private let fileManager = FileManager.default
     private let lifecycleCache = CodexLifecycleCache()
@@ -123,6 +135,7 @@ struct CodexTaskReader {
     private let agentProofSelection = CodexAgentProofSelection()
     private let coldTerminalCache = ColdTerminalCache()
     private let longTurnCache = LongTurnCache()
+    private let appendFingerprints = CodexAppendFingerprintCache()
     private let afterDiscoveryForTests: (() -> Void)?
     private let beforeTerminalRecheckForTests: (() -> Void)?
     private let afterIndexedAttributesForTests: ((String) -> Void)?
@@ -138,6 +151,7 @@ struct CodexTaskReader {
     private let afterLongTurnProofForTests: ((String) -> Void)?
     private let beforePlanReadForTests: ((String) -> Void)?
     private let afterPlanReadForTests: ((String) -> Void)?
+    private let afterAppendFingerprintForTests: ((String) -> Void)?
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
@@ -153,7 +167,8 @@ struct CodexTaskReader {
          afterLongChunkReadForTests: ((String, Int) -> Void)? = nil,
          afterLongTurnProofForTests: ((String) -> Void)? = nil,
          beforePlanReadForTests: ((String) -> Void)? = nil,
-         afterPlanReadForTests: ((String) -> Void)? = nil) {
+         afterPlanReadForTests: ((String) -> Void)? = nil,
+         afterAppendFingerprintForTests: ((String) -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
@@ -169,6 +184,7 @@ struct CodexTaskReader {
         self.afterLongTurnProofForTests = afterLongTurnProofForTests
         self.beforePlanReadForTests = beforePlanReadForTests
         self.afterPlanReadForTests = afterPlanReadForTests
+        self.afterAppendFingerprintForTests = afterAppendFingerprintForTests
         if let codexHome {
             self.codexHome = codexHome
         } else if let configured = ProcessInfo.processInfo.environment["CODEX_HOME"], !configured.isEmpty {
@@ -231,6 +247,7 @@ struct CodexTaskReader {
         result.didCompleteUnindexedSweep = extra.didCompleteSweep
         var visibleMetadataStamps: [String: CodexSubagentMetadataWorker.Stamp] = [:]
         var visibleAgentStamps: [String: AgentProofStamp] = [:]
+        var continuityCandidates: [String: ContinuityCandidate] = [:]
         var candidateSubagentTitles: [String: CandidateSubagentTitle] = [:]
         var indexedEndings: [String: (file: URL, identity: TerminalFileIdentity, startKey: String, interrupted: Bool, toolEvents: [CodexToolEvent]?, activity: CodexTerminalActivity?)] = [:]
         result.isPartial = indexFailure != nil || discovered.isPartial || extra.isPartial || extraFiles.isPartial
@@ -330,6 +347,12 @@ struct CodexTaskReader {
             if let fresh, (state.terminal || !state.running || state.turnID != fresh.turnID) {
                 result.isPartial = true
                 continue
+            }
+            if fresh == nil, recovered == nil, let stamp = expectedAgentStamp,
+               stamp.device == expectedStamp.device, stamp.inode == expectedStamp.inode,
+               stamp.size == expectedStamp.size, state.sawStart, tail.utf8.last == 0x0a {
+                continuityCandidates[id] = ContinuityCandidate(file: file, stamp: stamp,
+                                                                metadata: expectedStamp, state: state)
             }
             if state.terminal {
                 // A terminal belongs to this card only when the complete
@@ -527,6 +550,13 @@ struct CodexTaskReader {
                     guard let longEvidence else { result.isPartial = true; continue }
                     state = longEvidence.state
                 }
+                if state.sawStart, record.tail.utf8.last == 0x0a {
+                    let proof = AgentProofStamp(device: record.device, inode: record.inode, size: record.size,
+                        modifiedSeconds: record.modifiedSeconds, modifiedNanoseconds: record.modifiedNanoseconds,
+                        changedSeconds: record.changedSeconds, changedNanoseconds: record.changedNanoseconds)
+                    continuityCandidates[id] = ContinuityCandidate(file: file, stamp: proof,
+                                                                    metadata: stamp, state: state)
+                }
                 if state.terminal {
                     // A partial filename scan may have missed a competing
                     // rollout. Do not close a previously observed task then.
@@ -722,6 +752,45 @@ struct CodexTaskReader {
         result.verifiedAgentIdentities = agentProofs.identities
         result.agentIdentityPartial = agentProofs.partial || discovered.didHitLimit || extraFiles.didHitLimit
         result.selectedAgentProofIDs = agentProofs.selected
+
+        // Prepare continuity evidence only for a freshly verified assistant.
+        // An ordinary matching terminal never waits for this optional proof.
+        // Work stays on the source queue and rotates under a shared budget.
+        var fingerprintBudget = 8_388_608
+        for id in appendFingerprints.ordered(Array(continuityCandidates.keys)) where fingerprintBudget > 0 {
+            guard let candidate = continuityCandidates[id] else { continue }
+            let fileIdentity = CodexFileIdentity(device: candidate.stamp.device, inode: candidate.stamp.inode)
+            let header: Data
+            if let identity = result.verifiedAgentIdentities[id], !identity.isRoot,
+               identity.parentID != nil, identity.file == fileIdentity {
+                header = identity.headerDigest
+            } else if let terminal = result.terminalActivities[id], terminal.file == fileIdentity,
+                      appendFingerprints.hasBaseline(id: id, file: fileIdentity, headerDigest: terminal.headerDigest) {
+                header = terminal.headerDigest
+            } else {
+                continue
+            }
+            guard (try? agentProofStamp(candidate.file)) == candidate.stamp,
+                  verifiedTitleHeaderDigest(candidate.file, id: id, expected: candidate.metadata) == header else { continue }
+            let stamp = CodexAppendFingerprintCache.Stamp(path: candidate.file.standardizedFileURL.path,
+                file: fileIdentity, size: candidate.stamp.size,
+                modifiedSeconds: candidate.stamp.modifiedSeconds,
+                modifiedNanoseconds: candidate.stamp.modifiedNanoseconds,
+                changedSeconds: candidate.stamp.changedSeconds,
+                changedNanoseconds: candidate.stamp.changedNanoseconds, headerDigest: header)
+            let proof = try? appendFingerprints.observe(id: id, stamp: stamp, state: candidate.state,
+                                                        budget: &fingerprintBudget) { offset, count in
+                try self.readColdChunk(candidate.file, expected: candidate.stamp, offset: offset, maximumBytes: count)
+            }
+            if proof != nil { afterAppendFingerprintForTests?(id) }
+            guard (try? agentProofStamp(candidate.file)) == candidate.stamp,
+                  verifiedTitleHeaderDigest(candidate.file, id: id, expected: candidate.metadata) == header else {
+                appendFingerprints.discard(id: id)
+                continue
+            }
+            guard let proof else { continue }
+            result.verifiedAppendProofs[id] = proof
+        }
         if let observedSince, !discovered.didHitLimit, !extraFiles.didHitLimit {
             // A live child may point to an indexed root that ended before the
             // monitor started. Inspect only roots in this fresh proof batch;

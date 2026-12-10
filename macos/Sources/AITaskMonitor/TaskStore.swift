@@ -111,7 +111,26 @@ struct CodexTerminalGuard {
             let samePending = (pending[id] ?? []).allSatisfy {
                 $0.file != nil && !$0.startKey.isEmpty && evidence?.file == $0.file && evidence?.startKey == $0.startKey
             }
-            if samePrevious && samePending {
+            let transition: Bool
+            if let proof = snapshot.verifiedAppendProofs[id], proof.currentIsTerminal,
+               let evidence, let activity = snapshot.terminalActivities[id],
+               proof.stamp.file == proof.file, proof.stamp.headerDigest == proof.headerDigest,
+               proof.file == evidence.file, proof.currentStartKey == evidence.startKey,
+               activity.file == evidence.file, activity.startKey == evidence.startKey,
+               activity.headerDigest == proof.headerDigest {
+                let previousMatches = old.count == 1 && old[0].lastActivityFileIdentity == proof.file &&
+                    old[0].startKey == proof.precedingStartKey &&
+                    (old[0].verifiedTitleHeaderDigest == nil || old[0].verifiedTitleHeaderDigest == proof.headerDigest)
+                let pendingMatches = pending[id].map { values in
+                    !values.isEmpty && values.allSatisfy {
+                        $0.file == proof.file && $0.startKey == proof.precedingStartKey
+                    }
+                } ?? true
+                transition = pendingMatches && (previousMatches || (old.isEmpty && pending[id] != nil))
+            } else {
+                transition = false
+            }
+            if (samePrevious && samePending) || transition {
                 pending.removeValue(forKey: id)
             } else {
                 acceptedTerminals.remove(id)
@@ -125,8 +144,20 @@ struct CodexTerminalGuard {
             }, terminalIDs: [], isPartial: true)
         }
 
-        // A different start key on the same inode may come from rewritten
-        // history. It does not establish that this start followed the ending.
+        // A different start key alone does not establish continuity. A full
+        // prefix proof from a verified assistant may resolve an older pending
+        // turn when the new one is still running.
+        let byID = Dictionary(grouping: snapshot.tasks, by: \.id)
+        for (id, values) in Array(pending) {
+            guard !values.isEmpty, let proof = snapshot.verifiedAppendProofs[id], !proof.currentIsTerminal,
+                  proof.stamp.file == proof.file, proof.stamp.headerDigest == proof.headerDigest,
+                  let current = byID[id], current.count == 1, let task = current.first,
+                  task.lastActivityIdentityConfirmed == true, task.lastActivityFileIdentity == proof.file,
+                  task.verifiedTitleHeaderDigest == proof.headerDigest,
+                  task.startKey == proof.currentStartKey,
+                  values.allSatisfy({ $0.file == proof.file && $0.startKey == proof.precedingStartKey }) else { continue }
+            pending.removeValue(forKey: id)
+        }
         let safeTasks = snapshot.tasks.map { task in
             guard pending[task.id] != nil else { return task }
             return TaskSnapshotMerger.merge(previous: [task], current: [], terminalIDs: [])[0]
@@ -1670,7 +1701,10 @@ final class TaskStore: ObservableObject {
             conflictedIDs: conflicts,
             retainedRootBindings: carried,
             terminalEvidence: (snapshot?.terminalEvidence ?? [:]).filter { acceptedTerminals.contains($0.key) },
-            terminalActivities: (snapshot?.terminalActivities ?? [:]).filter { acceptedTerminals.contains($0.key) })
+            terminalActivities: (snapshot?.terminalActivities ?? [:]).filter { acceptedTerminals.contains($0.key) },
+            continuityProofs: (snapshot?.verifiedAppendProofs ?? [:]).filter {
+                !$0.value.currentIsTerminal || acceptedTerminals.contains($0.key)
+            })
         for group in retained.groups where group.canAttach {
             guard let proof = snapshot?.verifiedAgentIdentities[group.rootID], proof == group.rootIdentity,
                   let root = current[group.rootID], root.count == 1,

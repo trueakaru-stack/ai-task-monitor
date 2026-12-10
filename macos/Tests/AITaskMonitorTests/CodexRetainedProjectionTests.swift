@@ -835,7 +835,7 @@ final class CodexRetainedProjectionTests: XCTestCase {
         let replay = retention.observe(tasks: [parent, assistant], identities: proofs)
         let replayProjection = CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: replay.groups, titles: [:])
         XCTAssertEqual(replayProjection.tasks.first?.codexAgentCount, 0,
-                       "An evicted historical start must not revive a finished agent")
+                       "A historical start must not revive a finished agent")
     }
 
     func testFinishedHistoryOverflowDoesNotResurrectOldStarts() throws {
@@ -860,6 +860,26 @@ final class CodexRetainedProjectionTests: XCTestCase {
                                                                    titles: [:]).tasks.first?.codexAgentCount, 0,
                            "After overflow, even an unseen key needs continuity proof before it can restart")
         }
+        let stamp = CodexAppendFingerprintCache.Stamp(path: "/synthetic/agent.jsonl", file: childProof.file,
+            size: 1, modifiedSeconds: 1, modifiedNanoseconds: 0, changedSeconds: 1, changedNanoseconds: 0,
+            headerDigest: childProof.headerDigest)
+        let proof = CodexAppendFingerprintCache.Proof(stamp: stamp, file: childProof.file,
+            headerDigest: childProof.headerDigest, precedingStartKey: "turn-128", currentStartKey: "turn-129",
+            currentIsTerminal: false)
+        assistant.startKey = "turn-129"
+        let restarted = retention.observe(tasks: [parent, assistant], identities: proofs,
+                                          continuityProofs: [child: proof])
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: restarted.groups,
+                                                               titles: [:]).tasks.first?.codexAgentCount, 1,
+                       "A proven new turn can resume even after bounded history overflow")
+        let final = CodexTerminalEvidence(file: childProof.file, startKey: assistant.startKey)
+        let finished = retention.observe(tasks: [parent], identities: proofs, terminalEvidence: [child: final])
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([parent], groups: finished.groups,
+                                                               titles: [:]).tasks.first?.codexAgentCount, 0)
+        assistant.startKey = "turn-0"
+        let oldReplay = retention.observe(tasks: [parent, assistant], identities: proofs)
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: oldReplay.groups,
+                                                               titles: [:]).tasks.first?.codexAgentCount, 0)
     }
 
     func testFinishedAgentTurnKeepsItsVerifiedLastRecord() throws {

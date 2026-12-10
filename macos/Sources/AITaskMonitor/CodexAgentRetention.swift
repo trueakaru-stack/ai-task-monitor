@@ -138,11 +138,13 @@ struct CodexAgentRetention {
                           sourcePartial: Bool = false, sourceUnavailable: Bool = false,
                           conflictedIDs: Set<String> = [], retainedRootBindings: [String: UUID] = [:],
                           terminalEvidence: [String: CodexTerminalEvidence] = [:],
-                          terminalActivities: [String: CodexTerminalActivity] = [:]) -> Snapshot {
+                          terminalActivities: [String: CodexTerminalActivity] = [:],
+                          continuityProofs: [String: CodexAppendFingerprintCache.Proof] = [:]) -> Snapshot {
         var taskByID: [String: MonitoredTask] = [:]
         var duplicateIDs: Set<String> = []
         let overInputLimit = tasks.count > 2048 || identities.count > 2048 || conflictedIDs.count > 2048 ||
-            retainedRootBindings.count > 2048 || terminalEvidence.count > 2048 || terminalActivities.count > 2048
+            retainedRootBindings.count > 2048 || terminalEvidence.count > 2048 || terminalActivities.count > 2048 ||
+            continuityProofs.count > 2048
         var transientConflicts = Set(conflictedIDs.prefix(2048).compactMap(Self.normalizedID))
         var missing: Set<String> = []
         let boundedTasks = overInputLimit ? [] : tasks
@@ -281,9 +283,15 @@ struct CodexAgentRetention {
                     }
                 }
                 current.insert(id)
+                let transition = agents[id].map { agent in
+                    guard let proof = continuityProofs[id], !proof.currentIsTerminal else { return false }
+                    return proof.file == agent.identity.file && proof.headerDigest == agent.identity.headerDigest &&
+                        proof.stamp.file == proof.file && proof.stamp.headerDigest == proof.headerDigest &&
+                        proof.precedingStartKey == agent.lastStartKey && proof.currentStartKey == task.startKey
+                } ?? false
                 if !task.startKey.isEmpty, task.startKey.utf8.count <= 512,
                    agents[id]?.finishedStartKeys.contains(task.startKey) != true,
-                   agents[id]?.historyOverflow != true,
+                   (agents[id]?.historyOverflow != true || transition),
                    agents[id]?.lastStartKey != task.startKey {
                     agents[id]?.lastStartKey = task.startKey
                     agents[id]?.lastStartFinished = false
@@ -310,7 +318,19 @@ struct CodexAgentRetention {
             for (rawID, evidence) in terminalEvidence {
                 guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
                       let agent = agents[id], !agent.lastStartKey.isEmpty,
-                      evidence.file == agent.identity.file, evidence.startKey == agent.lastStartKey else { continue }
+                      evidence.file == agent.identity.file else { continue }
+                let transition: Bool
+                if let proof = continuityProofs[id], proof.currentIsTerminal,
+                   let activity = terminalActivities[id] {
+                    transition = proof.file == agent.identity.file && proof.headerDigest == agent.identity.headerDigest &&
+                        proof.stamp.file == proof.file && proof.stamp.headerDigest == proof.headerDigest &&
+                        proof.precedingStartKey == agent.lastStartKey && proof.currentStartKey == evidence.startKey &&
+                        activity.file == proof.file && activity.startKey == proof.currentStartKey &&
+                        activity.headerDigest == proof.headerDigest
+                } else {
+                    transition = false
+                }
+                guard evidence.startKey == agent.lastStartKey || transition else { continue }
                 if let visible = taskByID[id], visible.isActive || visible.isWaiting { continue }
                 if let observation = terminalActivities[id] {
                     guard observation.file == evidence.file, observation.startKey == evidence.startKey,
@@ -318,15 +338,21 @@ struct CodexAgentRetention {
                 } else {
                     guard currentNodes[id]?.identity == agent.identity else { continue }
                 }
-                if !agent.finishedStartKeys.contains(evidence.startKey) {
-                    if agent.finishedStartKeys.count < 128 {
-                        agents[id]?.finishedStartKeys.append(evidence.startKey)
+                var finished = agent.finishedStartKeys
+                var overflow = agent.historyOverflow
+                for key in transition ? [agent.lastStartKey, evidence.startKey] : [evidence.startKey] {
+                    guard !finished.contains(key) else { continue }
+                    if finished.count < 128 {
+                        finished.append(key)
                     } else {
                         // Never resurrect evicted historical starts. Further
                         // starts require independent continuity evidence.
-                        agents[id]?.historyOverflow = true
+                        overflow = true
                     }
                 }
+                agents[id]?.finishedStartKeys = finished
+                agents[id]?.historyOverflow = overflow
+                agents[id]?.lastStartKey = evidence.startKey
                 agents[id]?.lastStartFinished = true
             }
             // A parent may finish before its group has acquired a retained

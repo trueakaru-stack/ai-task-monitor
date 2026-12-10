@@ -342,23 +342,19 @@ jobs:
           set -euo pipefail
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; import Darwin; guard let root = ProcessInfo.processInfo.environment["AITM_SYNTHETIC_TEST_ROOT"], let suppliedTemp = ProcessInfo.processInfo.environment["TMPDIR"], let denied = ProcessInfo.processInfo.environment["AITM_CI_DENIED_FILE"] else { exit(1) }; let base = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path; let envPath = URL(fileURLWithPath: suppliedTemp, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path; guard envPath == base, URL(fileURLWithPath: base).lastPathComponent == "temp" else { exit(2) }; let fd = denied.withCString { open($0, O_RDONLY | O_CLOEXEC | O_NOFOLLOW) }; if fd >= 0 { close(fd); exit(3) }; guard errno == EACCES || errno == EPERM else { exit(4) }; let foundation = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path; print("Verified synthetic root and denied profile; Foundation temp inside root: \(foundation == base || foundation.hasPrefix(base + "/"))")'
       - name: Verify agent lifecycle and grouping
-        id: lifecycle
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
-        continue-on-error: true
         shell: bash
         run: |
-          set -uo pipefail
-          failed=0
+          set -euo pipefail
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
-          for suite in CodexAgentReaderProofTests CodexAgentRetentionTests CodexRetainedProjectionTests CodexTerminalGuardTests CodexBackgroundReadTests CodexTaskGroupingTests CodexGroupingVisualTests; do
+          for suite in CodexAppendFingerprintTests CodexAgentReaderProofTests CodexAgentRetentionTests CodexRetainedProjectionTests CodexTerminalGuardTests CodexBackgroundReadTests CodexTaskGroupingTests CodexGroupingVisualTests; do
             log="$AITM_TEST_TASK_ROOT/$suite.log"
-            if ! AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$suite" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"; then failed=1; continue; fi
-            if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log" || ! grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$log"; then failed=1; fi
+            AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$suite" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
+            if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo "Unexpected skipped test: $suite"; exit 1; fi
+            grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$log"
           done
-          exit "$failed"
       - name: Capture existing native windows
         id: native
-        continue-on-error: true
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         shell: bash
         run: |
@@ -368,7 +364,7 @@ jobs:
           if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo 'Native window capture was skipped.' >&2; exit 1; fi
           grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
       - name: Save count visual evidence
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.native.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: agent-count-native-${{ matrix.runner }}
@@ -377,12 +373,6 @@ jobs:
             ${{ runner.temp }}/aitm-card-tests.*/*.log
           if-no-files-found: error
           retention-days: 7
-      - name: Report verification result
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          test "${{ steps.lifecycle.outcome }}" = success
-          test "${{ steps.native.outcome }}" = success
       - name: Verify control files after the job
         if: ${{ always() && !cancelled() }}
         shell: bash
