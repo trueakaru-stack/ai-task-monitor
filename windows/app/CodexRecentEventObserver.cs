@@ -36,6 +36,16 @@ namespace AITaskMonitor.CodexObservation
         public long CheckCount { get; internal set; }
     }
 
+    public sealed class LifecyclePrefixSnapshot
+    {
+        public bool Ready { get; internal set; }
+        public bool Invalid { get; internal set; }
+        public string Digest { get; internal set; }
+        public long BytesScanned { get; internal set; }
+        public long ValidatedLength { get; internal set; }
+        public long ValidatedWriteTicks { get; internal set; }
+    }
+
     // All filesystem access and JSON decoding happen on a single worker.
     // The caller remains responsible for validating discovery, handling source
     // uncertainty and deciding which card to show.
@@ -58,6 +68,7 @@ namespace AITaskMonitor.CodexObservation
         private readonly string root;
         private readonly WaitHandle fixtureGate;
         private readonly CodexLongLifecycleReader longReader;
+        private readonly CodexLifecyclePrefixReader prefixReader;
         private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
         private Task worker;
         private bool disposed;
@@ -101,11 +112,19 @@ namespace AITaskMonitor.CodexObservation
             root = Path.GetFullPath(sessionsDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             this.fixtureGate = fixtureGate;
             longReader = new CodexLongLifecycleReader(root, fixtureGate);
+            prefixReader = new CodexLifecyclePrefixReader(root, fixtureGate);
         }
 
         public LongLifecycleSnapshot LongLifecycle(string threadId, string path, string identity)
         {
             return longReader.Snapshot(threadId, path, identity);
+        }
+
+        public LifecyclePrefixSnapshot LifecyclePrefix(string threadId, string path, string identity,
+                                                       long prefixLength, long expectedLength, long expectedWriteTicks,
+                                                       bool allowGrowth)
+        {
+            return prefixReader.Snapshot(threadId, path, identity, prefixLength, expectedLength, expectedWriteTicks, allowGrowth);
         }
 
         public RecentEventSnapshot Snapshot(string threadId, string journalPath)
@@ -454,7 +473,7 @@ namespace AITaskMonitor.CodexObservation
             return after;
         }
 
-        public void Dispose() { lock (gate) { disposed = true; entries.Clear(); } longReader.Dispose(); }
+        public void Dispose() { lock (gate) { disposed = true; entries.Clear(); } longReader.Dispose(); prefixReader.Dispose(); }
 
         // The rollout reader uses this same strict parser before trusting a
         // parent relationship. Duplicate keys make identity ambiguous.
@@ -468,6 +487,7 @@ namespace AITaskMonitor.CodexObservation
         {
             return CaptureMatchingHeaderIdentity(journalPath, threadId, null);
         }
+
 
         // Diagnostic events must not use an ambiguous JSON object: standard
         // deserializers can silently choose one of several duplicate keys.
@@ -636,6 +656,183 @@ namespace AITaskMonitor.CodexObservation
                 throw new FormatException();
             }
         }
+    }
+
+    // A single fair worker compares complete observed prefixes without ever
+    // copying journal contents to the UI or rereading them on every poll.
+    internal sealed class CodexLifecyclePrefixReader : IDisposable
+    {
+        private const int BlockBytes = 1048576;
+        private const int MaximumEntries = 128;
+        private const long MaximumPrefix = 128L * 1024 * 1024;
+        private const int IdleSeconds = 30;
+        private readonly object gate = new object();
+        private readonly string root;
+        private readonly WaitHandle fixtureGate;
+        private readonly ManualResetEvent stopped = new ManualResetEvent(false);
+        private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
+        private Task worker;
+        private bool disposed;
+        private long generation;
+        private string lastVisited = "";
+
+        private sealed class Entry
+        {
+            public string Id, Path, Identity;
+            public long PrefixLength, ExpectedLength, ExpectedTicks, Generation, Requested, Scanned;
+            public bool AllowGrowth, Invalid;
+            public Cursor Cursor;
+            public string Digest;
+        }
+
+        private sealed class Cursor
+        {
+            public long Position, LastLength, LastWrite;
+            public bool Verifying;
+            public byte[] Header, EndAnchor, FirstHash = new byte[32], VerifyHash = new byte[32];
+        }
+
+        public CodexLifecyclePrefixReader(string root, WaitHandle fixtureGate)
+        {
+            this.root = root;
+            this.fixtureGate = fixtureGate;
+        }
+
+        public LifecyclePrefixSnapshot Snapshot(string id, string path, string identity, long prefixLength,
+                                                long expectedLength, long expectedTicks, bool allowGrowth)
+        {
+            string normalized;
+            if (!CodexRecentEventObserver.ValidId(id, 128, false) || String.IsNullOrEmpty(identity) ||
+                prefixLength <= 0 || prefixLength > expectedLength || prefixLength > MaximumPrefix || expectedTicks <= 0)
+                return new LifecyclePrefixSnapshot { Invalid = true };
+            try {
+                normalized = Path.GetFullPath(path);
+                if (!normalized.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    !normalized.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)) return new LifecyclePrefixSnapshot { Invalid = true };
+            } catch { return new LifecyclePrefixSnapshot { Invalid = true }; }
+            lock (gate)
+            {
+                if (disposed) return new LifecyclePrefixSnapshot { Invalid = true };
+                Entry entry;
+                if (!entries.TryGetValue(id, out entry) || !String.Equals(entry.Path, normalized, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(entry.Identity, identity, StringComparison.Ordinal) || entry.PrefixLength != prefixLength ||
+                    entry.ExpectedLength != expectedLength || entry.ExpectedTicks != expectedTicks || entry.AllowGrowth != allowGrowth)
+                {
+                    if (!entries.ContainsKey(id) && entries.Count >= MaximumEntries)
+                    {
+                        string oldest = null; long requested = Int64.MaxValue;
+                        foreach (KeyValuePair<string, Entry> item in entries)
+                            if ((item.Value.Digest != null || item.Value.Invalid) && item.Value.Requested < requested)
+                            { oldest = item.Key; requested = item.Value.Requested; }
+                        if (oldest == null) return new LifecyclePrefixSnapshot { Invalid = true };
+                        entries.Remove(oldest);
+                    }
+                    entry = new Entry { Id=id, Path=normalized, Identity=identity, PrefixLength=prefixLength,
+                        ExpectedLength=expectedLength, ExpectedTicks=expectedTicks, AllowGrowth=allowGrowth, Generation=++generation };
+                    entries[id] = entry;
+                }
+                entry.Requested = Stopwatch.GetTimestamp();
+                if (entry.Digest == null && !entry.Invalid && (worker == null || worker.IsCompleted))
+                    worker = Task.Factory.StartNew(Work, CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                return new LifecyclePrefixSnapshot { Ready=entry.Digest != null, Invalid=entry.Invalid,
+                    Digest=entry.Digest, BytesScanned=entry.Scanned,
+                    ValidatedLength=entry.Digest != null && entry.Cursor != null ? entry.Cursor.LastLength : -1,
+                    ValidatedWriteTicks=entry.Digest != null && entry.Cursor != null ? DateTime.FromFileTimeUtc(entry.Cursor.LastWrite).Ticks : 0 };
+            }
+        }
+
+        private void Work()
+        {
+            while (true)
+            {
+                Entry selected;
+                lock (gate)
+                {
+                    if (disposed) return;
+                    long cutoff = Stopwatch.GetTimestamp() - IdleSeconds * Stopwatch.Frequency;
+                    foreach (string id in new List<string>(entries.Keys)) if (entries[id].Requested < cutoff) entries.Remove(id);
+                    List<string> pending = new List<string>();
+                    foreach (KeyValuePair<string, Entry> item in entries)
+                        if (!item.Value.Invalid && item.Value.Digest == null) pending.Add(item.Key);
+                    if (pending.Count == 0) { worker = null; return; }
+                    pending.Sort(StringComparer.Ordinal);
+                    int next = pending.FindIndex(delegate(string id) { return StringComparer.Ordinal.Compare(id, lastVisited) > 0; });
+                    if (next < 0) next = 0;
+                    lastVisited = pending[next]; selected = entries[lastVisited];
+                }
+                if (fixtureGate != null && WaitHandle.WaitAny(new WaitHandle[] { fixtureGate, stopped }) != 0) return;
+                Cursor cursor = selected.Cursor;
+                string digest = null; bool invalid = false;
+                try { digest = Advance(selected, ref cursor); }
+                catch { invalid = true; cursor = null; }
+                lock (gate)
+                {
+                    Entry current;
+                    if (!disposed && entries.TryGetValue(selected.Id, out current) && current.Generation == selected.Generation)
+                    {
+                        current.Cursor = cursor;
+                        current.Scanned = cursor == null ? 0 : (cursor.Verifying ? current.PrefixLength + cursor.Position : cursor.Position);
+                        current.Invalid = invalid;
+                        current.Digest = digest;
+                    }
+                }
+                if (stopped.WaitOne(15)) return;
+            }
+        }
+
+        private static string Advance(Entry entry, ref Cursor cursor)
+        {
+            using (SafeFileHandle handle = CodexRecentEventObserver.OpenRead(entry.Path))
+            using (FileStream file = new FileStream(handle, FileAccess.Read, 4096, false))
+            {
+                CodexRecentEventObserver.FileIdentity before = CodexRecentEventObserver.Identify(handle, entry.Path);
+                byte[] header = CodexRecentEventObserver.ReadHeader(file, entry.Id);
+                if (!String.Equals(CodexRecentEventObserver.MakeIdentityToken(before, header), entry.Identity, StringComparison.Ordinal))
+                    throw new IOException("Lifecycle source identity changed.");
+                long ticks = DateTime.FromFileTimeUtc(before.WriteStamp).Ticks;
+                if (cursor == null)
+                {
+                    if (before.Length != entry.ExpectedLength || ticks != entry.ExpectedTicks) throw new IOException("Lifecycle source version changed.");
+                    cursor = new Cursor { Header=header, EndAnchor=CodexRecentEventObserver.ReadAnchor(file, entry.PrefixLength),
+                        LastLength=before.Length, LastWrite=before.WriteStamp };
+                }
+                else if (before.Length < cursor.LastLength || before.WriteStamp < cursor.LastWrite ||
+                         (before.Length == cursor.LastLength && before.WriteStamp != cursor.LastWrite) ||
+                         !CodexRecentEventObserver.Same(cursor.Header, header) ||
+                         !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, entry.PrefixLength)))
+                    throw new IOException("Lifecycle source prefix changed.");
+                if (!entry.AllowGrowth && (before.Length != entry.ExpectedLength || ticks != entry.ExpectedTicks))
+                    throw new IOException("Lifecycle source version changed.");
+                int count = (int)Math.Min(entry.PrefixLength - cursor.Position, BlockBytes);
+                if (count <= 0) throw new IOException("Invalid lifecycle proof position.");
+                byte[] block = new byte[count]; file.Seek(cursor.Position, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, block);
+                byte[] check = new byte[count]; file.Seek(cursor.Position, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, check);
+                if (!CodexRecentEventObserver.Same(block, check)) throw new IOException("Lifecycle source changed during read.");
+                if (cursor.Verifying) cursor.VerifyHash = FoldHash(cursor.VerifyHash, block);
+                else cursor.FirstHash = FoldHash(cursor.FirstHash, block);
+                cursor.Position += count;
+                CodexRecentEventObserver.FileIdentity after = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                if ((!entry.AllowGrowth && (after.Length != before.Length || after.WriteStamp != before.WriteStamp)) ||
+                    !CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
+                    !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, entry.PrefixLength)))
+                    throw new IOException("Lifecycle source changed during proof.");
+                cursor.LastLength = after.Length; cursor.LastWrite = after.WriteStamp;
+                if (cursor.Position < entry.PrefixLength) return null;
+                if (!cursor.Verifying) { cursor.Verifying = true; cursor.Position = 0; return null; }
+                if (!CodexRecentEventObserver.Same(cursor.FirstHash, cursor.VerifyHash)) throw new IOException("Lifecycle source prefix changed.");
+                return BitConverter.ToString(cursor.FirstHash).Replace("-", "");
+            }
+        }
+
+        private static byte[] FoldHash(byte[] prior, byte[] block)
+        {
+            byte[] combined = new byte[prior.Length + block.Length];
+            Buffer.BlockCopy(prior, 0, combined, 0, prior.Length);
+            Buffer.BlockCopy(block, 0, combined, prior.Length, block.Length);
+            using (var hash = System.Security.Cryptography.SHA256.Create()) return hash.ComputeHash(combined);
+        }
+
+        public void Dispose() { lock (gate) { disposed = true; entries.Clear(); } stopped.Set(); }
     }
 
     // Cold sessions can have an in-progress turn whose start is well outside

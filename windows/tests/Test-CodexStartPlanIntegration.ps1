@@ -57,7 +57,10 @@ $view=Source-Snapshot
 Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].Active -and $view.Tasks[0].StartKey -ceq 'turn:root-turn-1') 'Another turn completion stopped the current task.'
 Event $childPath 'task_complete' 'assistant-turn-1'
 $view=Source-Snapshot
-Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].RelatedAgentCount -eq 1 -and (Related-AgentCountAtStep $view.Tasks[0])) 'An idle but unclosed assistant was removed from the active step.'
+Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].RelatedAgentCount -eq 1 -and (Related-AgentCountAtStep $view.Tasks[0])) 'An unverified assistant ending changed the count.'
+$ticks[$child]=[Diagnostics.Stopwatch]::GetTimestamp()
+$view=Source-Snapshot
+Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].Active -and [int](Prop $view.Tasks[0] 'RelatedAgentCount' 0) -eq 0) 'A verified assistant ending did not remove its working count.'
 Event $parentPath 'task_complete' 'root-turn-1'
 $null=Source-Snapshot
 $ticks[$parent]=[Diagnostics.Stopwatch]::GetTimestamp()
@@ -66,7 +69,16 @@ Require (@($view.Tasks).Count -eq 0) 'A completed parent was revived by its open
 Event $parentPath 'task_started' 'root-turn-2'
 Plan $parentPath @(@{step='New work';status='in_progress'})
 $view=Source-Snapshot
-Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].Active -and $view.Tasks[0].StartKey -ceq 'turn:root-turn-2' -and $view.Tasks[0].PlanConfirmed -and (Related-AgentCountAtStep $view.Tasks[0])) 'A new turn was hidden by the preceding completion.'
+Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].Active -and $view.Tasks[0].StartKey -ceq 'turn:root-turn-2' -and $view.Tasks[0].PlanConfirmed) 'A new root turn was hidden by the preceding completion.'
+Require ([int](Prop $view.Tasks[0] 'RelatedAgentCount' 0) -eq 0 -and -not (Related-AgentCountAtStep $view.Tasks[0])) 'The completed assistant reappeared in a new root turn.'
+Event $childPath 'task_started' 'assistant-turn-2'
+$view=Source-Snapshot
+Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].Active -and $view.Tasks[0].RelatedAgentCount -eq 1 -and (Related-AgentCountAtStep $view.Tasks[0])) 'The restarted assistant did not return to the active step.'
+Event $childPath 'task_complete' 'assistant-turn-2'
+$null=Source-Snapshot
+$ticks[$child]=[Diagnostics.Stopwatch]::GetTimestamp()
+$view=Source-Snapshot
+Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].Active -and [int](Prop $view.Tasks[0] 'RelatedAgentCount' 0) -eq 0) 'The second verified assistant ending did not remove its working count.'
 $edge.EdgeStatus='closed';$view=Source-Snapshot
 Require (@($view.Tasks).Count -eq 1 -and $view.Tasks[0].Active -and [int](Prop $view.Tasks[0] 'RelatedAgentCount' 0) -eq 0) 'Explicit assistant closure did not update the count.'
 Event $parentPath 'task_started' 'root-turn-3'
@@ -78,15 +90,21 @@ $edge.EdgeStatus='open';$script:lastCodexTasks=@();$script:codexObservedStarts=@
 $ticks[$parent]=[Diagnostics.Stopwatch]::GetTimestamp()
 $null=Source-Snapshot
 $ticks[$parent]=[Diagnostics.Stopwatch]::GetTimestamp()
+$ticks[$child]=[Diagnostics.Stopwatch]::GetTimestamp()
 $cold=Source-Snapshot
 Require (@($cold.Tasks).Count -eq 0) 'A cold-start completed parent was revived by its open assistant.'
 Event $parentPath 'task_started' 'root-turn-4'
 Plan $parentPath @(@{step='Latest work';status='in_progress'})
 $coldRestart=Source-Snapshot
-Require (@($coldRestart.Tasks).Count -eq 1 -and $coldRestart.Tasks[0].Active -and $coldRestart.Tasks[0].StartKey -ceq 'turn:root-turn-4' -and $coldRestart.Tasks[0].RelatedAgentCount -eq 1) 'A new turn after a cold-start completion was hidden.'
+Require (@($coldRestart.Tasks).Count -eq 1 -and $coldRestart.Tasks[0].Active -and $coldRestart.Tasks[0].StartKey -ceq 'turn:root-turn-4') 'A new root turn after a cold-start completion was hidden.'
+Require ([int](Prop $coldRestart.Tasks[0] 'RelatedAgentCount' 0) -eq 0) 'An already completed assistant was counted after cold-start recovery.'
 Event $parentPath 'task_complete' 'root-turn-3'
 $wrongEnd=Source-Snapshot
 Require (@($wrongEnd.Tasks).Count -eq 1 -and $wrongEnd.Tasks[0].Active -and $wrongEnd.Tasks[0].StartKey -ceq 'turn:root-turn-4') 'An old completion hid the new active turn after cold start.'
+Event $childPath 'task_started' 'assistant-turn-3'
+$restartedAssistant=Source-Snapshot
+Require (@($restartedAssistant.Tasks).Count -eq 1 -and $restartedAssistant.Tasks[0].Active -and
+ [int](Prop $restartedAssistant.Tasks[0] 'RelatedAgentCount' 0) -eq 1 -and (Related-AgentCountAtStep $restartedAssistant.Tasks[0])) 'A restarted assistant was not counted after cold-start recovery.'
 $edge.EdgeStatus='closed';$closed=Source-Snapshot
 Require (@($closed.Tasks).Count -eq 1 -and $closed.Tasks[0].Active -and [int](Prop $closed.Tasks[0] 'RelatedAgentCount' 0) -eq 0) 'Explicit assistant closure failed after cold-start recovery.'
 Write-Output 'Synthetic source pipeline: start, plan, assistant, finish, restart, cold-start completion, explicit close and incomplete plan passed.'

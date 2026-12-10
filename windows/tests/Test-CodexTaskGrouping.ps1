@@ -20,7 +20,8 @@ function Task([string]$id,[string]$title,[bool]$active=$false,[string]$provider=
 }
 $p='10000000-0000-0000-0000-000000000001';$c1='10000000-0000-0000-0000-000000000002';$c2='10000000-0000-0000-0000-000000000003'
 $grand='10000000-0000-0000-0000-000000000004';$done='10000000-0000-0000-0000-000000000005'
-$parent=Task $p 'Parent' $true;$first=Task $c1 'First';$second=Task $c2 'Second';$nested=Task $grand 'Nested';$finished=Task $done 'Finished'
+$parent=Task $p 'Parent' $true;$first=Task $c1 'First' $true;$second=Task $c2 'Second';$nested=Task $grand 'Nested' $true;$finished=Task $done 'Finished'
+$second|Add-Member NoteProperty AgentLastKnownActive $true
 $finished|Add-Member NoteProperty AgentClosed $true
 $links=@{};$links[$p]=[PSCustomObject]@{IsRoot=$true};$links[$c1]=[PSCustomObject]@{ParentThreadId=$p};$links[$c2]=[PSCustomObject]@{ParentThreadId=$p};$links[$grand]=[PSCustomObject]@{ParentThreadId=$c1};$links[$done]=[PSCustomObject]@{ParentThreadId=$c1}
 $titles=@{};$titles[$p]='Parent'
@@ -35,7 +36,10 @@ $workingOnly=@(Group-CodexTasks @($activeOrphan) $links $titles)
 Require ($workingOnly.Count -eq 1 -and $workingOnly[0].Id -ceq $idleRoot -and $workingOnly[0].RelatedAgentCount -eq 1) 'A working assistant disappeared while its parent was temporarily unavailable.'
 $pausedOrphan=Task $idleAgent 'Paused assistant';$pausedOrphan.Paused=$true
 $pausedOnly=@(Group-CodexTasks @($pausedOrphan) $links $titles)
-Require ($pausedOnly.Count -eq 1 -and $pausedOnly[0].Id -ceq $idleRoot) 'A paused assistant lost its parent card when the root was temporarily unavailable.'
+Require ($pausedOnly.Count -eq 1 -and $pausedOnly[0].Id -ceq $idleRoot -and $pausedOnly[0].RelatedAgentCount -eq 0) 'A paused assistant hid its parent or appeared as working.'
+$unpausedOrphan=$pausedOrphan.PSObject.Copy();$unpausedOrphan.Paused=$false;$unpausedOrphan.Active=$true
+$unpausedOnly=@(Group-CodexTasks @($unpausedOrphan) $links $titles)
+Require ($unpausedOnly.Count -eq 1 -and $unpausedOnly[0].Id -ceq $idleRoot -and $unpausedOnly[0].RelatedAgentCount -eq 1) 'An unpaused running assistant did not recover its parent and count.'
 $missingRealTitle=@(Group-CodexTasks @($activeOrphan) $links @{})
 Require ($missingRealTitle.Count -eq 0) 'An unnamed missing parent was replaced by a generic task card.'
 $activeGeneric=Task $idleRoot 'Generic task' $true;$activeGeneric.TitleGenerated=$true
@@ -55,6 +59,20 @@ foreach($ordered in @(@($parent,$first,$second,$nested,$finished,$second),@($sec
   $grouped[0].Progress -eq 55 -and $grouped[0].PlanConfirmed -and @($grouped[0].Steps).Count -eq 1 -and
   @($grouped[0].RelatedAgents).Count -eq 3) 'Grouping changed parent data or discarded its related agent records.'
 }
+$script:resolvedLanguage='en'
+$countLinks=@{};$countLinks[$p]=[PSCustomObject]@{IsRoot=$true};$countInputs=@($parent)
+for($index=0;$index -lt 24;$index++){
+ $countId='30000000-0000-0000-0000-{0:D12}' -f $index
+ $countLinks[$countId]=[PSCustomObject]@{ParentThreadId=$p};$countInputs+=@(Task $countId ('Agent '+$index))
+}
+foreach($expectedCount in @(0,1,2,24,1,0)){
+ for($index=1;$index -lt $countInputs.Count;$index++){$countInputs[$index].Active=($index -le $expectedCount)}
+ $countCard=@(Group-CodexTasks $countInputs $countLinks $titles)
+ Require ($countCard.Count -eq 1 -and [int](Prop $countCard[0] 'RelatedAgentCount' 0) -eq $expectedCount) 'Changing the number of running agents produced the wrong group count.'
+ $suffix=Localized-TaskTitle $countCard[0] -SuffixOnly
+ if($expectedCount -eq 0){Require (-not $suffix -and -not (Related-AgentActionText $countCard[0])) 'A zero agent count produced a visible label.'}
+ else{Require ($suffix -match ('\('+ $expectedCount+' agents?\)') -and (Related-AgentCountAtStep $countCard[0])) 'A running agent count lost its label or active-step placement.'}
+}
 $genericParent=$parent.PSObject.Copy();$genericParent.Title='Generic task';$genericParent.TitleGenerated=$true
 $resolvedTitle=@(Group-CodexTasks @($genericParent,$first) $links $titles)
 Require ($resolvedTitle.Count -eq 1 -and $resolvedTitle[0].Title -ceq 'Parent' -and -not $resolvedTitle[0].TitleGenerated) 'The verified parent title was lost during grouping.'
@@ -68,8 +86,27 @@ $differentIdentity=[PSCustomObject]@{Id=$p;Title='Generic task';TitleGenerated=$
 Preserve-CodexTitle $differentIdentity $known
 Require ($differentIdentity.TitleGenerated -and $differentIdentity.Title -ceq 'Generic task') 'A title crossed a changed source identity.'
 $through='10000000-0000-0000-0000-000000000006';$links[$through]=[PSCustomObject]@{ParentThreadId=$done}
-$throughCompleted=@(Group-CodexTasks @($parent,$first,$finished,(Task $through 'Descendant')) $links $titles)
+$throughCompleted=@(Group-CodexTasks @($parent,$first,$finished,(Task $through 'Descendant' $true)) $links $titles)
 Require ($throughCompleted.Count -eq 1 -and $throughCompleted[0].RelatedAgentCount -eq 2) 'A completed intermediate agent hid its observed descendant or was counted itself.'
+$idleIntermediate=$first.PSObject.Copy();$idleIntermediate.Active=$false;$idleIntermediate|Add-Member NoteProperty AgentTurnInactive $true
+$workingGrandchild=Task $grand 'Working grandchild' $true
+$idleChain=@(Group-CodexTasks @($parent,$idleIntermediate,$workingGrandchild) $links $titles)
+Require ($idleChain.Count -eq 1 -and $idleChain[0].Id -ceq $p -and $idleChain[0].RelatedAgentCount -eq 1 -and
+ @($idleChain[0].RelatedAgentIds).Count -eq 1 -and $idleChain[0].RelatedAgentIds[0] -ceq $grand) 'An idle intermediate was counted or detached its working grandchild.'
+$withoutWorking=@(Group-CodexTasks @($parent,$idleIntermediate) $links $titles)
+Require ($withoutWorking.Count -eq 1 -and $withoutWorking[0].Id -ceq $p -and $withoutWorking[0].RelatedAgentCount -eq 0 -and
+ @($withoutWorking[0].RelatedAgents).Count -eq 0) 'An idle assistant remained in its active parent count or appeared separately.'
+$orphanIdle=@(Group-CodexTasks @($idleIntermediate) $links $titles)
+Require ($orphanIdle.Count -eq 0) 'An idle child created a synthetic parent when the parent was absent.'
+$orphanActiveDescendant=@(Group-CodexTasks @($idleIntermediate,$workingGrandchild) $links $titles)
+Require ($orphanActiveDescendant.Count -eq 1 -and $orphanActiveDescendant[0].Id -ceq $p -and
+ $orphanActiveDescendant[0].RelatedAgentCount -eq 1 -and $orphanActiveDescendant[0].RelatedAgentIds[0] -ceq $grand) 'An active descendant lost its missing root through an idle intermediate.'
+$retainedWorking=$workingGrandchild.PSObject.Copy();$retainedWorking.Active=$false;$retainedWorking|Add-Member NoteProperty AgentLastKnownActive $true
+$partialOrphan=@(Group-CodexTasks @($idleIntermediate,$retainedWorking) $links $titles)
+Require ($partialOrphan.Count -eq 1 -and $partialOrphan[0].Id -ceq $p -and $partialOrphan[0].RelatedAgentCount -eq 1) 'A previously working descendant disappeared during a temporary source failure.'
+$newerStart=$idleIntermediate.PSObject.Copy();$newerStart.Active=$true
+$recoveredAssistant=@(Group-CodexTasks @($parent,$newerStart) $links $titles)
+Require ($recoveredAssistant.Count -eq 1 -and $recoveredAssistant[0].RelatedAgentCount -eq 1) 'A newer active assistant was hidden by a stale idle marker.'
 $script:taskPriority=@{};$script:taskPriorityCounter=0;$script:monitorStartedUtc=[DateTime]::UtcNow.AddMinutes(-1)
 $other=Task '90000000-0000-0000-0000-000000000001' 'Other task' $true
 $selected=Prioritize-Tasks @($other,$grouped[0]) @($first,$other) $c1
@@ -125,10 +162,11 @@ Require ((Related-AgentActivity $unknownAction $false) -ceq '') 'An unknown agen
 $activeAgent=Task $c1 'Active agent' $true
 $pausedAgent=Task $c2 'Paused agent';$pausedAgent.Paused=$true;$pausedAgent.Status='paused'
 $mixedKnown=@(Group-CodexTasks @($parent,$activeAgent,$pausedAgent) $links $titles)
-Require ($mixedKnown.Count -eq 1 -and $mixedKnown[0].RelatedAgentCount -eq 2 -and -not $mixedKnown[0].RelatedAgentsUnconfirmed) 'A confirmed paused agent was marked unconfirmed.'
+Require ($mixedKnown.Count -eq 1 -and $mixedKnown[0].RelatedAgentCount -eq 1 -and -not $mixedKnown[0].RelatedAgentsUnconfirmed) 'A paused agent was counted or a running agent was marked unconfirmed.'
 $mixedMissingParent=@(Group-CodexTasks @($activeAgent,$pausedAgent) $links $titles)
-Require ($mixedMissingParent.Count -eq 1 -and -not $mixedMissingParent[0].Active -and -not $mixedMissingParent[0].RelatedAgentsUnconfirmed) 'An unknown parent made confirmed agent statuses unconfirmed.'
-$mixedUnknown=@(Group-CodexTasks @($parent,$activeAgent,$pausedAgent,$nested) $links $titles)
+Require ($mixedMissingParent.Count -eq 1 -and $mixedMissingParent[0].RelatedAgentCount -eq 1 -and -not $mixedMissingParent[0].Active -and -not $mixedMissingParent[0].RelatedAgentsUnconfirmed) 'An unknown parent or paused agent changed the working count.'
+$unknownNested=$nested.PSObject.Copy();$unknownNested.Active=$false;$unknownNested|Add-Member NoteProperty AgentLastKnownActive $true
+$mixedUnknown=@(Group-CodexTasks @($parent,$activeAgent,$pausedAgent,$unknownNested) $links $titles)
 Require ($mixedUnknown.Count -eq 1 -and $mixedUnknown[0].RelatedAgentsUnconfirmed) 'An actually unknown agent did not mark the group unconfirmed.'
 $script:resolvedLanguage='en'
 Require ((Localized-TaskTitle $grouped[0]) -ceq 'Parent (3 agents)' -and (Related-AgentStatus $grouped[0]) -ceq '') 'The English count or agent status is incorrect.'
@@ -165,7 +203,7 @@ $guardian=@(Group-CodexTasks @($activeAgent,$nested) $links $guardianTitles)
 Require ($guardian.Count -eq 0) 'An internal Guardian title produced a generic task card.'
 $otherParent='20000000-0000-0000-0000-000000000001';$otherChild='20000000-0000-0000-0000-000000000002'
 $links[$otherParent]=[PSCustomObject]@{IsRoot=$true};$links[$otherChild]=[PSCustomObject]@{ParentThreadId=$otherParent};$titles[$otherParent]='Parent'
-$different=@(Group-CodexTasks @($parent,$first,(Task $otherParent 'Parent' $true),(Task $otherChild 'Other')) $links $titles)
+$different=@(Group-CodexTasks @($parent,$first,(Task $otherParent 'Parent' $true),(Task $otherChild 'Other' $true)) $links $titles)
 Require ($different.Count -eq 2 -and @($different|Where-Object RelatedAgentCount -eq 1).Count -eq 2) 'Unrelated parents were merged by matching title.'
 $cloud=Task $p 'Cloud title' $false 'codex' 'Codex Cloud';$claude=Task $p 'Claude title' $false 'claude' 'Claude Code'
 $isolated=@(Group-CodexTasks @($parent,$first,$cloud,$claude) $links $titles)
@@ -210,7 +248,7 @@ $stressTasks=New-Object 'Collections.Generic.List[object]';$stressLinks=@{};$str
 for($i=0;$i -lt 128;$i++){
  $root='40000000-0000-0000-0000-{0:D12}' -f $i;$stressTasks.Add((Task $root 'Parent' $true));$stressTitles[$root]='Parent'
  $stressLinks[$root]=[PSCustomObject]@{IsRoot=$true}
- for($j=0;$j -lt 3;$j++){$id='50000000-0000-0000-0000-{0:D12}' -f ($i*3+$j);$stressTasks.Add((Task $id 'Child'));$stressLinks[$id]=[PSCustomObject]@{ParentThreadId=$root}}
+ for($j=0;$j -lt 3;$j++){$id='50000000-0000-0000-0000-{0:D12}' -f ($i*3+$j);$stressTasks.Add((Task $id 'Child' $true));$stressLinks[$id]=[PSCustomObject]@{ParentThreadId=$root}}
 }
 $times=New-Object 'Collections.Generic.List[long]'
 foreach($pass in 1..5){
@@ -221,7 +259,7 @@ $max=($times|Measure-Object -Maximum).Maximum
 $chainTasks=New-Object 'Collections.Generic.List[object]';$chainLinks=@{};$chainTitles=@{};$prior=''
 for($i=0;$i -lt 257;$i++){
  $id='70000000-0000-0000-0000-{0:D12}' -f $i
- $chainTasks.Add((Task $id 'Chain'))
+ $chainTasks.Add((Task $id 'Chain' $true))
  if($prior){$chainLinks[$id]=[PSCustomObject]@{ParentThreadId=$prior}}else{$chainTitles[$id]='Chain';$chainLinks[$id]=[PSCustomObject]@{IsRoot=$true}}
  $prior=$id
 }

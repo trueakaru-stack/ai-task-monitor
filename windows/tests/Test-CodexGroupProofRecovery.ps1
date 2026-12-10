@@ -28,7 +28,7 @@ function Plan-Progress($steps,[int]$fallback){return $fallback}
 function Session-File([string]$id){return $script:fixturePaths[$id]}
 function Claude-ConnectionState {return 'disconnected'}
 function Thread-State([string]$id,[bool]$unindexed){
- return [PSCustomObject]@{State=$(if($id -ceq $script:fixtureParent -or $id -ceq $script:fixtureFreshChild){'active'}else{'completed'});HasStartMarker=$true;StartKey='turn:fixture';StartedUtc=[DateTime]::UtcNow;UpdatedUtc=[DateTime]::UtcNow}
+ return [PSCustomObject]@{State='active';HasStartMarker=$true;StartKey='turn:fixture';StartedUtc=[DateTime]::UtcNow;UpdatedUtc=[DateTime]::UtcNow}
 }
 $script:fixtureParent='10000000-0000-0000-0000-000000000001'
 $script:fixtureFreshChild=''
