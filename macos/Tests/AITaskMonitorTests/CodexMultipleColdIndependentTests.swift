@@ -10,7 +10,7 @@ final class CodexMultipleColdIndependentTests: XCTestCase {
     private let next = "019127f4-35ae-7c73-9e72-a10987654320"
 
     private func withRoot(_ body: (URL, Date, Date) throws -> Void) throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-multiple-cold-" + UUID().uuidString, isDirectory: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-multiple-cold-")
         let sessions = root.appendingPathComponent("sessions", isDirectory: true)
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

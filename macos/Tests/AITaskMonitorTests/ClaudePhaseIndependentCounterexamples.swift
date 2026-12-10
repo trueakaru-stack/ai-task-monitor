@@ -48,9 +48,7 @@ final class ClaudePhaseIndependentCounterexamples: XCTestCase {
     }
 
     private func withDirectory(_ body: (URL) throws -> Void) throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aitm-phase-independent-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try codexSyntheticDirectory(prefix: "aitm-phase-independent-")
         defer { try? FileManager.default.removeItem(at: directory) }
         try body(directory)
     }

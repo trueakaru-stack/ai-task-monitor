@@ -29,13 +29,12 @@ final class ClaudePlanOrderingCandidateTests: XCTestCase {
     }
 
     private func snapshot(_ current: [String], legacy: [String] = []) throws -> ClaudeTaskSnapshot {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-claude-plan-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-claude-plan-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let currentURL = dir.appendingPathComponent("current.jsonl")
         let legacyURL = dir.appendingPathComponent("legacy.jsonl")
-        try (current.joined(separator: "\n") + "\n").write(to: currentURL, atomically: true, encoding: .utf8)
-        try (legacy.joined(separator: "\n") + "\n").write(to: legacyURL, atomically: true, encoding: .utf8)
+        try (current.joined(separator: "\n") + "\n").writeSyntheticAtomically(to: currentURL)
+        try (legacy.joined(separator: "\n") + "\n").writeSyntheticAtomically(to: legacyURL)
         return try ClaudeTaskReader(eventFile: currentURL, legacyFile: legacyURL)
             .readSnapshot(now: start.addingTimeInterval(20), observedSince: start)
     }

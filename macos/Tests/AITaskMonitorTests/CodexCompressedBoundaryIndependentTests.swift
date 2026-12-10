@@ -7,7 +7,7 @@ final class CodexCompressedBoundaryIndependentTests: XCTestCase {
     private let thread = "019127f4-35ae-7c73-9e72-a10123456789"
 
     private func withRoot(_ body: (URL) throws -> Void) throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-compressed-boundary-" + UUID().uuidString, isDirectory: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-compressed-boundary-")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("sessions"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         var data = try JSONSerialization.data(withJSONObject: ["id": thread, "thread_name": "Synthetic"])
