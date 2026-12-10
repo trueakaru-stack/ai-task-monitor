@@ -76,9 +76,18 @@ extension CodexTaskGrouping {
             guard group.conflictIDs.isEmpty else { return false }
             return group.members.contains { member in
                 guard member.hasOpenTurn, member.currentTurnMatches,
-                      let task = confirmedChild(member), !task.isUnconfirmed else { return false }
+                      let task = confirmedChild(member), task.startKey == member.startKey,
+                      !task.isUnconfirmed else { return false }
                 return task.isActive || task.isWaiting
             }
+        }
+        func hasWorkingTurn(_ member: CodexAgentRetention.Member) -> Bool {
+            guard member.hasOpenTurn else { return false }
+            if member.currentTurnMatches, let task = confirmedChild(member), task.startKey == member.startKey,
+               !task.isUnconfirmed {
+                return !task.isWaiting
+            }
+            return !member.waiting
         }
         var roots: [String: MonitoredTask] = [:]
         var childTargets: [String: String] = [:]
@@ -135,7 +144,7 @@ extension CodexTaskGrouping {
                                        titleIsFallback: false)
             }
             var projected = parent
-            let openMembers = members.filter { $0.hasOpenTurn && !$0.waiting }
+            let openMembers = members.filter(hasWorkingTurn)
             projected.codexAgentCount = openMembers.count
             projected.codexAgentCountUnconfirmed = group.countUnconfirmed
             projected.codexAgentsUnconfirmed = openMembers.contains(where: \.statusUnconfirmed)
@@ -151,8 +160,8 @@ extension CodexTaskGrouping {
                     !matches[0].isActive && !matches[0].isWaiting &&
                     (matches[0].verifiedTitleHeaderDigest == nil || matches[0].verifiedTitleHeaderDigest == member.identity.headerDigest)
                 if current != nil || carried { childTargets[member.id] = targetID }
-                guard member.hasOpenTurn && !member.waiting else { return nil }
-                let running = member.currentTurnMatches ? current : nil
+                guard hasWorkingTurn(member) else { return nil }
+                let running = member.currentTurnMatches && current?.startKey == member.startKey ? current : nil
                 let title = member.identity.nickname ?? running?.title ?? (member.title.isEmpty ? tr("Агент", "Agent") : member.title)
                 let activity = running.map { task in
                     task.lastActivityIdentityConfirmed == true
@@ -211,9 +220,10 @@ extension CodexTaskGrouping {
                   old.lastActivityFileIdentity == group.rootIdentity.file,
                   old.verifiedTitleHeaderDigest == group.rootIdentity.headerDigest,
                   old.titleIsFallback != true, knownTitle(old.title) != nil else { continue }
-            let openMembers = members.filter { $0.hasOpenTurn && !$0.waiting }
+            let openMembers = members.filter(hasWorkingTurn)
             let details = openMembers.map { member in
-                let current = member.currentTurnMatches ? confirmedChild(member) : nil
+                let match = confirmedChild(member)
+                let current = member.currentTurnMatches && match?.startKey == member.startKey ? match : nil
                 return CodexAgentDetail(id: member.id, title: member.title.isEmpty ? tr("Агент", "Agent") : member.title,
                                         activity: member.conflict ? "" : (current?.lastKnownActivity ?? member.lastKnownActivity ?? ""),
                                         isActive: current?.isActive == true && current?.isUnconfirmed != true,

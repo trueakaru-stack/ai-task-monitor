@@ -29,6 +29,7 @@ struct CodexAgentRetention {
         let identity: CodexVerifiedAgentIdentity
         let title: String
         let lastKnownActivity: String?
+        let startKey: String
         /// A verified observation in this snapshot, not proof of a continuous lifetime.
         let current: Bool
         let currentTurnMatches: Bool
@@ -384,9 +385,14 @@ struct CodexAgentRetention {
                 }
                 let present = current.contains(agent.id) && !conflicts.contains(agent.id)
                 let task = present ? taskByID[agent.id] : nil
-                let currentTurnMatches = present && task?.startKey == agent.lastStartKey
+                // The root's proof may rotate out while the same child is
+                // independently verified. Projection checks that child's file
+                // and header separately before using this turn match.
+                let observed = taskByID[agent.id]
+                let currentTurnMatches = !agent.lastStartKey.isEmpty && !conflicts.contains(agent.id) &&
+                    !transientConflicts.contains(agent.id) && observed?.startKey == agent.lastStartKey
                 return Member(id: agent.id, parentID: agent.parentID, identity: agent.identity, title: agent.title,
-                              lastKnownActivity: agent.lastKnownActivity,
+                              lastKnownActivity: agent.lastKnownActivity, startKey: agent.lastStartKey,
                               current: present, currentTurnMatches: currentTurnMatches,
                               active: currentTurnMatches && (task?.isActive == true) && (task?.isUnconfirmed != true),
                               hasOpenTurn: !agent.lastStartKey.isEmpty && !agent.lastStartFinished,
