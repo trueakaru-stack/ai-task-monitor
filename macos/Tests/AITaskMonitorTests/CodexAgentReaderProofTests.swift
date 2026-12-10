@@ -66,16 +66,31 @@ final class CodexAgentReaderProofTests: XCTestCase {
         private let lock = NSLock()
         private var armed = false
         private var blocked = false
+        private var waiting = false
+        private var timedOut = false
         func arm() { lock.lock(); armed = true; lock.unlock() }
+        var isWaiting: Bool { lock.lock(); defer { lock.unlock() }; return waiting }
+        var didTimeOut: Bool { lock.lock(); defer { lock.unlock() }; return timedOut }
         func pause(_ id: String, target: String) {
             lock.lock()
             let shouldWait = armed && !blocked && id == target
-            if shouldWait { blocked = true }
+            if shouldWait { blocked = true; waiting = true }
             lock.unlock()
             guard shouldWait else { return }
             entered.signal()
-            _ = release.wait(timeout: .now() + 10)
+            let result = release.wait(timeout: .now() + 20)
+            lock.lock(); waiting = false; timedOut = result == .timedOut; lock.unlock()
         }
+    }
+
+    private final class RootProofProbe {
+        private let lock = NSLock()
+        private var found = false
+        func observe(_ snapshot: CodexTaskSnapshot, id: String) {
+            guard snapshot.verifiedAgentIdentities[id]?.isRoot == true else { return }
+            lock.lock(); found = true; lock.unlock()
+        }
+        var hasRoot: Bool { lock.lock(); defer { lock.unlock() }; return found }
     }
 
     private final class RevalidationGate {
@@ -204,6 +219,319 @@ final class CodexAgentReaderProofTests: XCTestCase {
         }
         XCTFail("The synthetic complete chain was never verified")
         return latest
+    }
+
+    @MainActor
+    func testColdChildIsNotPresentedAsAChatBeforeMetadataWorkerReturns() throws {
+        let (root, ids, _) = try fixture(children: 1)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try XCTUnwrap(ids.first)
+        let neighborID = "30000000-0000-0000-0000-000000000001"
+        _ = try rollout(root, id: neighborID, parent: nil, suffix: "03")
+        var index = Data()
+        for (session, title) in [(rootID, "Primary chat"), (id, ""), (neighborID, "")] {
+            index.append(try JSONSerialization.data(withJSONObject: ["id": session, "thread_name": title], options: [.sortedKeys]))
+            index.append(10)
+        }
+        try index.write(to: root.appendingPathComponent("session_index.jsonl"))
+        let gate = MetadataGate()
+        gate.arm()
+        let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { candidate in
+            gate.pause(candidate, target: id)
+        })
+        defer {
+            gate.release.signal()
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let snapshot = try reader.readSnapshot(observedSince: Date().addingTimeInterval(-60))
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success, "The synthetic metadata worker must be paused")
+        let store = TaskStore(previewTasks: [])
+        store.testSeedCodexTasks(snapshot.tasks)
+        store.testSetCompactSnapshot(snapshot)
+        store.testRefreshDisplayState()
+        XCTAssertTrue(store.tasks.contains { $0.id == rootID })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighborID }, "An unrelated untitled root must stay visible")
+        XCTAssertTrue(store.compactTasks.contains { $0.id == rootID })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == neighborID })
+        XCTAssertFalse(store.tasks.contains { $0.id == id }, "A pending child must not become a separate chat")
+        XCTAssertFalse(store.compactTasks.contains { $0.id == id }, "Compact mode must not offer the generic child card")
+        gate.release.signal()
+        reader.waitForAmbiguousObservationForTests()
+        let linked = try awaitProof(reader, id: id)
+        var retention = CodexAgentRetention()
+        let grouped = retention.observe(tasks: linked.tasks, identities: linked.verifiedAgentIdentities,
+                                        sourcePartial: linked.agentIdentityPartial)
+        let projection = CodexTaskGrouping.makeRetainedProjection(linked.tasks, groups: grouped.groups,
+            titles: linked.subagentTitles, verifiedChildren: linked.verifiedAgentIdentities)
+        XCTAssertEqual(projection.tasks.filter { $0.id == rootID }.count, 1)
+        let parent = try XCTUnwrap(projection.tasks.first { $0.id == rootID })
+        XCTAssertEqual(parent.codexAgentCount, 1)
+        XCTAssertTrue(parent.codexAgents?.contains { $0.id == id } == true)
+        XCTAssertFalse(projection.tasks.contains { $0.id == id })
+        XCTAssertTrue(projection.tasks.contains { $0.id == neighborID })
+    }
+
+    func testEarlyChildProofSurvivesRepeatedSnapshotValidation() throws {
+        let (root, ids, _) = try fixture(children: 1)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try XCTUnwrap(ids.first)
+        let gate = MetadataGate()
+        gate.arm()
+        let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { candidate in
+            gate.pause(candidate, target: id)
+        })
+        defer {
+            gate.release.signal()
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let since = Date().addingTimeInterval(-60)
+        let first = try reader.readSnapshot(observedSince: since)
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        let child = try XCTUnwrap(first.verifiedAgentIdentities[id])
+        XCTAssertFalse(child.isRoot)
+        XCTAssertEqual(child.parentID, rootID)
+        let second = try reader.readSnapshot(observedSince: since,
+            repeatingAgentProofIDs: first.selectedAgentProofIDs,
+            repeatingStandaloneChildProofIDs: first.selectedStandaloneChildProofIDs)
+        XCTAssertEqual(second.verifiedAgentIdentities[id], child)
+        XCTAssertEqual(second.revalidatingAgentEvidence(against: first).verifiedAgentIdentities[id], child)
+        XCTAssertTrue(gate.isWaiting)
+        XCTAssertFalse(gate.didTimeOut)
+    }
+
+    func testEarlyChildProofSelectionRotatesPastThirtyTwoCandidates() throws {
+        let (root, ids, _) = try fixture(children: 40)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let firstChild = try XCTUnwrap(ids.first)
+        let gate = MetadataGate()
+        gate.arm()
+        let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { candidate in
+            gate.pause(candidate, target: firstChild)
+        })
+        defer {
+            gate.release.signal()
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let since = Date().addingTimeInterval(-60)
+        let first = try reader.readSnapshot(observedSince: since)
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(first.selectedStandaloneChildProofIDs.count, 32)
+        let second = try reader.readSnapshot(observedSince: since)
+        XCTAssertEqual(second.selectedStandaloneChildProofIDs.count, 32)
+        let classified = Set(first.verifiedAgentIdentities.filter { !$0.value.isRoot }.map(\.key))
+            .union(second.verifiedAgentIdentities.filter { !$0.value.isRoot }.map(\.key))
+        XCTAssertEqual(classified, Set(ids), "Later passes must not starve a child outside the first batch")
+        XCTAssertTrue(first.tasks.contains { $0.id == rootID }, "The real root remains visible in the source")
+        XCTAssertTrue(gate.isWaiting)
+        XCTAssertFalse(gate.didTimeOut)
+    }
+
+    func testEarlyChildProofRetriesAfterConcurrentAppend() throws {
+        let (root, ids, files) = try fixture(children: 1)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try XCTUnwrap(ids.first), file = try XCTUnwrap(files[id])
+        let gate = MetadataGate(), mutation = Mutation()
+        gate.arm()
+        mutation.schedule {
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data("{\"type\":\"synthetic-tail\"}\n".utf8))
+        }
+        let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { candidate in
+            gate.pause(candidate, target: id)
+        }, beforeStandaloneChildProofForTests: { candidate in
+            if candidate == id { mutation.run() }
+        })
+        defer {
+            gate.release.signal()
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let since = Date().addingTimeInterval(-60)
+        let first = try reader.readSnapshot(observedSince: since)
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        XCTAssertTrue(mutation.result().0)
+        XCTAssertNil(mutation.result().1)
+        XCTAssertTrue(first.selectedStandaloneChildProofIDs.contains(id))
+        XCTAssertNil(first.verifiedAgentIdentities[id], "A changed file must not produce a stale child proof")
+        XCTAssertTrue(first.tasks.contains { $0.id == rootID })
+        let second = try reader.readSnapshot(observedSince: since)
+        XCTAssertEqual(second.verifiedAgentIdentities[id]?.parentID, rootID,
+                       "A subsequent unchanged read should classify the child")
+        XCTAssertTrue(gate.isWaiting)
+        XCTAssertFalse(gate.didTimeOut)
+    }
+
+    func testUnindexedChildProofDoesNotTrustPartialFileScan() throws {
+        let (root, ids, _) = try fixture(children: 1)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try XCTUnwrap(ids.first)
+        var index = try JSONSerialization.data(withJSONObject: ["id": rootID, "thread_name": "Primary chat"], options: [.sortedKeys])
+        index.append(10)
+        try index.write(to: root.appendingPathComponent("session_index.jsonl"))
+        let gate = MetadataGate()
+        gate.arm()
+        let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { candidate in
+            gate.pause(candidate, target: id)
+        })
+        defer {
+            gate.release.signal()
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let since = Date().addingTimeInterval(-60), previouslyObserved: Set<String> = [rootID, id]
+        let initial = try reader.readSnapshot(observedSince: since, previouslyObserved: previouslyObserved)
+        XCTAssertTrue(initial.tasks.contains { $0.id == id }, "The synthetic unindexed child must be discovered first")
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        let decoys = root.appendingPathComponent("sessions/synthetic-decoys", isDirectory: true)
+        try FileManager.default.createDirectory(at: decoys, withIntermediateDirectories: true)
+        for number in 0..<300 {
+            try Data("fixture".utf8).write(to: decoys.appendingPathComponent(String(format: "%04d.txt", number)))
+        }
+        var sawIncomplete = false, sawComplete = false
+        for _ in 0..<12 {
+            let snapshot = try reader.readSnapshot(observedSince: since, previouslyObserved: previouslyObserved)
+            XCTAssertTrue(snapshot.isPartial, "The bounded file scan must remain partial")
+            XCTAssertTrue(snapshot.tasks.contains { $0.id == id })
+            XCTAssertFalse(snapshot.selectedStandaloneChildProofIDs.contains(id),
+                           "A fast path alone cannot prove a unique rollout")
+            XCTAssertNil(snapshot.verifiedAgentIdentities[id])
+            if !snapshot.didCompleteUnindexedSweep {
+                sawIncomplete = true
+            } else {
+                sawComplete = true
+                break
+            }
+        }
+        XCTAssertTrue(sawIncomplete)
+        XCTAssertTrue(sawComplete, "The synthetic history sweep must eventually complete")
+        XCTAssertTrue(gate.isWaiting)
+        XCTAssertFalse(gate.didTimeOut)
+    }
+
+    @MainActor
+    func testColdChildDoesNotReappearAfterTemporarySourceFailure() throws {
+        let (root, ids, files) = try fixture(children: 1)
+        let id = try XCTUnwrap(ids.first)
+        let neighborID = "30000000-0000-0000-0000-000000000001"
+        let neighborFile = try rollout(root, id: neighborID, parent: nil, suffix: "03")
+        var index = Data()
+        for (session, title) in [(rootID, "Primary chat"), (id, ""), (neighborID, "")] {
+            index.append(try JSONSerialization.data(withJSONObject: ["id": session, "thread_name": title], options: [.sortedKeys]))
+            index.append(10)
+        }
+        let indexFile = root.appendingPathComponent("session_index.jsonl")
+        try index.write(to: indexFile)
+        let gate = MetadataGate()
+        let rootProbe = RootProofProbe()
+        gate.arm()
+        let reader = CodexTaskReader(codexHome: root, afterSnapshotForTests: { snapshot in
+            rootProbe.observe(snapshot, id: id)
+        }, beforeSubagentMetadataLoadForTests: { candidate in
+            gate.pause(candidate, target: id)
+        })
+        let store = TaskStore(codexReader: reader,
+            claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("no-claude")), previewTasks: [])
+        let parked = root.deletingLastPathComponent().appendingPathComponent(root.lastPathComponent + "-parked")
+        defer {
+            if !FileManager.default.fileExists(atPath: root.path), FileManager.default.fileExists(atPath: parked.path) {
+                try? FileManager.default.moveItem(at: parked, to: root)
+            }
+            gate.release.signal()
+            waitForCodexRead(store)
+            reader.waitForAmbiguousObservationForTests()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func row(_ type: String, _ payload: [String: Any]) throws -> Data {
+            var bytes = try JSONSerialization.data(withJSONObject: ["timestamp": formatter.string(from: Date().addingTimeInterval(1)),
+                "type": type, "payload": payload], options: [.sortedKeys])
+            bytes.append(10)
+            return bytes
+        }
+        let started = try row("event_msg", ["type": "task_started", "turn_id": "after-store-start"])
+        for file in [try XCTUnwrap(files[rootID]), try XCTUnwrap(files[id]), neighborFile] {
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd(); try handle.write(contentsOf: started); try handle.close()
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(2)], ofItemAtPath: file.path)
+        }
+        store.refresh()
+        waitForCodexRead(store)
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        XCTAssertTrue(store.tasks.contains { $0.id == rootID })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighborID })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == rootID })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == neighborID })
+        XCTAssertFalse(store.tasks.contains { $0.id == id })
+        XCTAssertFalse(store.compactTasks.contains { $0.id == id })
+
+        // Rename only the isolated synthetic home. Its inode is restored below.
+        let homeBefore = try FileManager.default.attributesOfItem(atPath: root.path)
+        let homeDevice = try XCTUnwrap((homeBefore[.systemNumber] as? NSNumber)?.uint64Value)
+        let homeInode = try XCTUnwrap((homeBefore[.systemFileNumber] as? NSNumber)?.uint64Value)
+        try FileManager.default.moveItem(at: root, to: parked)
+        store.refresh()
+        waitForCodexRead(store)
+        XCTAssertTrue(store.unavailableSources.contains(.codex), "The reader must encounter a real source failure")
+        XCTAssertTrue(store.tasks.contains { $0.id == rootID })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighborID }, "A real unrelated chat must remain visible")
+        XCTAssertTrue(store.compactTasks.contains { $0.id == rootID })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == neighborID })
+        XCTAssertFalse(store.tasks.contains { $0.id == id }, "A known child must not become a generic chat on source failure")
+        XCTAssertFalse(store.compactTasks.contains { $0.id == id }, "Compact mode must not expose the carried child")
+        store.refresh()
+        waitForCodexRead(store)
+        XCTAssertTrue(store.unavailableSources.contains(.codex))
+        XCTAssertFalse(store.tasks.contains { $0.id == id }, "Repeated source failures must retain the child classification")
+        XCTAssertFalse(store.compactTasks.contains { $0.id == id })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighborID })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == neighborID })
+
+        try FileManager.default.moveItem(at: parked, to: root)
+        let homeAfter = try FileManager.default.attributesOfItem(atPath: root.path)
+        XCTAssertEqual(try XCTUnwrap((homeAfter[.systemNumber] as? NSNumber)?.uint64Value), homeDevice)
+        XCTAssertEqual(try XCTUnwrap((homeAfter[.systemFileNumber] as? NSNumber)?.uint64Value), homeInode)
+        let childFile = try XCTUnwrap(files[id])
+        let before = try XCTUnwrap((FileManager.default.attributesOfItem(atPath: childFile.path)[.systemFileNumber] as? NSNumber)?.uint64Value)
+        var rootBytes = try row("session_meta", ["id": id, "thread_source": "user", "source": "cli", "agent_path": "/root"])
+        rootBytes.append(try row("event_msg", ["type": "task_started", "turn_id": "replacement-root"]))
+        let handle = try FileHandle(forWritingTo: childFile)
+        try handle.truncate(atOffset: 0); try handle.write(contentsOf: rootBytes); try handle.close()
+        let after = try XCTUnwrap((FileManager.default.attributesOfItem(atPath: childFile.path)[.systemFileNumber] as? NSNumber)?.uint64Value)
+        XCTAssertEqual(before, after, "The synthetic root replacement rewrites the same inode")
+        var updatedIndex = Data()
+        for (session, title) in [(rootID, "Primary chat"), (id, "Independent chat"), (neighborID, "")] {
+            updatedIndex.append(try JSONSerialization.data(withJSONObject: ["id": session, "thread_name": title], options: [.sortedKeys]))
+            updatedIndex.append(10)
+        }
+        try updatedIndex.write(to: indexFile)
+        store.refresh()
+        waitForCodexRead(store)
+        XCTAssertTrue(gate.isWaiting, "The metadata worker must still be paused")
+        XCTAssertFalse(gate.didTimeOut)
+        XCTAssertNil(store.testGroupingParent(id), "The old child relationship must not bind the changed header")
+        XCTAssertTrue(store.tasks.contains { $0.id == rootID })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighborID })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == rootID })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == neighborID })
+        XCTAssertTrue(store.tasks.contains { $0.id == id && $0.title == "Independent chat" })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == id && $0.title == "Independent chat" })
+
+        XCTAssertTrue(gate.isWaiting, "The metadata worker must remain blocked until this point")
+        XCTAssertFalse(gate.didTimeOut)
+        gate.release.signal()
+        reader.waitForAmbiguousObservationForTests()
+        for _ in 0..<30 {
+            store.refresh()
+            waitForCodexRead(store)
+            if rootProbe.hasRoot && store.tasks.contains(where: { $0.id == id && $0.title == "Independent chat" }) { break }
+            reader.waitForAmbiguousObservationForTests()
+        }
+        XCTAssertTrue(rootProbe.hasRoot, "The reader must verify the new root header")
+        XCTAssertTrue(store.tasks.contains { $0.id == id && $0.title == "Independent chat" })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == id && $0.title == "Independent chat" })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighborID })
+        XCTAssertTrue(store.compactTasks.contains { $0.id == neighborID })
     }
 
     @MainActor
