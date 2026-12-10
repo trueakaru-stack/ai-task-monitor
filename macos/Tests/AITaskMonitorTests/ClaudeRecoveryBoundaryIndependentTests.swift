@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import AITaskMonitor
 
-// Synthetic-only regression cases; not executed on macOS during review.
+// Synthetic-only regression cases for recovery boundaries.
 final class ClaudeRecoveryBoundaryIndependentTests: XCTestCase {
     private func directory() throws -> URL {
         let url = try codexSyntheticDirectory(prefix: "aitm-independent-recovery-")
