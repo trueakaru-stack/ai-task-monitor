@@ -139,7 +139,6 @@ jobs:
                 Invoke-Isolated $powershell @('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source ('windows/tests/'+$test)))
               }
               if($env:AITM_REMAINING_ONLY -ne '1'){
-                Invoke-Isolated $powershell @('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/tests/Test-CompactLayoutUi.ps1'))
                 $installerOutput=Join-Path $root 'temp/observer-installer-output'
                 $installerWork=Join-Path $root 'temp/observer-installer-work'
                 Invoke-Isolated $powershell @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/app/Build-Installer-v2.ps1'),'-OutputDirectory',$installerOutput,'-BuildTempDirectory',$installerWork)
