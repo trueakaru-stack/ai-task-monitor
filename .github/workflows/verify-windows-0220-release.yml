@@ -1,0 +1,31 @@
+name: Verify release inputs for Windows 0.2.20
+on:
+  push:
+    branches: [codex/windows-release-dryrun-0220-20261211]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-setup-e8bd4a9f17ef01ddf10ab98196d83802b2d34710
+          run-id: 48671212180
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/verified-windows
+      - name: Verify source, test run and exact installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-windows"
+          test "$(tr -d '\r\n' < SOURCE-REVISION.txt)" = e8bd4a9f17ef01ddf10ab98196d83802b2d34710
+          test "$(gh api repos/$GH_REPO/git/ref/heads/windows --jq .object.sha)" = e8bd4a9f17ef01ddf10ab98196d83802b2d34710
+          test "$(gh api repos/$GH_REPO/actions/runs/48671212180 --jq .conclusion)" = success
+          test "$(sha256sum AITaskMonitorSetup.exe | cut -d ' ' -f 1)" = bf0fe082538e6d7b0490e75cf3187da7f0db462f5d3b11871a8c0976fc245570
+          echo "Verified release inputs."
