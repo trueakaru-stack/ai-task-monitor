@@ -28,8 +28,7 @@ final class ClaudePrefixTitleTests: XCTestCase {
         return bytes
     }
     private func snapshot(_ bytes: Data) throws -> ClaudeTaskSnapshot {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-prefix-titles-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-prefix-titles-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-events-v2.jsonl")
         try bytes.write(to: file)

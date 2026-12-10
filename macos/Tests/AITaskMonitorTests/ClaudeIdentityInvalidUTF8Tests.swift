@@ -5,8 +5,7 @@ import XCTest
 // Protective synthetic cases only. This file has not been compiled or run.
 final class ClaudeIdentityInvalidUTF8Tests: XCTestCase {
     func testInvalidUTF8InSessionIdentityCannotCloseAnotherSession() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try codexSyntheticDirectory(prefix: "aitm-claude-identity-")
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("events.jsonl")
         func line(_ badByte: UInt8, _ event: String, _ active: Bool, _ second: Int) -> Data {
@@ -20,8 +19,7 @@ final class ClaudeIdentityInvalidUTF8Tests: XCTestCase {
     }
 
     func testLegacySessionDoesNotJoinCanonicallyEquivalentCurrentSession() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try codexSyntheticDirectory(prefix: "aitm-claude-identity-")
         defer { try? FileManager.default.removeItem(at: directory) }
         let current = directory.appendingPathComponent("current.jsonl")
         let legacy = directory.appendingPathComponent("legacy.jsonl")
@@ -50,7 +48,7 @@ final class ClaudeIdentityInvalidUTF8Tests: XCTestCase {
 
     // Codex bbef rejects a foreign provider namespace before caching its index.
     func testForeignCodexNamespaceCannotCaptureClaudeIdentity() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-claude-identity-")
         let sessions = root.appendingPathComponent("sessions", isDirectory: true)
         try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

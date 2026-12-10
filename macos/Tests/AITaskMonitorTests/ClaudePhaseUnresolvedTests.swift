@@ -36,8 +36,7 @@ final class ClaudePhaseUnresolvedTests: XCTestCase {
     }
 
     func testDelayedOldHookAfterRestartCannotClearKnownLoss() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-unresolved-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-unresolved-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-events-v2.jsonl")
         let now = Date()
