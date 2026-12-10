@@ -1,0 +1,102 @@
+name: Windows 0.2.20 showcase capture
+on:
+  push:
+    branches: [codex/windows-0220-showcase-20261211]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: '0'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Checkout exact application revision
+        uses: actions/checkout@v4
+        with:
+          ref: 2e4258511dffffa747932770b850fb990e4e0638
+          persist-credentials: false
+      - name: Capture synthetic WPF windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne '0') {
+            throw 'A disposable hosted Windows runner is required.'
+          }
+          $revision = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $revision -cne '2e4258511dffffa747932770b850fb990e4e0638') { throw 'Unexpected source revision.' }
+          $source = (Get-Location).Path
+          function Get-PathState([string]$scope) {
+            $key = if ($scope -eq 'User') { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$false) } else { [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$false) }
+            try {
+              $value = $key.GetValue('Path',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+              $kind = if ($null -eq $value) { 'Missing' } else { [string]$key.GetValueKind('Path') }
+              return [PSCustomObject]@{ Value = [string]$value; Kind = $kind }
+            } finally { if ($null -ne $key) { $key.Dispose() } }
+          }
+          $userBefore = Get-PathState 'User'
+          $machineBefore = Get-PathState 'Machine'
+          $processBefore = [Environment]::GetEnvironmentVariable('Path','Process')
+          $root = Join-Path $env:RUNNER_TEMP 'aitm-win-showcase'
+          if ([IO.Directory]::Exists($root)) { throw 'Synthetic root already exists.' }
+          foreach ($part in @('profile','appdata','localappdata','temp','codex','screenshots')) {
+            [void][IO.Directory]::CreateDirectory((Join-Path $root $part))
+          }
+          $env:USERPROFILE = Join-Path $root 'profile'
+          $env:APPDATA = Join-Path $root 'appdata'
+          $env:LOCALAPPDATA = Join-Path $root 'localappdata'
+          $env:TEMP = Join-Path $root 'temp'
+          $env:TMP = Join-Path $root 'temp'
+          $env:CODEX_HOME = Join-Path $root 'codex'
+          $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          $app = Join-Path $source 'windows/app/CodexProgress.ps1'
+          $manifest = [Collections.Generic.List[object]]::new()
+          try {
+            foreach ($theme in @('light','dark')) {
+              foreach ($language in @('ru','en')) {
+                foreach ($mode in @('expanded','compact')) {
+                  $stem = "AI-Task-Monitor-0.2.20-$language-$theme-$mode"
+                  $frame = Join-Path $root "screenshots/$stem.png"
+                  $argsList = @('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',$app,
+                    '-PreviewActiveTasks','2','-PreviewScenario','planned','-PreviewRelatedAgents',
+                    '-PreviewRelatedAgentsShowcase','-PreviewRelatedAgentCount','3','-PreviewAgentCountUiTest',
+                    '-PreviewOffscreen','-ThemeOverride',$theme,'-LanguageOverride',$language,
+                    '-DiagnosticDirectory',(Join-Path $root "temp/diagnostic-$stem"),
+                    '-PreferencesFile',(Join-Path $root "temp/preferences-$stem.json"),
+                    '-SnapshotFile',$frame)
+                  if ($mode -eq 'compact') { $argsList += '-CompactMode' } else { $argsList += '-PreviewRelatedAgentsExpanded' }
+                  $output = @(& $powershell @argsList 2>&1)
+                  if ($LASTEXITCODE -ne 0) { $output | ForEach-Object { Write-Output $_ }; throw "WPF capture failed: $stem" }
+                  $verified = "Hosted agent count UI: count=3; mode=$mode; label verified."
+                  if (($output -join "`n") -notlike "*$verified*") { throw "WPF count assertion did not run: $stem" }
+                  if (-not [IO.File]::Exists($frame)) { throw "Missing screenshot: $stem" }
+                  Add-Type -AssemblyName System.Drawing
+                  $bitmap = [Drawing.Image]::FromFile($frame)
+                  try {
+                    $width = $bitmap.Width
+                    $height = $bitmap.Height
+                    if ($width -lt 250 -or $height -lt 100) { throw "Invalid screenshot dimensions: $stem" }
+                  } finally { $bitmap.Dispose() }
+                  $hash = (Get-FileHash -LiteralPath $frame -Algorithm SHA256).Hash.ToLowerInvariant()
+                  $manifest.Add([PSCustomObject]@{ file = "$stem.png"; width = $width; height = $height; theme = $theme; language = $language; mode = $mode; tasks = 2; agents = 3; sha256 = $hash })
+                  Write-Output "$stem : $width x $height; two synthetic tasks, three synthetic assistants; count label assertion passed."
+                }
+              }
+            }
+            if ($manifest.Count -ne 8) { throw 'Expected eight screenshots.' }
+            $result = [PSCustomObject]@{ source_commit = $revision; app_version = '0.2.20'; renderer = 'native Windows WPF RenderTargetBitmap at 96 DPI'; synthetic = $true; screenshots = $manifest }
+            [IO.File]::WriteAllText((Join-Path $root 'screenshots/manifest.json'),($result | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+          } finally {
+            $userAfter = Get-PathState 'User'
+            $machineAfter = Get-PathState 'Machine'
+            if ($userAfter.Value -cne $userBefore.Value -or $userAfter.Kind -cne $userBefore.Kind -or $machineAfter.Value -cne $machineBefore.Value -or $machineAfter.Kind -cne $machineBefore.Kind -or [Environment]::GetEnvironmentVariable('Path','Process') -cne $processBefore) { throw 'PATH changed.' }
+          }
+      - name: Preserve screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-0.2.20-showcase
+          path: ${{ runner.temp }}/aitm-win-showcase/screenshots
+          if-no-files-found: error
+          retention-days: 7
