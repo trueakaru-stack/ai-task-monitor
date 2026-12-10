@@ -7472,6 +7472,9 @@ if ($SnapshotFile) {
   Write-Output ('Pending source UI: compact click and rendered title switch '+$watch.ElapsedMilliseconds+' ms; settings generation, selection and single collector verified.')
  }
  if($PreviewAgentCountUiTest){
+  # This fixture drives Update-View explicitly. An overdue timer tick would
+  # recreate the original synthetic plan during the scripted transition.
+  $timer.Stop()
   function Collect-PreviewAgentCountText($parent,$collector){
    if($parent -is [Windows.Controls.TextBlock] -and $parent.IsVisible){$collector.Add($parent)}
    for($index=0;$index -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$index++){
@@ -7629,12 +7632,20 @@ if ($SnapshotFile) {
     if($nextActive -lt 0){throw 'The synthetic next step is unavailable.'}
     if($oldActive -ge 0){$transitionSteps[$oldActive].status='done'}
     $transitionSteps[$nextActive].status='active'
+    if(-not (Related-AgentCountAtStep $previewParent[0])){throw 'The synthetic transition did not activate exactly one plan step.'}
     $script:diagnosticRuntime.LoopStates[$secondKey]=[PSCustomObject]@{Warning=$true;Dismissed=$false;Threshold=5;WindowMinutes=10;VerifiedSource=$false;WarningId='preview-second-warning'}
     Render-CurrentTasks $script:lastTasks $script:lastAllTasks
     $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
     $agentScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
     $agentList=Find-CountPreviewElement $previewSurface 'related-agent-actions'
-    if($agentScroll -isnot [Windows.Controls.ScrollViewer] -or $agentList -isnot [Windows.Controls.StackPanel]){throw 'The active-step agent viewport is missing after a warning transition.'}
+    if($agentScroll -isnot [Windows.Controls.ScrollViewer] -or $agentList -isnot [Windows.Controls.StackPanel]){
+     $rendered=@($script:lastTasks|Where-Object {[string](Prop $_ 'Id' '') -ceq [string](Prop $previewParent[0] 'Id' '')})
+     $states=@(Prop $previewParent[0] 'Steps' @()|ForEach-Object {[string](Prop $_ 'status' '')}) -join ','
+     $renderedStates=if($rendered.Count -eq 1){@(Prop $rendered[0] 'Steps' @()|ForEach-Object {[string](Prop $_ 'status' '')}) -join ','}else{'missing'}
+     $listType=if($null -ne $agentList){$agentList.GetType().Name}else{'missing'}
+     $scrollType=if($null -ne $agentScroll){$agentScroll.GetType().Name}else{'missing'}
+     throw "The active-step agent viewport is missing after a warning transition: preview=$states, rendered=$renderedStates, previewAtStep=$(Related-AgentCountAtStep $previewParent[0]), renderedAtStep=$(if($rendered.Count -eq 1){Related-AgentCountAtStep $rendered[0]}), scroll=$scrollType, list=$listType."
+    }
     $agentRows=$agentList.Children
     $viewport=$agentScroll.Template.FindName('PART_ScrollContentPresenter',$agentScroll)
     $secondRow=$agentRows[$agentRows.Count-1];$point=$secondRow.TranslatePoint([Windows.Point]::new(0,0),$viewport)
