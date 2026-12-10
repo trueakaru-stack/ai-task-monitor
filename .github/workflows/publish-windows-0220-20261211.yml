@@ -1,0 +1,57 @@
+name: Publish verified Windows 0.2.20
+
+on:
+  push:
+    branches:
+      - codex/windows-release-0220-20261211
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: ${{ github.repository == 'trueakaru-stack/ai-task-monitor' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the installer tested on the Windows branch
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-windows-setup-e8bd4a9f17ef01ddf10ab98196d83802b2d34710
+          run-id: 48671212180
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/verified-windows
+      - name: Verify and publish the exact installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-windows"
+          expected_source=e8bd4a9f17ef01ddf10ab98196d83802b2d34710
+          expected_hash=bf0fe082538e6d7b0490e75cf3187da7f0db462f5d3b11871a8c0976fc245570
+          test "$(tr -d '\r\n' < SOURCE-REVISION.txt)" = "$expected_source"
+          test "$(gh api repos/$GH_REPO/git/ref/heads/windows --jq .object.sha)" = "$expected_source"
+          test "$(gh api repos/$GH_REPO/actions/runs/48671212180 --jq .conclusion)" = success
+          test "$(sha256sum AITaskMonitorSetup.exe | cut -d ' ' -f 1)" = "$expected_hash"
+          cp AITaskMonitorSetup.exe AITaskMonitorSetup-0.2.20.exe
+          printf '%s  %s\n' "$expected_hash" AITaskMonitorSetup-0.2.20.exe > SHA256SUMS-windows-0.2.20.txt
+          if gh release view v0.2.20 >/dev/null 2>&1; then
+            echo 'The release already exists; it was not replaced.' >&2
+            exit 1
+          fi
+          cat > RELEASE-NOTES.md <<'EOF'
+          AI Task Monitor 0.2.20 для Windows.
+
+          - Подсчёт помощников Codex учитывает события начала и завершения работы.
+          - Исправлена группировка помощников при временной потере данных об их связи с чатом.
+          - В активном этапе список помощников и этапы прокручиваются вместе.
+          - Установщик добавляет приложение в список Windows; удаление сохраняет настройки и пользовательские данные.
+
+          Проверьте SHA-256 установщика по приложенному файлу.
+          EOF
+          gh release create v0.2.20 AITaskMonitorSetup-0.2.20.exe SHA256SUMS-windows-0.2.20.txt \
+            --target "$expected_source" --title 'AI Task Monitor 0.2.20 for Windows' \
+            --notes-file RELEASE-NOTES.md --latest=false
