@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import AITaskMonitor
 
-// Protective synthetic cases only. This file has not been compiled or run.
+// Protective cases use only synthetic data.
 final class ClaudeIdentityInvalidUTF8Tests: XCTestCase {
     func testInvalidUTF8InSessionIdentityCannotCloseAnotherSession() throws {
         let directory = try codexSyntheticDirectory(prefix: "aitm-claude-identity-")
