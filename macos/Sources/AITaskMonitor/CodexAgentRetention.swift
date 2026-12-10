@@ -209,6 +209,18 @@ struct CodexAgentRetention {
 
         var current: Set<String> = []
         if !sourceUnavailable && !overInputLimit {
+            // A freshly verified child can change between working and waiting
+            // even while the root's proof is temporarily outside this batch.
+            for (id, task) in taskByID {
+                guard !duplicateIDs.contains(id), !conflicts.contains(id), !transientConflicts.contains(id),
+                      let agent = agents[id], currentNodes[id]?.identity == agent.identity,
+                      task.lastActivityIdentityConfirmed == true,
+                      task.lastActivityFileIdentity == agent.identity.file,
+                      task.verifiedTitleHeaderDigest == nil || task.verifiedTitleHeaderDigest == agent.identity.headerDigest,
+                      !agent.lastStartFinished, !agent.lastStartKey.isEmpty, task.startKey == agent.lastStartKey,
+                      !task.isUnconfirmed, task.isActive || task.isWaiting else { continue }
+                agents[id]?.waiting = task.isWaiting
+            }
             for (rawID, observation) in terminalActivities {
                 guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
                       let agent = agents[id], observation.file == agent.identity.file,
@@ -397,7 +409,7 @@ struct CodexAgentRetention {
                               active: currentTurnMatches && (task?.isActive == true) && (task?.isUnconfirmed != true),
                               hasOpenTurn: !agent.lastStartKey.isEmpty && !agent.lastStartFinished,
                               waiting: agent.waiting,
-                              statusUnconfirmed: !currentTurnMatches || (task?.isUnconfirmed == true),
+                              statusUnconfirmed: !present || !currentTurnMatches || (task?.isUnconfirmed == true),
                               conflict: conflicts.contains(agent.id) || transientConflicts.contains(agent.id))
             }
             if conflicts.contains(rootID) || transientConflicts.contains(rootID) { groupConflicts.insert(rootID) }

@@ -103,6 +103,44 @@ final class CodexRetainedProjectionTests: XCTestCase {
         XCTAssertEqual(carriedProjection.tasks.first?.codexAgentsUnconfirmed, true)
     }
 
+    func testMatchingTurnDoesNotConfirmMissingChainOrCarriedChild() throws {
+        var parent = task(root, inode: 1), assistant = task(child, inode: 2)
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+
+        let rootMissing = retention.observe(tasks: [parent, assistant], identities: [child: childProof], sourcePartial: true)
+        let member = try XCTUnwrap(rootMissing.groups.first?.members.first)
+        XCTAssertTrue(member.currentTurnMatches)
+        XCTAssertFalse(member.current)
+        XCTAssertTrue(member.statusUnconfirmed, "A matching turn does not prove the missing ancestry")
+        let grouped = CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: rootMissing.groups,
+                                                                titles: [:], fallbackRoots: [root: parent])
+        let card = try XCTUnwrap(grouped.tasks.first)
+        XCTAssertEqual(card.id, root)
+        XCTAssertEqual(card.codexAgentCount, 1)
+        XCTAssertEqual(card.codexAgentsUnconfirmed, true)
+        XCTAssertEqual(card.codexAgents?.first?.isUnconfirmed, true)
+
+        assistant.isActive = false
+        assistant.isUnconfirmed = true
+        assistant.lastActivityIdentityConfirmed = false
+        let carried = retention.observe(tasks: [parent, assistant], identities: [root: rootProof], sourcePartial: true)
+        let carriedMember = try XCTUnwrap(carried.groups.first?.members.first)
+        XCTAssertTrue(carriedMember.currentTurnMatches)
+        XCTAssertFalse(carriedMember.current)
+        XCTAssertTrue(carriedMember.statusUnconfirmed, "A carried child is not freshly confirmed")
+        let binding = CodexRetainedAgentCard(file: childProof.file, startKey: assistant.startKey)
+        let carriedProjection = CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: carried.groups,
+            titles: [:], retainedCards: [child: binding])
+        let carriedCard = try XCTUnwrap(carriedProjection.tasks.first)
+        XCTAssertEqual(carriedCard.codexAgentCount, 1)
+        XCTAssertEqual(carriedCard.codexAgentsUnconfirmed, true)
+        XCTAssertEqual(carriedCard.codexAgents?.first?.isUnconfirmed, true)
+    }
+
     func testConflictingIdentityDoesNotHideOrAttachAnotherTask() throws {
         let parent = task(root, inode: 1), assistant = task(child, inode: 2)
         var retention = CodexAgentRetention()
@@ -871,6 +909,44 @@ final class CodexRetainedProjectionTests: XCTestCase {
                        "Without verified continuity the last known running turn must not be falsely ended")
     }
 
+    func testMatchingTerminalDoesNotWaitForUnfinishedFingerprint() throws {
+        let parent = task(root, inode: 1), rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        let proofs = [root: rootProof, child: childProof]
+        var assistant = task(child, inode: 2)
+        assistant.startKey = "turn:A"
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: proofs)
+        let cache = CodexAppendFingerprintCache()
+        var bytes = Data(repeating: 0x61, count: 5_242_880)
+        bytes.append(10)
+        var running = CodexLifecycleState()
+        running.turnID = "A"; running.startKey = "turn:A"; running.running = true; running.sawStart = true
+        func stamp(_ version: Int64) -> CodexAppendFingerprintCache.Stamp {
+            CodexAppendFingerprintCache.Stamp(path: "/synthetic/agent.jsonl", file: childProof.file,
+                size: UInt64(bytes.count), modifiedSeconds: version, modifiedNanoseconds: 0,
+                changedSeconds: version, changedNanoseconds: 0, headerDigest: childProof.headerDigest)
+        }
+        var budget = 8_388_608
+        XCTAssertNil(try cache.observe(id: child, stamp: stamp(1), state: running, budget: &budget) {
+            offset, count in bytes.subdata(in: Int(offset)..<(Int(offset) + count))
+        })
+        bytes.append(10)
+        var terminal = running
+        terminal.running = false; terminal.terminal = true
+        budget = 8_388_608
+        XCTAssertNil(try cache.observe(id: child, stamp: stamp(2), state: terminal, budget: &budget) {
+            offset, count in bytes.subdata(in: Int(offset)..<(Int(offset) + count))
+        })
+        let end = CodexTerminalEvidence(file: childProof.file, startKey: "turn:A")
+        let activity = CodexTerminalActivity(file: childProof.file, startKey: "turn:A",
+                                             headerDigest: childProof.headerDigest, activity: nil)
+        let finished = retention.observe(tasks: [parent], identities: proofs,
+                                         terminalEvidence: [child: end], terminalActivities: [child: activity])
+        let card = CodexTaskGrouping.makeRetainedProjection([parent], groups: finished.groups, titles: [:])
+        XCTAssertEqual(card.tasks.first?.codexAgentCount, 0,
+                       "A matching verified end does not depend on the fingerprint cache")
+    }
+
     func testConfirmedWaitingLeavesWorkingCountAndResumesWithoutLosingParent() throws {
         let parent = task(root, inode: 1), rootProof = identity(1, root: true), childProof = identity(2, parent: root)
         let proofs = [root: rootProof, child: childProof]
@@ -899,6 +975,30 @@ final class CodexRetainedProjectionTests: XCTestCase {
         assistant.isUnconfirmed = false
         assistant.isActive = true
         let resumed = retention.observe(tasks: [parent, assistant], identities: proofs)
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: resumed.groups,
+                                                               titles: [:]).tasks.first?.codexAgentCount, 1)
+    }
+
+    func testWaitingSurvivesRootProofRotationAndTemporaryChildLoss() throws {
+        var parent = task(root, inode: 1), assistant = task(child, inode: 2)
+        let rootProof = identity(1, root: true), childProof = identity(2, parent: root)
+        parent.verifiedTitleHeaderDigest = rootProof.headerDigest
+        assistant.verifiedTitleHeaderDigest = childProof.headerDigest
+        var retention = CodexAgentRetention()
+        _ = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
+        assistant.isActive = false
+        assistant.isWaiting = true
+        let rotated = retention.observe(tasks: [parent, assistant], identities: [child: childProof], sourcePartial: true)
+        let waitingCard = CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: rotated.groups,
+                                                                   titles: [:], fallbackRoots: [root: parent])
+        XCTAssertEqual(waitingCard.tasks.first?.codexAgentCount, 0)
+        let missing = retention.observe(tasks: [parent], identities: [root: rootProof], sourcePartial: true)
+        let retained = CodexTaskGrouping.makeRetainedProjection([parent], groups: missing.groups, titles: [:])
+        XCTAssertEqual(retained.tasks.first?.codexAgentCount, 0,
+                       "A missing child must retain its last confirmed waiting state")
+        assistant.isWaiting = false
+        assistant.isActive = true
+        let resumed = retention.observe(tasks: [parent, assistant], identities: [root: rootProof, child: childProof])
         XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([parent, assistant], groups: resumed.groups,
                                                                titles: [:]).tasks.first?.codexAgentCount, 1)
     }
