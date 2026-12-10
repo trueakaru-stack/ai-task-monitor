@@ -19,8 +19,17 @@ import unittest
 from unittest.mock import patch
 
 
+sandbox_spec = importlib.util.spec_from_file_location(
+    "aitm_hermes_test_sandbox", Path(__file__).resolve().with_name("HermesSandbox.py"))
+sandbox = importlib.util.module_from_spec(sandbox_spec)
+sandbox_spec.loader.exec_module(sandbox)
+TEST_ROOT = sandbox.disposable_test_root()
+
 ASSETS = Path(sys.argv.pop(1)).resolve(strict=True)
 SOURCE = Path(sys.argv.pop(1)).resolve(strict=True)
+if TEST_ROOT is not None and (ASSETS != TEST_ROOT.parent / "source/macos/integrations"
+                              or SOURCE != TEST_ROOT.parent / "hermes-source"):
+    raise RuntimeError("Hermes assets must come from the disposable checkout and pinned source fixture.")
 spec = importlib.util.spec_from_file_location("aitm_hermes_manager_test", ASSETS / "hermes-manager.py")
 manager = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(manager)
@@ -31,7 +40,8 @@ class HermesManagerTests(unittest.TestCase):
     def setUp(self):
         self.original_path = list(sys.path)
         self.original_modules = set(sys.modules)
-        self.temp = tempfile.TemporaryDirectory(prefix="aitm-hermes-manager-")
+        self.temp = tempfile.TemporaryDirectory(prefix="aitm-hermes-manager-", dir=TEST_ROOT)
+        sandbox.require_fixture_root(Path(self.temp.name), TEST_ROOT)
         self.root = Path(self.temp.name).resolve()
         self.home = self.root / "home 'quoted' \u042f $()"
         self.project = self.home / "hermes-agent"
@@ -52,9 +62,12 @@ class HermesManagerTests(unittest.TestCase):
         self.python.write_bytes(b"synthetic")
         (self.venv / "pyvenv.cfg").write_text("fixture\n", encoding="utf-8")
         self.environment = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT") if name in os.environ}
-        self.environment.update({"HOME": str(self.root), "USERPROFILE": str(self.root), "LOCALAPPDATA": str(self.root),
+        self.environment.update({"USERPROFILE": str(self.root), "LOCALAPPDATA": str(self.root),
                                  "APPDATA": str(self.root), "TEMP": str(self.root), "TMP": str(self.root),
                                  "TMPDIR": str(self.root), "PATH": "", "HERMES_HOME": str(self.root / "wrong")})
+        if TEST_ROOT is None:
+            self.environment["HOME"] = str(self.root)
+        self.environment = sandbox.child_environment(self.environment, TEST_ROOT)
 
     def tearDown(self):
         for name in [name for name in sys.modules if name not in self.original_modules and
@@ -87,6 +100,16 @@ class HermesManagerTests(unittest.TestCase):
     def check(self, home=None, project=None, name="work", action="enable"):
         with patch.dict(os.environ, self.environment, clear=True), patch.object(sys, "executable", str(self.python)):
             return manager._validate([str(home or self.home), str(project or self.project), name, action], ASSETS, setup)
+
+    @unittest.skipIf(sys.platform != "darwin", "macOS profile sandbox proof")
+    def test_child_cannot_read_or_write_runner_profile(self):
+        probe = ("import importlib.util,sys;"
+                 "s=importlib.util.spec_from_file_location('sandbox_probe',sys.argv[1]);"
+                 "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
+                 "assert m.disposable_test_root() is not None")
+        result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe, sandbox.__file__],
+                                env=self.environment, cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
 
     def test_default_and_named_profile_are_checked_in_the_selected_install(self):
         for name in ("default", "work"):

@@ -12,7 +12,15 @@ import time
 import types
 import unittest
 
+sandbox_spec = importlib.util.spec_from_file_location(
+    "aitm_hermes_test_sandbox", Path(__file__).resolve().with_name("HermesSandbox.py"))
+sandbox = importlib.util.module_from_spec(sandbox_spec)
+sandbox_spec.loader.exec_module(sandbox)
+TEST_ROOT = sandbox.disposable_test_root()
+
 source = Path(sys.argv[1]).resolve(strict=True)
+if TEST_ROOT is not None and source != TEST_ROOT.parent / "hermes-source/hermes_cli/active_sessions.py":
+    raise RuntimeError("Hermes registry must come from the pinned source fixture.")
 if hashlib.sha256(source.read_bytes()).hexdigest() != "0e3bd5dd93281f4d392850550a8d8bf94b213f965dccd6159513fa5bc6466fb7":
     raise SystemExit("Unrecognized Hermes session-registry fixture.")
 fake_constants = types.ModuleType("hermes_constants")
@@ -40,6 +48,11 @@ guard = importlib.import_module(package.__name__ + ".hermes_liveness")
 
 if len(sys.argv) > 2 and sys.argv[2] == "--hold":
     path, mode = Path(sys.argv[3]), sys.argv[4]
+    if TEST_ROOT is not None:
+        fixture = Path(os.environ["USERPROFILE"])
+        sandbox.require_fixture_root(fixture, TEST_ROOT)
+        if not path.resolve(strict=True).is_relative_to(fixture):
+            raise RuntimeError("The lock is outside the synthetic Hermes fixture.")
     if mode == "session":
         lock = sessions._FileLock(path)
         lock.__enter__()
@@ -68,6 +81,7 @@ class HermesLivenessTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="aitm-hermes-closed-", dir=os.path.realpath(tempfile.gettempdir()))
         self.root = Path(self.temp.name)
+        sandbox.require_fixture_root(self.root, TEST_ROOT)
         self.host = self.root / "host-locks"
         self.host.mkdir()
         self.profiles = [self.root / "one", self.root / "two"]
@@ -128,8 +142,11 @@ class HermesLivenessTests(unittest.TestCase):
             with self.subTest(mode=mode, name=path.name):
                 env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "WINDIR", "TMP", "TEMP")
                        if name in os.environ}
-                env.update({"USERPROFILE": str(self.root), "HOME": str(self.root), "PYTHONDONTWRITEBYTECODE": "1"})
-                child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(source),
+                env.update({"USERPROFILE": str(self.root), "PYTHONDONTWRITEBYTECODE": "1"})
+                if TEST_ROOT is None:
+                    env["HOME"] = str(self.root)
+                env = sandbox.child_environment(env, TEST_ROOT)
+                child = subprocess.Popen([sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), str(source),
                                           "--hold", str(path), mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, env=env,
                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

@@ -1,6 +1,7 @@
 """Test Hermes v0.22.7 PM config publication, not the full environment sync."""
 import hashlib
 import importlib
+import importlib.util
 from pathlib import Path
 import os
 import subprocess
@@ -37,7 +38,15 @@ EXPECTED = {
     "utils.py": "7add43a4e5b3bd042e95412e2d9bd2eddfd35a8a2628f4d5ba6f20dd5eca1877",
 }
 
+sandbox_spec = importlib.util.spec_from_file_location(
+    "aitm_hermes_test_sandbox", Path(__file__).resolve().with_name("HermesSandbox.py"))
+sandbox = importlib.util.module_from_spec(sandbox_spec)
+sandbox_spec.loader.exec_module(sandbox)
+TEST_ROOT = sandbox.disposable_test_root()
+
 source = Path(sys.argv[1]).resolve(strict=True)
+if TEST_ROOT is not None and source != TEST_ROOT.parent / "hermes-source":
+    raise RuntimeError("Hermes PM must come from the pinned source fixture.")
 for name, digest in EXPECTED.items():
     if hashlib.sha256((source / name).read_bytes()).hexdigest() != digest:
         raise SystemExit("Unrecognized Hermes PM source fixture.")
@@ -48,19 +57,25 @@ assets = project / ("app/integrations" if (project / "app/integrations").is_dir(
 if len(sys.argv) == 2:
     with tempfile.TemporaryDirectory(prefix="aitm-hermes-pm-", dir=os.path.realpath(tempfile.gettempdir())) as temporary:
         root = Path(temporary)
+        sandbox.require_fixture_root(root, TEST_ROOT)
         home = root / "home"
         home.mkdir()
         env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "WINDIR") if name in os.environ}
-        env.update({"HOME": str(root), "USERPROFILE": str(root), "LOCALAPPDATA": str(root),
+        env.update({"USERPROFILE": str(root), "LOCALAPPDATA": str(root),
                     "APPDATA": str(root), "HERMES_HOME": str(home), "XDG_STATE_HOME": str(root / "state"),
                     "HERMES_GATEWAY_LOCK_DIR": str(root / "locks"), "TMP": str(root), "TEMP": str(root),
                     "TMPDIR": str(root), "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1"})
-        subprocess.run([sys.executable, str(Path(__file__).resolve()), str(source), "--worker", str(root)],
+        if TEST_ROOT is None:
+            env["HOME"] = str(root)
+        env = sandbox.child_environment(env, TEST_ROOT)
+        subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve()), str(source), "--worker", str(root)],
                        env=env, check=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     print("Hermes 0.22.7 PM selection publication: isolation and conflict checks passed.")
     raise SystemExit(0)
 
-root = Path(sys.argv[3]).resolve(strict=True)
+root = Path(sys.argv[3])
+sandbox.require_fixture_root(root, TEST_ROOT)
+root = root.resolve(strict=True)
 home = root / "home"
 sys.path.insert(0, str(source))
 import pm.publication as publication
