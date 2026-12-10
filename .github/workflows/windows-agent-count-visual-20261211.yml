@@ -1,0 +1,167 @@
+name: Windows agent count visual probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/windows-agent-count-ci-20261211]
+    paths:
+      - 'windows/app/CodexProgress.ps1'
+      - 'windows/app/SnapshotMailbox.cs'
+      - 'windows/app/SourceSnapshotWorker.ps1'
+      - 'windows/app/CodexRecentEventObserver.cs'
+      - 'windows/app/Diagnostic*.ps1'
+      - 'windows/app/ReleaseUpdates.ps1'
+      - 'windows/app/LoopDetection.ps1'
+      - 'windows/app/integrations/ProviderDiscovery*.ps1'
+      - 'windows/app/integrations/DeepSeekRuntime.ps1'
+      - 'windows/app/integrations/HermesRuntime.ps1'
+      - 'windows/app/integrations/KimiRuntime.ps1'
+      - 'windows/app/Build-Installer-v2.ps1'
+      - 'windows/app/CodexProgressInstaller.cs'
+      - 'windows/app/Uninstall-Inventory.json'
+      - 'windows/msix/Build-StorePackage.ps1'
+      - 'windows/app/VersionInfo.cs'
+      - 'windows/tests/Test-Codex*.ps1'
+      - 'windows/tests/Test-StoreClaudeInterop.ps1'
+      - 'windows/tests/Test-CompactDotReuse.ps1'
+      - 'windows/tests/Test-CompactLayoutUi.ps1'
+      - 'windows/tests/Test-ReleaseUpdates.ps1'
+      - 'windows/tests/Test-UpdatePointer.ps1'
+      - 'windows/tests/Test-UpdateRetry.ps1'
+      - 'windows/tests/Test-SourceAvailability.ps1'
+      - 'windows/tests/Test-SourceSnapshot*.ps1'
+      - 'windows/tests/Test-SourceWorkerCompactUi.ps1'
+      - 'windows/tests/Test-SourceWorkerDeferredCleanup.ps1'
+      - 'windows/tests/Test-SnapshotMailbox.ps1'
+      - 'windows/tests/Test-ActivityIndicator.ps1'
+      - 'windows/tests/Test-LoopVerifiedGrouping.ps1'
+      - 'windows/tests/Test-ProviderDiscovery*.ps1'
+      - 'windows/tests/Enter-SyntheticTestProcess.ps1'
+      - 'windows/tests/SourceWorkerTestHelpers.ps1'
+      - 'windows/tests/Test-MsixPackage.ps1'
+      - 'windows/tests/Test-DotnetPathSafety.py'
+      - '.github/workflows/windows-agent-count-visual-20261211.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-codex:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [screenshots-related]
+    env:
+      AITM_TEST_PART: ${{ matrix.part }}
+      AITM_REMAINING_ONLY: ${{ contains(github.event.head_commit.message, '[remaining-checks]') && '1' || '0' }}
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: '0'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Verify passive observation in isolated Windows
+        if: ${{ matrix.part == 'checks' || (!contains(github.event.head_commit.message, '[remaining-checks]') && !contains(github.event.head_commit.message, '[checks-only]')) }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne '0'){throw 'Disposable hosted Windows is required.'}
+          function Read-PathState([string]$scope){
+            $key=if($scope -eq 'User'){[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$false)}else{[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$false)}
+            try{
+              $value=$key.GetValue('Path',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+              $kind=if($null -eq $value){'Missing'}else{[string]$key.GetValueKind('Path')}
+              return [PSCustomObject]@{Value=[string]$value;Kind=$kind}
+            }finally{if($null -ne $key){$key.Dispose()}}
+          }
+          $beforeUser=Read-PathState 'User';$beforeMachine=Read-PathState 'Machine'
+          $beforeProcess=[Environment]::GetEnvironmentVariable('Path','Process')
+          try{
+            $runnerTemp=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\'
+            $root=[IO.Path]::GetFullPath((Join-Path $runnerTemp ('aitm-codex-passive-ci-'+[Guid]::NewGuid().ToString('N'))))
+            if(-not $root.StartsWith($runnerTemp,[StringComparison]::OrdinalIgnoreCase) -or [IO.Directory]::Exists($root)){throw 'Unsafe synthetic root.'}
+            foreach($name in @('source','template','hooks','temp','profile','appdata','localappdata','screenshots')){[void][IO.Directory]::CreateDirectory((Join-Path $root $name))}
+            $source=Join-Path $root 'source';$hooks=Join-Path $root 'hooks';$template=Join-Path $root 'template'
+            $env:GIT_CONFIG_NOSYSTEM='1';$env:GIT_TERMINAL_PROMPT='0';$env:GIT_CONFIG_GLOBAL=Join-Path $root 'empty.gitconfig'
+            [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL,'')
+            git -c credential.helper= -c core.hooksPath="$hooks" init --quiet --template="$template" "$source"
+            if($LASTEXITCODE -ne 0){throw 'Cannot initialize the synthetic checkout.'}
+            git -C "$source" -c credential.helper= -c core.hooksPath="$hooks" fetch --no-tags --depth=1 "https://github.com/$env:GITHUB_REPOSITORY.git" "$env:GITHUB_SHA"
+            if($LASTEXITCODE -ne 0){throw 'Cannot fetch the test revision.'}
+            git -C "$source" -c core.hooksPath="$hooks" checkout --quiet --detach FETCH_HEAD
+            if($LASTEXITCODE -ne 0 -or (git -C "$source" rev-parse HEAD).Trim() -cne $env:GITHUB_SHA){throw 'The test revision does not match.'}
+            if($env:AITM_TEST_PART -eq 'checks'){
+              $codexCommand=Get-Command -Name 'codex','codex.exe','codex.cmd' -All -ErrorAction SilentlyContinue | Select-Object -First 1
+              if($null -eq $codexCommand){Write-Output 'Real Codex CLI: not found on the hosted runner; no account or local model was used.'}
+              else{Write-Output ('Real Codex CLI: command detected ('+$codexCommand.CommandType+'); it was not launched because its provenance and an isolated model backend were not verified.')}
+              $pythonRoot=if($env:RUNNER_TOOL_CACHE){Join-Path $env:RUNNER_TOOL_CACHE 'Python'}else{''}
+              $candidate=if($pythonRoot -and [IO.Directory]::Exists($pythonRoot)){Get-ChildItem -LiteralPath $pythonRoot -Filter python.exe -File -Recurse -ErrorAction Stop | Where-Object {$_.FullName -match '\\x64\\python\.exe$'} | Sort-Object FullName -Descending | Select-Object -First 1}else{$null}
+              $verified=$false
+              if($null -ne $candidate){
+                $trusted=[IO.Path]::GetFullPath($pythonRoot).TrimEnd('\')+'\';$path=[IO.Path]::GetFullPath($candidate.FullName)
+                $verified=$path.StartsWith($trusted,[StringComparison]::OrdinalIgnoreCase) -and $path -notmatch '(?i)WindowsApps' -and ($candidate.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and ($candidate.VersionInfo.ProductName -match '(?i)Python' -or $candidate.VersionInfo.FileDescription -match '(?i)Python')
+                $parent=$candidate.Directory
+                while($verified -and $null -ne $parent -and $parent.FullName.Length -ge $pythonRoot.Length){
+                  if(($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){$verified=$false;break};$parent=$parent.Parent
+                }
+              }
+              if($verified){
+                & $candidate.FullName -I -B (Join-Path $source 'windows/tests/Test-DotnetPathSafety.py')
+                if($LASTEXITCODE -ne 0){throw 'The PATH safety guard failed.'}
+                Write-Output 'PATH safety guard: passed using a verified hosted tool-cache interpreter.'
+              }else{Write-Warning 'PATH safety guard was not run: no verified hosted tool-cache Python was found.'}
+            }
+            function Invoke-Isolated([string]$executable,[string[]]$arguments){
+              foreach($argument in $arguments){if($argument.Contains('"') -or $argument.EndsWith('\')){throw 'Unsupported synthetic argument.'}}
+              $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$executable
+              $info.Arguments=($arguments|ForEach-Object {'"'+$_+'"'}) -join ' '
+              $info.WorkingDirectory=$root;$info.UseShellExecute=$false;$info.CreateNoWindow=$true
+              $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true;$info.EnvironmentVariables.Clear()
+              $values=@{
+                SystemRoot=$env:SystemRoot;windir=$env:SystemRoot;PATH=((Join-Path $env:SystemRoot 'System32')+';'+$env:SystemRoot)
+                DOTNET_ADD_GLOBAL_TOOLS_TO_PATH='0';DOTNET_GENERATE_ASPNET_CERTIFICATE='0';DOTNET_CLI_TELEMETRY_OPTOUT='1'
+                USERPROFILE=(Join-Path $root 'profile');APPDATA=(Join-Path $root 'appdata');LOCALAPPDATA=(Join-Path $root 'localappdata')
+                TEMP=(Join-Path $root 'temp');TMP=(Join-Path $root 'temp');RUNNER_TEMP=$env:RUNNER_TEMP
+                CI=$env:CI;GITHUB_ACTIONS=$env:GITHUB_ACTIONS;RUNNER_ENVIRONMENT=$env:RUNNER_ENVIRONMENT;RUNNER_OS=$env:RUNNER_OS
+              }
+              foreach($name in @('ProgramFiles','ProgramFiles(x86)','ProgramW6432','ProgramData','ALLUSERSPROFILE','SystemDrive','ComSpec','PATHEXT')){$value=[Environment]::GetEnvironmentVariable($name);if(-not [string]::IsNullOrEmpty($value)){$values[$name]=$value}}
+              foreach($key in $values.Keys){$info.EnvironmentVariables[$key]=[string]$values[$key]}
+              $process=[Diagnostics.Process]::Start($info)
+              try{
+                $stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
+                if(-not $process.WaitForExit(180000)){$process.Kill($true);[void]$process.WaitForExit(5000);throw 'The synthetic check timed out.'}
+                if($process.ExitCode -ne 0){throw ('Synthetic check failed: '+$stdout.Result+$stderr.Result)}
+                if($stdout.Result){Write-Output $stdout.Result.TrimEnd()};if($stderr.Result){Write-Output $stderr.Result.TrimEnd()}
+              }finally{$process.Dispose()}
+            }
+            $powershell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            if($env:AITM_TEST_PART -eq 'checks'){
+              $tests=if($env:AITM_REMAINING_ONLY -eq '1'){@('Test-CodexPassive.ps1','Test-SourceAvailability.ps1','Test-ReleaseUpdates.ps1')}else{@('Test-CodexPassive.ps1','Test-CodexLifecycle.ps1','Test-CodexObservedTasks.ps1','Test-CodexLongTurn.ps1','Test-CodexIndexHistory.ps1','Test-CodexTitleLookup.ps1','Test-CodexRolloutReader.ps1','Test-CodexRolloutResolution.ps1','Test-CodexAgentCountPreview.ps1','Test-CodexPagedDiscovery.ps1','Test-CodexRecentEventObserver.ps1','Test-CodexTaskGrouping.ps1','Test-CodexGroupProofRecovery.ps1','Test-CodexColdCompletedParent.ps1','Test-CodexStartPlanIntegration.ps1','Test-SnapshotMailbox.ps1','Test-SourceSnapshotWorker.ps1','Test-SourceSnapshotFixture.ps1','Test-SourceWorkerCompactUi.ps1','Test-CodexAgentLastActivity.ps1','Test-CodexAgentLayout.ps1','Test-CodexAgentLifecycle.ps1','Test-CodexEdgeRead.ps1','Test-CodexActivityPipeline.ps1','Test-CodexSessionDiscovery.ps1','Test-CodexActivity.ps1','Test-CompactDotReuse.ps1','Test-CompactSwitchUi.ps1','Test-CodexPlan.ps1','Test-CodexPlanHistory.ps1','Test-SourceAvailability.ps1','Test-ReleaseUpdates.ps1')}
+              $tests=@('Test-UpdatePointer.ps1','Test-UpdateRetry.ps1')+$tests
+              if($env:AITM_REMAINING_ONLY -ne '1'){$tests=@('Test-PersistentPathState.ps1','Test-ActivityIndicator.ps1','Test-LoopUi.ps1','Test-ClaudeLoopUi.ps1','Test-CodexLoopDismissal.ps1','Test-LoopVerifiedGrouping.ps1','Test-ProviderDiscovery.ps1','Test-SourceSnapshotVerifiedLoop.ps1','Test-SourceWorkerDeferredCleanup.ps1','Test-CodexLongLifecycle.ps1','Test-CodexLongLifecyclePipeline.ps1')+$tests}
+              foreach($test in $tests){
+                Write-Output ('Running '+$test)
+                Invoke-Isolated $powershell @('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source ('windows/tests/'+$test)))
+              }
+              if($env:AITM_REMAINING_ONLY -ne '1'){
+                Invoke-Isolated $powershell @('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/tests/Test-CompactLayoutUi.ps1'))
+              }
+            }else{
+              foreach($count in @(0,1,2,24)){foreach($theme in @('dark','light')){foreach($mode in @('expanded','compact')){
+                $stem="agent-count-$count-$theme-$mode-ru"
+                $arguments=@('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/app/CodexProgress.ps1'),'-PreviewActiveTasks','1','-PreviewScenario','planned','-PreviewRelatedAgents','-PreviewRelatedAgentCount',[string]$count,'-PreviewAgentCountUiTest','-PreviewOffscreen','-ThemeOverride',$theme,'-LanguageOverride','ru','-DiagnosticDirectory',(Join-Path $root "temp/diagnostic-$stem"),'-PreferencesFile',(Join-Path $root "temp/preferences-$stem.json"),'-SnapshotFile',(Join-Path $root "screenshots/$stem.png"))
+                if($mode -eq 'compact'){$arguments+='-CompactMode'}
+                if($mode -eq 'expanded' -and $count -gt 0){$arguments+='-PreviewRelatedAgentsExpanded'}
+                Invoke-Isolated $powershell $arguments
+                if(-not [IO.File]::Exists((Join-Path $root "screenshots/$stem.png"))){throw 'Agent count screenshot is missing.'}
+              }}}
+            }
+          }finally{
+            foreach($scope in @('User','Machine')){$before=if($scope -eq 'User'){$beforeUser}else{$beforeMachine};$after=Read-PathState $scope;if($after.Value -cne $before.Value -or $after.Kind -cne $before.Kind){throw "$scope PATH changed."}}
+            if([Environment]::GetEnvironmentVariable('Path','Process') -cne $beforeProcess){throw 'Process PATH changed.'}
+          }
+      - name: Preserve synthetic screenshots
+        if: always() && matrix.part != 'checks' && !contains(github.event.head_commit.message, '[remaining-checks]') && !contains(github.event.head_commit.message, '[checks-only]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-codex-passive-${{ matrix.part }}
+          path: ${{ runner.temp }}/aitm-codex-passive-ci-*/screenshots/*.png
+          if-no-files-found: warn
+          retention-days: 7
