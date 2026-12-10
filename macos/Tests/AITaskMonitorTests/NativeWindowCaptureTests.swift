@@ -126,8 +126,18 @@ final class NativeWindowCaptureTests: XCTestCase {
         var compactPlanFrames: [String: (dots: CGRect, window: NSRect)] = [:]
         var compactActionFrames: [String: CGRect] = [:]
         var compactHeaderFrames: [String: (title: CGRect, progress: CGRect)] = [:]
+        var compactCountWindowFrames: [String: NSRect] = [:]
         for scenario in ["full", "full-tabs", "compact", "compact-plan", "compact-no-plan", "compact-source", "compact-source-loop", "compact-empty-source", "compact-loop", "compact-agent-loop", "compact-extra-loop", "full-loop", "full-loop-source", "full-agent-loop-collapsed", "full-agent-loop", "full-source-warning", "full-overflow-top", "full-overflow-bottom",
-                         "full-overflow-realistic-top", "full-overflow-realistic-bottom"] {
+                         "full-overflow-realistic-top", "full-overflow-realistic-bottom",
+                         "compact-count-0", "compact-count-1", "compact-count-2", "compact-count-12", "compact-count-24",
+                         "compact-count-1-after-24", "compact-count-0-after-1",
+                         "full-count-0", "full-count-1", "full-count-2", "full-count-12", "full-count-24",
+                         "full-count-1-after-24", "full-count-0-after-1",
+                         "compact-count-0-ru", "compact-count-1-ru", "compact-count-2-ru", "compact-count-12-ru", "compact-count-24-ru",
+                         "compact-count-1-after-24-ru", "compact-count-0-after-1-ru",
+                         "full-count-0-ru", "full-count-1-ru", "full-count-2-ru", "full-count-12-ru", "full-count-24-ru",
+                         "full-count-1-after-24-ru", "full-count-0-after-1-ru"] {
+            AppLanguage.previewOverride = scenario.hasSuffix("-ru") ? .ru : .en
             store.isCompact = scenario.hasPrefix("compact")
             if scenario == "full-tabs" {
                 let secondTask = MonitoredTask(id: "second-synthetic-task", provider: .claude,
@@ -178,6 +188,20 @@ final class NativeWindowCaptureTests: XCTestCase {
                                                   partiallyUnavailable: [.deepseek])
             } else if scenario == "full" || scenario == "compact" {
                 store.testReplacePreviewTasks([task])
+            } else if scenario.hasPrefix("compact-count-") || scenario.hasPrefix("full-count-") {
+                let parts = scenario.split(separator: "-")
+                let count = try XCTUnwrap(parts.count > 2 ? Int(parts[2]) : nil)
+                var counted = task
+                counted.codexAgentCount = count
+                counted.codexAgents = (0..<count).map { index in
+                    CodexAgentDetail(id: "count-agent-\(index)", title: "Assistant \(index + 1)",
+                                     activity: "Checking synthetic item \(index + 1)",
+                                     isActive: true, isUnconfirmed: false)
+                }
+                store.testReplacePreviewTasks([counted])
+                if scenario.hasPrefix("full-count-"), !store.isCodexGroupExpanded(task.id) {
+                    store.toggleCodexGroup(task.id)
+                }
             } else if scenario.hasPrefix("full-overflow-") {
                 var overflowing = task
                 if scenario.contains("-realistic-") {
@@ -213,6 +237,26 @@ final class NativeWindowCaptureTests: XCTestCase {
                     let icon = try XCTUnwrap(settingsIconSize, "The settings icon must report its canvas")
                     XCTAssertEqual(icon.width, 16, accuracy: 0.5)
                     XCTAssertEqual(icon.height, 16, accuracy: 0.5)
+                }
+                if scenario.hasPrefix("compact-count-") || scenario.hasPrefix("full-count-") {
+                    let parts = scenario.split(separator: "-")
+                    let expected = try XCTUnwrap(parts.count > 2 ? Int(parts[2]) : nil)
+                    let shown = try XCTUnwrap(store.tasks.first)
+                    XCTAssertEqual(shown.codexAgentCount, expected)
+                    XCTAssertEqual(shown.codexAgents?.count, expected)
+                    XCTAssertEqual(shown.codexAgentCountLabel == nil, expected == 0)
+                    if scenario.hasPrefix("compact-count-") {
+                        if let baseline = compactCountWindowFrames[label] {
+                            XCTAssertEqual(window.frame.height, baseline.height, accuracy: 0.5)
+                            XCTAssertEqual(window.frame.maxY, baseline.maxY, accuracy: 0.5)
+                        } else {
+                            compactCountWindowFrames[label] = window.frame
+                        }
+                        let progress = try XCTUnwrap(shown.compactProgressLabel)
+                        let field = try XCTUnwrap(findField(progress, in: host))
+                        XCTAssertGreaterThanOrEqual(field.visibleRect.height, field.bounds.height - 1)
+                        XCTAssertEqual(field.maximumNumberOfLines, 1)
+                    }
                 }
                 if scenario == "compact-plan" || scenario == "compact-no-plan" || scenario == "compact-source" || scenario == "compact-source-loop" || scenario == "compact-loop" || scenario == "compact-agent-loop" {
                     let dots = try XCTUnwrap(compactDotsFrame, "The compact dots must be visible")

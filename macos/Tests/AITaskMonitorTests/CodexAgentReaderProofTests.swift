@@ -1224,6 +1224,54 @@ final class CodexAgentReaderProofTests: XCTestCase {
     }
 
     @MainActor
+    func testTwentyFourFinishedAgentsLeaveCountAndNewTurnReturns() throws {
+        let (root, ids, files) = try fixture(children: 24)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reader = CodexTaskReader(codexHome: root)
+        let store = TaskStore(codexReader: reader,
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("no-claude")),
+                              previewTasks: [])
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func append(_ kind: String, turn: String, to file: URL, offset: TimeInterval) throws {
+            let row: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(offset)),
+                                      "type": "event_msg", "payload": ["type": kind, "turn_id": turn]]
+            var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+            data.append(10)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd(); try handle.write(contentsOf: data); try handle.close()
+        }
+        for file in files.values { try append("task_started", turn: "bulk-turn", to: file, offset: 1) }
+        var initialCount = false
+        for _ in 0..<80 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 24 { initialCount = true; break }
+        }
+        XCTAssertTrue(initialCount, "All 24 started agents must belong to the same chat")
+        guard initialCount else { return }
+        for (index, id) in ids.enumerated() {
+            try append(index.isMultiple(of: 2) ? "task_complete" : "turn_aborted",
+                       turn: "bulk-turn", to: try XCTUnwrap(files[id]), offset: 2)
+        }
+        var allFinished = false
+        for _ in 0..<80 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if let card = store.tasks.first(where: { $0.id == rootID }),
+               card.codexAgentCount == 0, card.codexAgents?.isEmpty == true { allFinished = true; break }
+        }
+        XCTAssertTrue(allFinished, "An open relationship does not mean its last turn is still running")
+        let resumedID = try XCTUnwrap(ids.last)
+        try append("task_started", turn: "resumed-turn", to: try XCTUnwrap(files[resumedID]), offset: 3)
+        var oneResumed = false
+        for _ in 0..<80 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if let card = store.tasks.first(where: { $0.id == rootID }),
+               card.codexAgentCount == 1, card.codexAgents?.first?.id == resumedID { oneResumed = true; break }
+        }
+        XCTAssertTrue(oneResumed, "A newly started turn must return only that agent to the same chat")
+    }
+
+    @MainActor
     func testFinishedAgentRecordAndFinishedRootWithLiveChild() throws {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }
@@ -1259,18 +1307,59 @@ final class CodexAgentReaderProofTests: XCTestCase {
         try append(["type": "agent_message", "phase": "commentary", "message": "Checked fixtures"],
                    to: childFile, offset: 2)
         try append(["type": "task_complete", "turn_id": "store-turn"], to: childFile, offset: 3)
-        var lastShown = false
+        var finishedHidden = false
         for _ in 0..<12 {
             store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
-            if store.tasks.first(where: { $0.id == rootID })?.codexAgents?.first?.displayedActivity == "Last: Checked fixtures" {
-                lastShown = true; break
+            if let card = store.tasks.first(where: { $0.id == rootID }),
+               card.codexAgentCount == 0, card.codexAgents?.isEmpty == true {
+                finishedHidden = true; break
             }
         }
-        XCTAssertTrue(lastShown, "The final observation survives an agent turn ending")
-        XCTAssertEqual(store.tasks.first(where: { $0.id == rootID })?.codexAgentCount, 1)
+        XCTAssertTrue(finishedHidden, "The finished turn must leave the running count and detail list")
 
         try append(["type": "task_started", "turn_id": "child-next"], to: childFile, offset: 4)
-        try append(["type": "task_complete", "turn_id": "store-turn"], to: parentFile, offset: 5)
+        var childResumed = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 1 { childResumed = true; break }
+        }
+        XCTAssertTrue(childResumed, "A newly started child turn must return to the same chat")
+
+        try append(["type": "turn_aborted", "turn_id": "child-next"], to: childFile, offset: 5)
+        var interruptedHidden = false
+        for _ in 0..<12 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 0 { interruptedHidden = true; break }
+        }
+        XCTAssertTrue(interruptedHidden, "An interrupted turn must leave the running count")
+        try append(["type": "task_started", "turn_id": "child-third"], to: childFile, offset: 6)
+        var childResumedAgain = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 1 { childResumedAgain = true; break }
+        }
+        XCTAssertTrue(childResumedAgain)
+
+        // Two complete child turns can pass between source polls. The older
+        // displayed turn must not remain running after the later turn ended.
+        try append(["type": "task_complete", "turn_id": "child-third"], to: childFile, offset: 7)
+        try append(["type": "task_started", "turn_id": "child-missed"], to: childFile, offset: 8)
+        try append(["type": "task_complete", "turn_id": "child-missed"], to: childFile, offset: 9)
+        var missedEndingHidden = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 0 { missedEndingHidden = true; break }
+        }
+        XCTAssertTrue(missedEndingHidden, "An intervening start and ending must not leave the older turn running")
+        try append(["type": "task_started", "turn_id": "child-fourth"], to: childFile, offset: 10)
+        var resumedAfterMissedTurn = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 1 { resumedAfterMissedTurn = true; break }
+        }
+        XCTAssertTrue(resumedAfterMissedTurn, "A new start after the missed turn must be counted")
+
+        try append(["type": "task_complete", "turn_id": "store-turn"], to: parentFile, offset: 11)
         var parentEnded = false
         for _ in 0..<12 {
             store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
@@ -1280,7 +1369,7 @@ final class CodexAgentReaderProofTests: XCTestCase {
             }
         }
         XCTAssertTrue(parentEnded, "Neither the finished chat nor its child may reappear")
-        try append(["type": "task_started", "turn_id": "parent-next"], to: parentFile, offset: 6)
+        try append(["type": "task_started", "turn_id": "parent-next"], to: parentFile, offset: 12)
         var resumed = false
         for _ in 0..<20 {
             store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()

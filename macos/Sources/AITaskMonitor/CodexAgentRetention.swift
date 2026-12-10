@@ -31,7 +31,12 @@ struct CodexAgentRetention {
         let lastKnownActivity: String?
         /// A verified observation in this snapshot, not proof of a continuous lifetime.
         let current: Bool
+        let currentTurnMatches: Bool
         let active: Bool
+        /// A verified turn start without a matching accepted terminal.
+        let hasOpenTurn: Bool
+        /// The last confirmed state is waiting, not performing work.
+        let waiting: Bool
         let statusUnconfirmed: Bool
         let conflict: Bool
     }
@@ -80,6 +85,10 @@ struct CodexAgentRetention {
         var title: String
         var lastKnownActivity: String?
         var lastStartKey: String
+        var finishedStartKeys: [String]
+        var lastStartFinished: Bool
+        var historyOverflow: Bool
+        var waiting: Bool
     }
 
     private struct RootBinding {
@@ -267,14 +276,26 @@ struct CodexAgentRetention {
                     if agents[node.id] == nil {
                         agents[node.id] = Agent(id: node.id, parentID: parent, identity: node.identity,
                                                 rootID: root.id, ancestry: chain[index...].map(\.id), title: "",
-                                                lastKnownActivity: nil, lastStartKey: "")
+                                                lastKnownActivity: nil, lastStartKey: "", finishedStartKeys: [],
+                                                lastStartFinished: false, historyOverflow: false, waiting: false)
                     }
                 }
                 current.insert(id)
-                if !task.startKey.isEmpty, task.startKey.utf8.count <= 512 {
+                if !task.startKey.isEmpty, task.startKey.utf8.count <= 512,
+                   agents[id]?.finishedStartKeys.contains(task.startKey) != true,
+                   agents[id]?.historyOverflow != true,
+                   agents[id]?.lastStartKey != task.startKey {
                     agents[id]?.lastStartKey = task.startKey
+                    agents[id]?.lastStartFinished = false
+                    agents[id]?.waiting = false
                 }
-                if task.verifiedTitleHeaderDigest == first.identity.headerDigest,
+                if !task.startKey.isEmpty, task.startKey == agents[id]?.lastStartKey,
+                   agents[id]?.lastStartFinished == false, !task.isUnconfirmed,
+                   task.isActive || task.isWaiting {
+                    agents[id]?.waiting = task.isWaiting
+                }
+                if !task.startKey.isEmpty, task.startKey == agents[id]?.lastStartKey,
+                   task.verifiedTitleHeaderDigest == first.identity.headerDigest,
                    (task.lastKnownActivity?.utf16.count ?? 0) <= 4096 {
                     agents[id]?.lastKnownActivity = task.lastKnownActivity
                 }
@@ -283,6 +304,30 @@ struct CodexAgentRetention {
                     !title.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
                     agents[id]?.title = title
                 }
+            }
+            // A completed turn no longer counts as running, but the node must
+            // remain available to attach its current and future descendants.
+            for (rawID, evidence) in terminalEvidence {
+                guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
+                      let agent = agents[id], !agent.lastStartKey.isEmpty,
+                      evidence.file == agent.identity.file, evidence.startKey == agent.lastStartKey else { continue }
+                if let visible = taskByID[id], visible.isActive || visible.isWaiting { continue }
+                if let observation = terminalActivities[id] {
+                    guard observation.file == evidence.file, observation.startKey == evidence.startKey,
+                          observation.headerDigest == agent.identity.headerDigest else { continue }
+                } else {
+                    guard currentNodes[id]?.identity == agent.identity else { continue }
+                }
+                if !agent.finishedStartKeys.contains(evidence.startKey) {
+                    if agent.finishedStartKeys.count < 128 {
+                        agents[id]?.finishedStartKeys.append(evidence.startKey)
+                    } else {
+                        // Never resurrect evicted historical starts. Further
+                        // starts require independent continuity evidence.
+                        agents[id]?.historyOverflow = true
+                    }
+                }
+                agents[id]?.lastStartFinished = true
             }
             // A parent may finish before its group has acquired a retained
             // card binding. In that case require the terminal's independently
@@ -313,10 +358,14 @@ struct CodexAgentRetention {
                 }
                 let present = current.contains(agent.id) && !conflicts.contains(agent.id)
                 let task = present ? taskByID[agent.id] : nil
+                let currentTurnMatches = present && task?.startKey == agent.lastStartKey
                 return Member(id: agent.id, parentID: agent.parentID, identity: agent.identity, title: agent.title,
                               lastKnownActivity: agent.lastKnownActivity,
-                              current: present, active: present && (task?.isActive == true) && (task?.isUnconfirmed != true),
-                              statusUnconfirmed: !present || (task?.isUnconfirmed == true),
+                              current: present, currentTurnMatches: currentTurnMatches,
+                              active: currentTurnMatches && (task?.isActive == true) && (task?.isUnconfirmed != true),
+                              hasOpenTurn: !agent.lastStartKey.isEmpty && !agent.lastStartFinished,
+                              waiting: agent.waiting,
+                              statusUnconfirmed: !currentTurnMatches || (task?.isUnconfirmed == true),
                               conflict: conflicts.contains(agent.id) || transientConflicts.contains(agent.id))
             }
             if conflicts.contains(rootID) || transientConflicts.contains(rootID) { groupConflicts.insert(rootID) }
