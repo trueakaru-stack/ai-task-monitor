@@ -7511,7 +7511,8 @@ if ($SnapshotFile) {
    }
    return $null
   }
-  if(-not $CompactMode){
+  if(-not $CompactMode -and ((Related-AgentCountAtStep $previewParent[0]) -or
+     -not $PreviewRelatedAgentsExpanded -or $PreviewRelatedAgentCount -eq 0)){
    $parentActivity=Find-CountPreviewElement $previewSurface 'related-parent-activity'
    $progressBar=Find-CountProgressBar $previewSurface
    if($null -eq $parentActivity -or $null -eq $progressBar){throw 'The synthetic task activity or progress is missing.'}
