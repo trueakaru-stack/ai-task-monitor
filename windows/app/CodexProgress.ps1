@@ -2542,7 +2542,7 @@ function Find-PriorLifecycle([string]$path,[string]$id='') {
  } finally {$stream.Dispose()}
 }
 
-function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
+function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false,[bool]$DeferPriorScan=$false) {
  if($id -notmatch '^[A-Za-z0-9_-]{1,128}$'){return [PSCustomObject]@{State="unknown";HasStartMarker=$false;UpdatedUtc=[DateTime]::MinValue;StartKey="";StartedUtc=[DateTime]::MinValue}}
  $path = Session-File $id
  if (-not $path -or -not (Test-Path -LiteralPath $path)) { return [PSCustomObject]@{State="unknown";HasStartMarker=$false;UpdatedUtc=[DateTime]::MinValue;StartKey="";StartedUtc=[DateTime]::MinValue} }
@@ -2553,6 +2553,8 @@ function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
   $lastEventUtc=[DateTime]$cached.LastEventUtc
   $startKey=if($null -ne $cached.PSObject.Properties["StartKey"]){[string]$cached.StartKey}else{""}
   $startedUtc=if($null -ne $cached.PSObject.Properties["StartedUtc"]){[DateTime]$cached.StartedUtc}else{[DateTime]::MinValue}
+   $completedStartKeys=if($null -ne $cached.PSObject.Properties['CompletedStartKeys']){@($cached.CompletedStartKeys)}else{@()}
+   $startObservedInTail=$null -ne $cached.PSObject.Properties['StartObservedInTail'] -and [bool]$cached.StartObservedInTail
  }else{
   $tailLimit=2097152
   $tail=Read-TailText $path $tailLimit $true
@@ -2569,6 +2571,10 @@ function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
    $startKey=if($initial){[string]$initial.StartKey}else{''}
    $startedUtc=if($initial){[DateTime]$initial.StartedUtc}else{[DateTime]::MinValue}
    $lastEventUtc=if($initial){[DateTime]$initial.LastEventUtc}else{[DateTime]::MinValue}
+    $completedStartKeys=New-Object 'Collections.Generic.List[string]';$seenCompleted=@{}
+    if($initial -and $null -ne $initial.PSObject.Properties['CompletedStartKeys']){
+     foreach($key in @($initial.CompletedStartKeys)){if($key -and -not $seenCompleted.ContainsKey([string]$key)){$completedStartKeys.Add([string]$key);$seenCompleted[[string]$key]=$true}}
+    }
    $latestTailEventUtc=[DateTime]::MinValue;$sawStart=$false
    foreach($line in ($text -split "`r?`n")){
    if($line.Length -gt 1048576 -or $line -notmatch '"event_msg"'){continue}
@@ -2584,6 +2590,7 @@ function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
      # Drop the cached turn until a later, locally owned start is observed.
      $lifecycle='uncertain_terminal';$turnId='';$startKey='';$startedUtc=[DateTime]::MinValue
      $lastEventUtc=[DateTime]::MinValue;$sawStart=$true
+      $completedStartKeys.Clear();$seenCompleted.Clear()
     }
     continue
    }
@@ -2605,16 +2612,19 @@ function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
    if($eventType -in @("task_complete","turn_complete","turn_aborted")){
     # A terminal without a matching turn ID cannot close an observed turn.
     if(-not $turnId -or -not $eventTurn){$lifecycle="uncertain_terminal";continue}
-    if($lifecycle -eq "task_started"){$lifecycle=if($eventType -eq "turn_aborted"){"turn_aborted"}else{"task_complete"}}
+     if($lifecycle -eq "task_started"){
+      if($startKey -and -not $seenCompleted.ContainsKey($startKey) -and $completedStartKeys.Count -lt 1024){$completedStartKeys.Add($startKey);$seenCompleted[$startKey]=$true}
+      $lifecycle=if($eventType -eq "turn_aborted"){"turn_aborted"}else{"task_complete"}
+     }
     continue
    }
    if($eventType -in @("task_started","turn_started")){$startedUtc=$timestamp}
    if($timestamp -gt $lastEventUtc){$lastEventUtc=$timestamp}
    }
-   return [PSCustomObject]@{Lifecycle=$lifecycle;TurnId=$turnId;LastEventUtc=$lastEventUtc;StartKey=$startKey;StartedUtc=$startedUtc;LatestTailEventUtc=$latestTailEventUtc;SawStart=$sawStart}
+   return [PSCustomObject]@{Lifecycle=$lifecycle;TurnId=$turnId;LastEventUtc=$lastEventUtc;StartKey=$startKey;StartedUtc=$startedUtc;CompletedStartKeys=$completedStartKeys.ToArray();LatestTailEventUtc=$latestTailEventUtc;SawStart=$sawStart}
   }
   $parsed=& $parseTail $tail $seed
-  if($null -eq $seed -and -not $scannedPrior -and -not $parsed.SawStart -and [long]$file.Length -gt $tailLimit){
+  if(-not $DeferPriorScan -and $null -eq $seed -and -not $scannedPrior -and -not $parsed.SawStart -and [long]$file.Length -gt $tailLimit){
    $priorLock=Lock-State (Join-Path $lockDirectory "$id.lock")
    if($priorLock -eq 'unavailable'){throw 'Codex session lock cannot be checked.'}
    if($priorLock -eq 'present' -or $AllowPriorWithoutLock){
@@ -2624,14 +2634,14 @@ function Thread-State([string]$id,[bool]$AllowPriorWithoutLock=$false) {
    }
   }
   $lifecycle=[string]$parsed.Lifecycle;$turnId=[string]$parsed.TurnId;$lastEventUtc=[DateTime]$parsed.LastEventUtc
-  $startKey=[string]$parsed.StartKey;$startedUtc=[DateTime]$parsed.StartedUtc
-  $script:lifecycleState[$path]=[PSCustomObject]@{Length=[long]$file.Length;Stamp=$file.LastWriteTimeUtc.Ticks;Lifecycle=$lifecycle;TurnId=$turnId;LastEventUtc=$lastEventUtc;StartKey=$startKey;StartedUtc=$startedUtc;PriorScanComplete=$scannedPrior}
+   $startKey=[string]$parsed.StartKey;$startedUtc=[DateTime]$parsed.StartedUtc;$completedStartKeys=@($parsed.CompletedStartKeys);$startObservedInTail=[bool]$parsed.SawStart
+   $script:lifecycleState[$path]=[PSCustomObject]@{Length=[long]$file.Length;Stamp=$file.LastWriteTimeUtc.Ticks;Lifecycle=$lifecycle;TurnId=$turnId;LastEventUtc=$lastEventUtc;StartKey=$startKey;StartedUtc=$startedUtc;CompletedStartKeys=$completedStartKeys;StartObservedInTail=$startObservedInTail;PriorScanComplete=$scannedPrior}
  }
  $hasStart=$lifecycle -eq "task_started"
  $lock=if($hasStart){Lock-State (Join-Path $lockDirectory "$id.lock")}else{"missing"}
  if($lock -eq "unavailable"){throw "Codex session lock cannot be checked."}
  $state=if($lifecycle -eq "task_complete"){"completed"}elseif($lifecycle -eq "turn_aborted"){"interrupted"}else{"unknown"}
- return [PSCustomObject]@{State=$state;HasStartMarker=$hasStart;AmbiguousTerminal=($lifecycle -eq 'uncertain_terminal');UpdatedUtc=$file.LastWriteTimeUtc;ObservedLength=[long]$file.Length;ObservedStamp=[long]$file.LastWriteTimeUtc.Ticks;StartKey=$startKey;StartedUtc=$startedUtc;LockState=$lock}
+  return [PSCustomObject]@{State=$state;HasStartMarker=$hasStart;AmbiguousTerminal=($lifecycle -eq 'uncertain_terminal');UpdatedUtc=$file.LastWriteTimeUtc;ObservedLength=[long]$file.Length;ObservedStamp=[long]$file.LastWriteTimeUtc.Ticks;StartKey=$startKey;StartedUtc=$startedUtc;CompletedStartKeys=$completedStartKeys;StartObservedInTail=$startObservedInTail;LockState=$lock}
 }
 
 function Codex-Uncertain([string]$id,$threadState) {
@@ -2681,7 +2691,7 @@ function Update-CodexRolloutPaths($snapshot,$sessions) {
  $script:codexRolloutPaths=$next;$script:codexRolloutSnapshot=$snapshot
 }
 
-function Confirm-CodexTerminal([string]$id,$state,[string]$path,[string]$identity='') {
+function Confirm-CodexTerminal([string]$id,$state,[string]$path,[string]$identity='',[bool]$AllowCompletedSequence=$false) {
  if([string](Prop $state 'State' '') -notin @('completed','interrupted')){return $false}
  $reader=Get-Variable -Scope Script -Name codexRolloutReader -ErrorAction SilentlyContinue
  if($null -eq $reader){return $true}
@@ -2697,7 +2707,48 @@ function Confirm-CodexTerminal([string]$id,$state,[string]$path,[string]$identit
  if($script:codexObservedStarts.ContainsKey($id)){
   $start=$script:codexObservedStarts[$id]
   if(-not [string]::Equals([string]$start.Path,$path,[StringComparison]::OrdinalIgnoreCase) -or
-     [string]$start.StartKey -cne [string]$state.StartKey -or [string](Prop $start 'Identity' '') -cne $identity){return $false}
+     [string](Prop $start 'Identity' '') -cne $identity){return $false}
+  if([string]$start.StartKey -cne [string]$state.StartKey){
+   # A skipped turn can be advanced only when the journal proves the old end
+   # and an immutable observed prefix connects it to this newer terminal.
+   if(-not $AllowCompletedSequence -or -not [string]$start.StartKey -or
+      @((Prop $state 'CompletedStartKeys' @())) -cnotcontains [string]$start.StartKey -or
+      -not [bool](Prop $start 'HasLiveObservation' $false)){return $false}
+   $digest=[string](Prop $start 'PrefixDigest' '');$length=[long](Prop $start 'PrefixLength' 0)
+   $prefixReader=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
+   if($length -le 0 -or $null -eq $prefixReader -or $null -eq $prefixReader.Value){return $false}
+   try{
+    if(-not $digest){
+     $baseline=$prefixReader.Value.LifecyclePrefix($id,$path,$identity,$length,
+      [long](Prop $start 'PrefixVersionLength' -1),[long](Prop $start 'PrefixVersionStamp' 0),$true)
+     if(-not [bool](Prop $baseline 'Ready' $false) -or -not [string](Prop $baseline 'Digest' '')){return $false}
+     $digest=[string]$baseline.Digest;$start.PrefixDigest=$digest
+    }
+    $currentLength=[long](Prop $state 'ObservedLength' -1);$currentStamp=[long](Prop $state 'ObservedStamp' 0)
+    if([string](Prop $start 'TerminalProofKey' '') -cne [string]$state.StartKey){
+     $start.TerminalProofKey=[string]$state.StartKey;$start.TerminalVersionLength=$currentLength;$start.TerminalVersionStamp=$currentStamp
+    }
+    $verifiedPrefix=$prefixReader.Value.LifecyclePrefix($id,$path,$identity,$length,
+     [long]$start.TerminalVersionLength,[long]$start.TerminalVersionStamp,$true)
+    if([bool](Prop $verifiedPrefix 'Invalid' $false) -and
+       ($currentLength -ne [long]$start.TerminalVersionLength -or $currentStamp -ne [long]$start.TerminalVersionStamp)){
+     $start.TerminalVersionLength=$currentLength;$start.TerminalVersionStamp=$currentStamp
+     $verifiedPrefix=$prefixReader.Value.LifecyclePrefix($id,$path,$identity,$length,$currentLength,$currentStamp,$true)
+    }
+    if(-not [bool](Prop $verifiedPrefix 'Ready' $false) -or [string](Prop $verifiedPrefix 'Digest' '') -cne $digest){return $false}
+    if([long](Prop $verifiedPrefix 'ValidatedLength' -1) -ne $currentLength -or
+       [long](Prop $verifiedPrefix 'ValidatedWriteTicks' 0) -ne $currentStamp){
+     $start.TerminalVersionLength=$currentLength;$start.TerminalVersionStamp=$currentStamp
+     [void]$prefixReader.Value.LifecyclePrefix($id,$path,$identity,$length,$currentLength,$currentStamp,$true)
+     return $false
+    }
+   }catch{return $false}
+   $script:codexObservedStarts[$id]=[PSCustomObject]@{Path=$path;StartKey=[string]$state.StartKey;Identity=$identity;
+    HasLiveObservation=[bool](Prop $start 'HasLiveObservation' $false);PrefixLength=[long](Prop $start 'PrefixLength' 0);PrefixDigest=[string](Prop $start 'PrefixDigest' '');
+    PrefixVersionLength=[long](Prop $start 'PrefixVersionLength' 0);PrefixVersionStamp=[long](Prop $start 'PrefixVersionStamp' 0);
+    TerminalProofKey='';TerminalVersionLength=[long]0;TerminalVersionStamp=[long]0}
+   [void]$script:codexTerminalChecks.Remove($id)
+  }
  }else{
   # On a cold start the matching start and terminal may already be in the
   # verified rollout. A subsequent database lookup is still required below.
@@ -3657,6 +3708,12 @@ function Group-CodexTasks($tasks,$links,$titles,$confirmedTerminations=@{}) {
    if(-not $local.ContainsKey($root) -or -not [bool](Prop $local[$root] 'Active' $false)){$hiddenRoots[$root]=$true}
   }
  }
+ $countsAsWorking={param($member)
+  if([bool](Prop $member 'Paused' $false)){return $false}
+  if([bool](Prop $member 'Active' $false)){return $true}
+  if([bool](Prop $member 'AgentTurnInactive' $false)){return $false}
+  return [bool](Prop $member 'AgentLastKnownActive' $false)
+ }
  $result=New-Object 'Collections.Generic.List[object]'
  foreach($id in @($local.Keys)){
   if($members.ContainsKey($id) -or $hiddenRoots.ContainsKey($id)){continue}
@@ -3670,7 +3727,9 @@ function Group-CodexTasks($tasks,$links,$titles,$confirmedTerminations=@{}) {
   }
   if($groups.ContainsKey($id)){
    $task=$task.PSObject.Copy();$unknown=$false
-   $agentIds=[string[]]@($groups[$id].Keys);[Array]::Sort($agentIds,[StringComparer]::OrdinalIgnoreCase)
+   # Keep idle assistants in the relationship graph so their active
+   # descendants remain attached, but do not present them as working.
+   $agentIds=[string[]]@($groups[$id].Keys | Where-Object {& $countsAsWorking $local[$_]});[Array]::Sort($agentIds,[StringComparer]::OrdinalIgnoreCase)
    $agents=New-Object 'Collections.Generic.List[object]'
    foreach($member in $agentIds){$agents.Add($local[$member]);if(-not [bool](Prop $local[$member] 'Active' $false) -and -not [bool](Prop $local[$member] 'Paused' $false)){$unknown=$true}}
    $task|Add-Member -NotePropertyMembers @{RelatedAgentCount=$agentIds.Length;RelatedAgentsUnconfirmed=$unknown;RelatedAgentIds=$agentIds;RelatedAgents=$agents.ToArray()} -Force
@@ -3679,17 +3738,19 @@ function Group-CodexTasks($tasks,$links,$titles,$confirmedTerminations=@{}) {
  }
  foreach($parent in @($groups.Keys)){
   if($local.ContainsKey($parent) -or $hiddenRoots.ContainsKey($parent)){continue}
-  # An open assistant may merely be waiting for another assignment after its
-  # turn ended. It cannot by itself revive a missing parent task.
-  $hasWorkingOrPausedAgent=$false
+  # A paused assistant can keep its task visible without being counted as
+  # working. Preserve a last verified active member across a source failure.
+  $hasWorkingAgent=$false;$hasPausedAgent=$false
   foreach($member in @($groups[$parent].Keys)){
-   if([bool](Prop $local[$member] 'Active' $false) -or [bool](Prop $local[$member] 'Paused' $false)){$hasWorkingOrPausedAgent=$true;break}
+   if(& $countsAsWorking $local[$member]){$hasWorkingAgent=$true}
+   if([bool](Prop $local[$member] 'Paused' $false)){$hasPausedAgent=$true}
   }
-  if(-not $hasWorkingOrPausedAgent){continue}
+  if(-not $hasWorkingAgent -and -not $hasPausedAgent){continue}
   $title=if($titles.ContainsKey($parent)){[string]$titles[$parent]}else{''}
   if([string]::IsNullOrWhiteSpace($title) -or $title -ceq 'Guardian review'){continue}
   $generated=$false
-  $agentIds=[string[]]@($groups[$parent].Keys);[Array]::Sort($agentIds,[StringComparer]::OrdinalIgnoreCase)
+  $agentIds=[string[]]@($groups[$parent].Keys | Where-Object {& $countsAsWorking $local[$_]});[Array]::Sort($agentIds,[StringComparer]::OrdinalIgnoreCase)
+  if($agentIds.Length -eq 0 -and -not $hasPausedAgent){continue}
   $agents=New-Object 'Collections.Generic.List[object]';$unknown=$false
   foreach($member in $agentIds){$agents.Add($local[$member]);if(-not [bool](Prop $local[$member] 'Active' $false) -and -not [bool](Prop $local[$member] 'Paused' $false)){$unknown=$true}}
   $result.Add([PSCustomObject]@{Id=$parent;Title=$title;TitleGenerated=$generated;Activity='Статус не подтверждён';ActivityGenerated=$true;ActivityObserved=$false;Active=$false;Paused=$false;Progress=$null;ProgressKind='none';ProgressBasis='task';Provider='codex';ProviderName='Codex';Status='Статус не подтверждён';Updated=[DateTime]::MinValue;Started=[DateTime]::MinValue;StartKey='';Steps=@();Source='Оценка активности';PlanConfirmed=$false;RelatedAgentCount=$agentIds.Length;RelatedAgentsUnconfirmed=$unknown;RelatedAgentIds=$agentIds;RelatedAgents=$agents.ToArray()})
@@ -3944,6 +4005,20 @@ function Codex-Tasks {
   if($null -ne $agentLink -and [string](Prop $agentLink 'EdgeStatus' '') -ceq 'closed'){$script:codexTerminated[$id]=$true;continue}
   $agentPath=if($null -ne $verifiedPaths -and $verifiedPaths.ContainsKey($id)){[string]$verifiedPaths[$id]}else{''}
   $agentIdentity=if($activityIdentities.ContainsKey($id)){$activityIdentities[$id]}else{''}
+  if(-not $agentIdentity){
+   # A rollout lookup can temporarily lose its selected path as well as its
+   # identity. Keep an already verified assistant internal in either case;
+   # an unrelated, never-identified root remains eligible for display.
+   $previouslyVerifiedAssistant=$false
+   foreach($previous in @($script:lastCodexTasks)){
+    if([string](Prop $previous 'Id' '') -cne $id){continue}
+    if([bool](Prop $previous 'PreviouslyVerifiedAssistantPending' $false) -or
+       (([bool](Prop $previous 'AgentKnownOpen' $false) -or [string](Prop $previous 'AgentNickname' '')) -and
+        [string](Prop $previous 'ActivityPath' '') -and [string](Prop $previous 'ActivityIdentity' ''))){$previouslyVerifiedAssistant=$true}
+    break
+   }
+   if($previouslyVerifiedAssistant){$script:codexUnconfirmedEndings[$id]=$true;$script:codexIdentityPending[$id]=$true;continue}
+  }
   if($agentPath -and $script:codexObservedStarts.ContainsKey($id)){
    $priorStart=$script:codexObservedStarts[$id]
    if([string]::Equals([string]$priorStart.Path,$agentPath,[StringComparison]::OrdinalIgnoreCase) -and [string](Prop $priorStart 'Identity' '')){
@@ -3987,7 +4062,8 @@ function Codex-Tasks {
    $verifiedReferencedParent=[bool](Prop $rootReference 'IsRoot' $false) -and -not [bool](Prop $rootReference 'Conflict' $false) -and
     [string](Prop $rootReference 'IdentityToken' '') -ceq $agentIdentity
   }
-  $threadState = Thread-State $id ($unindexed -or $verifiedReferencedParent)
+  $verifiedAssistantReference=$null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false) -and $agentPath -and $agentIdentity
+  $threadState = Thread-State $id ($unindexed -or $verifiedReferencedParent) ([bool]$verifiedAssistantReference)
   if($null -ne $retainedWatch -and $null -ne $identityReader){
    $verified=$identityReader::CaptureHeaderIdentity($watchPath,$id)
    if(-not $verified){$script:codexIdentityPending[$id]=$true;continue}
@@ -4002,7 +4078,7 @@ function Codex-Tasks {
    try{
     $selectedPath=Session-File $id
     $longLock=Lock-State (Join-Path $lockDirectory "$id.lock")
-    $eligible=$unindexed -or $verifiedReferencedParent -or $longLock -eq 'present' -or $threadState.UpdatedUtc -ge $script:monitorStartedUtc
+     $eligible=$unindexed -or $verifiedReferencedParent -or $verifiedAssistantReference -or $longLock -eq 'present' -or $threadState.UpdatedUtc -ge $script:monitorStartedUtc
     if($eligible -and [string]::Equals($selectedPath,$agentPath,[StringComparison]::OrdinalIgnoreCase)){
      $candidateProof=$identityObserver.Value.LongLifecycle($id,$agentPath,$agentIdentity)
      if([bool](Prop $candidateProof 'Ready' $false) -and [string](Prop $candidateProof 'IdentityToken' '') -ceq $agentIdentity -and
@@ -4032,11 +4108,23 @@ function Codex-Tasks {
    }
   }
   if($knownAgent -and $threadState.State -in @('completed','interrupted')){
-   # A completed turn does not close its assistant. Keep the verified member
-   # in the count without presenting its previous action as current.
+   # A terminal can hide an assistant only after the selected file, turn and
+   # later database lookup agree. Until then retain its last verified state.
+   $previousAgent=$null
+   foreach($previous in @($script:lastCodexTasks)){
+    if([string](Prop $previous 'Id' '') -ceq $id -and $agentPath -and $agentIdentity -and
+       [string]::Equals([string](Prop $previous 'ActivityPath' ''),$agentPath,[StringComparison]::OrdinalIgnoreCase) -and
+       [string](Prop $previous 'ActivityIdentity' '') -ceq $agentIdentity){$previousAgent=$previous;break}
+   }
+   $inactive=$agentPath -and $agentIdentity -and (Confirm-CodexTerminal $id $threadState $agentPath $agentIdentity $true)
+   if(-not $inactive -and $null -ne $previousAgent -and [bool](Prop $previousAgent 'AgentTurnInactive' $false) -and
+      [string](Prop $previousAgent 'AgentTurnEvidenceKey' '') -and
+      [string](Prop $previousAgent 'AgentTurnEvidenceKey' '') -ceq [string](Prop $threadState 'StartKey' '')){$inactive=$true}
+   $lastKnownActive=-not $inactive -and $null -ne $previousAgent -and -not [bool](Prop $previousAgent 'Paused' $false) -and
+    ([bool](Prop $previousAgent 'Active' $false) -or [bool](Prop $previousAgent 'AgentLastKnownActive' $false))
    $agentStart=[string](Prop $threadState 'StartKey' '')
    $agentLast=if($agentPath -and $agentIdentity){Codex-LastAgentActivity $id $agentStart $agentPath $agentIdentity $activityVersions[$id] $longProof}else{''}
-   $items.Add([PSCustomObject]@{Id=$id;Title=$title;TitleGenerated=$titleGenerated;Activity='';AgentLastActivity=$agentLast;AgentKnownOpen=$true;ActivityGenerated=$true;ActivityObserved=$false;ActivityPath=$agentPath;ActivityIdentity=$agentIdentity;Active=$false;Paused=$false;Progress=$null;ProgressKind='none';ProgressBasis='task';Provider='codex';ProviderName='Codex';Status='Статус не подтверждён';Updated=[DateTime]::MinValue;Started=[DateTime]::MinValue;StartKey='';Steps=@();Source='Оценка активности';PlanConfirmed=$false;AgentNickname=[string](Prop $agentLink 'AgentNickname' '')})
+   $items.Add([PSCustomObject]@{Id=$id;Title=$title;TitleGenerated=$titleGenerated;Activity='';AgentLastActivity=$agentLast;AgentKnownOpen=$true;AgentTurnInactive=[bool]$inactive;AgentTurnEvidenceKey=$(if($inactive){$agentStart}else{''});AgentLastKnownActive=[bool]$lastKnownActive;ActivityGenerated=$true;ActivityObserved=$false;ActivityPath=$agentPath;ActivityIdentity=$agentIdentity;Active=$false;Paused=$false;Progress=$null;ProgressKind='none';ProgressBasis='task';Provider='codex';ProviderName='Codex';Status='Статус не подтверждён';Updated=[DateTime]::MinValue;Started=[DateTime]::MinValue;StartKey='';Steps=@();Source='Оценка активности';PlanConfirmed=$false;AgentNickname=[string](Prop $agentLink 'AgentNickname' '')})
    continue
   }
   $recentObserved=$false;$currentPath=''
@@ -4080,7 +4168,34 @@ function Codex-Tasks {
     }
    }elseif($currentPath -and $threadState.State -eq 'unknown' -and $threadState.HasStartMarker -and $threadState.StartKey){
     $startIdentity=if($activityIdentities.ContainsKey($id) -and $script:codexRolloutPaths.ContainsKey($id)){$activityIdentities[$id]}else{''}
-    $script:codexObservedStarts[$id]=[PSCustomObject]@{Path=$currentPath;StartKey=[string]$threadState.StartKey;Identity=$startIdentity}
+    $prefixLength=[long](Prop $threadState 'ObservedLength' 0);$prefixDigest=''
+    $prefixVersionLength=$prefixLength;$prefixVersionStamp=[long](Prop $threadState 'ObservedStamp' 0)
+    $previousStart=if($script:codexObservedStarts.ContainsKey($id)){$script:codexObservedStarts[$id]}else{$null}
+    if($null -ne $previousStart -and [string]$previousStart.StartKey -ceq [string]$threadState.StartKey -and
+       [string]::Equals([string]$previousStart.Path,$currentPath,[StringComparison]::OrdinalIgnoreCase) -and
+       [string](Prop $previousStart 'Identity' '') -ceq $startIdentity -and [bool](Prop $previousStart 'HasLiveObservation' $false)){
+     $prefixLength=[long](Prop $previousStart 'PrefixLength' 0);$prefixDigest=[string](Prop $previousStart 'PrefixDigest' '')
+     $prefixVersionLength=[long](Prop $previousStart 'PrefixVersionLength' 0);$prefixVersionStamp=[long](Prop $previousStart 'PrefixVersionStamp' 0)
+    }
+    if(-not $prefixDigest -and $null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false) -and $startIdentity -and $prefixLength -gt 0){
+     try{
+      $prefixReader=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
+      if($null -ne $prefixReader -and $null -ne $prefixReader.Value){
+       $baseline=$prefixReader.Value.LifecyclePrefix($id,$currentPath,$startIdentity,$prefixLength,$prefixVersionLength,$prefixVersionStamp,$true)
+       $currentLength=[long](Prop $threadState 'ObservedLength' 0);$currentStamp=[long](Prop $threadState 'ObservedStamp' 0)
+       if([bool](Prop $baseline 'Invalid' $false) -and [bool](Prop $threadState 'StartObservedInTail' $false) -and
+          ($currentLength -ne $prefixVersionLength -or $currentStamp -ne $prefixVersionStamp)){
+        $prefixLength=$currentLength;$prefixVersionLength=$currentLength;$prefixVersionStamp=$currentStamp
+        $baseline=$prefixReader.Value.LifecyclePrefix($id,$currentPath,$startIdentity,$prefixLength,$prefixVersionLength,$prefixVersionStamp,$true)
+       }
+       if([bool](Prop $baseline 'Ready' $false)){$prefixDigest=[string](Prop $baseline 'Digest' '')}
+      }
+     }catch{}
+    }
+    $script:codexObservedStarts[$id]=[PSCustomObject]@{Path=$currentPath;StartKey=[string]$threadState.StartKey;Identity=$startIdentity;
+     HasLiveObservation=($null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false));PrefixLength=$prefixLength;PrefixDigest=$prefixDigest;
+     PrefixVersionLength=$prefixVersionLength;PrefixVersionStamp=$prefixVersionStamp;
+     TerminalProofKey='';TerminalVersionLength=[long]0;TerminalVersionStamp=[long]0}
     [void]$script:codexTerminalChecks.Remove($id)
    }
   }
@@ -4089,7 +4204,7 @@ function Codex-Tasks {
   $uncertain = Codex-Uncertain $id $threadState
   # A start observed for this task without a matching terminal is treated as
   # working. A live writer/operation itself is not inferred from the rollout.
-  $eventActive = $threadState.State -eq "active" -or ($uncertain -and [bool]$threadState.HasStartMarker)
+   $eventActive = $threadState.State -eq "active" -or ($uncertain -and [bool]$threadState.HasStartMarker)
   if($eventActive){$uncertain=$false}
   if($threadState.State -in @("interrupted","unobserved")){
    if($unindexed){
@@ -4152,12 +4267,45 @@ function Codex-Tasks {
   # The child identity was verified independently of the full root proof.
   # Preserve that classification while refusing an unverified grouping.
   $agentNickname=if($subagentRefs.ContainsKey($id)){[string](Prop $subagentRefs[$id] 'AgentNickname' '')}else{''}
+  if(-not $agentNickname -and $unindexed -and $null -ne $identityReader -and
+     $script:unindexedWatch.ContainsKey($id) -and $script:unindexedPaths.ContainsKey($id)){
+   # Parent references may lag behind discovery, even before SQLite has a row
+   # for this candidate. Strict metadata and the independently watched file
+   # identity classify it without removing it from background discovery.
+   try{
+    $earlyPath=[string](Prop $session 'path' '')
+    $earlyWatch=$script:unindexedWatch[$id]
+    if(-not $earlyPath -or
+       -not [string]::Equals($earlyPath,[string]$script:unindexedPaths[$id],[StringComparison]::OrdinalIgnoreCase) -or
+       -not [string]::Equals($earlyPath,[string](Prop $earlyWatch 'Path' ''),[StringComparison]::OrdinalIgnoreCase) -or
+       -not [string]::Equals($earlyPath,[string](Session-File $id),[StringComparison]::OrdinalIgnoreCase)){throw 'Unselected unindexed rollout.'}
+    $before=$identityReader::CaptureHeaderIdentity($earlyPath,$id)
+    $earlyChild=Codex-ReadSubagentMetadata $id
+    $after=$identityReader::CaptureHeaderIdentity($earlyPath,$id)
+    if($before -and $before -ceq [string](Prop $earlyWatch 'Identity' '') -and $after -ceq $before -and
+       [string]::Equals($earlyPath,[string](Session-File $id),[StringComparison]::OrdinalIgnoreCase) -and
+       $null -ne $earlyChild -and [string](Prop $earlyChild 'ParentThreadId' '') -and
+       [string](Prop $earlyChild 'AgentNickname' '')){
+     $agentNickname=[string]$earlyChild.AgentNickname
+    }
+   }catch{}
+  }
   $activityPath=if($currentPath -and $script:codexRolloutPaths.ContainsKey($id) -and [string]::Equals([string]$script:codexRolloutPaths[$id],$currentPath,[StringComparison]::OrdinalIgnoreCase)){$currentPath}else{''}
   $activityIdentity=if($activityPath -and $activityIdentities.ContainsKey($id)){$activityIdentities[$id]}else{''}
   $lastAvailable=if($activityPath -and $activityIdentity){Codex-LastAgentActivity $id $startKey $activityPath $activityIdentity $activityVersions[$id] $longProof}else{''}
   $isAgent=$null -ne $agentLink -and -not [bool](Prop $agentLink 'IsRoot' $false)
   $agentLast=if($isAgent){$lastAvailable}else{''};$taskLast=if($isAgent){''}else{$lastAvailable}
   $agentKnownOpen=$isAgent -and ($knownAgent -or [bool](Prop $threadState 'HasStartMarker' $false))
+   $agentLastKnownActive=$isAgent -and $running
+   if($isAgent -and -not $agentLastKnownActive -and -not $paused -and $agentPath -and $agentIdentity){
+    foreach($previous in @($script:lastCodexTasks)){
+     if([string](Prop $previous 'Id' '') -ceq $id -and
+        [string]::Equals([string](Prop $previous 'ActivityPath' ''),$agentPath,[StringComparison]::OrdinalIgnoreCase) -and
+        [string](Prop $previous 'ActivityIdentity' '') -ceq $agentIdentity -and
+        -not [bool](Prop $previous 'Paused' $false) -and -not [bool](Prop $previous 'AgentTurnInactive' $false) -and
+        ([bool](Prop $previous 'Active' $false) -or [bool](Prop $previous 'AgentLastKnownActive' $false))){$agentLastKnownActive=$true;break}
+    }
+   }
   if($null -ne $retainedWatch -and $null -ne $identityReader){
    $verified=$identityReader::CaptureHeaderIdentity($watchPath,$id)
    if(-not $verified){$script:codexIdentityPending[$id]=$true;continue}
@@ -4165,7 +4313,7 @@ function Codex-Tasks {
    try{$checkedFile=Get-Item -LiteralPath $watchPath -ErrorAction Stop}catch{$script:codexIdentityPending[$id]=$true;continue}
    if([long]$checkedFile.Length -ne [long]$retainedWatch.Length -or $checkedFile.LastWriteTimeUtc.Ticks -ne [long]$retainedWatch.Stamp){$script:codexIdentityPending[$id]=$true;continue}
   }
-  $items.Add([PSCustomObject]@{ Id=$id; Title=$title; TitleGenerated=$titleGenerated; Activity=$activity; TaskLastActivity=$taskLast; AgentLastActivity=$agentLast; AgentKnownOpen=$agentKnownOpen; ActivityGenerated=$activityGenerated; ActivityObserved=$activityObserved; ActivityPath=$activityPath; ActivityIdentity=$activityIdentity; Active=$running; Paused=$paused; Progress=$progress; ProgressKind=$progressKind; ProgressBasis=$progressBasis; Provider="codex"; ProviderName="Codex"; Status=$status; Updated=$updated; Started=$started; StartKey=$startKey; Steps=$steps; Source=$source; PlanConfirmed=$planConfirmed; AgentNickname=$agentNickname })
+   $items.Add([PSCustomObject]@{ Id=$id; Title=$title; TitleGenerated=$titleGenerated; Activity=$activity; TaskLastActivity=$taskLast; AgentLastActivity=$agentLast; AgentKnownOpen=$agentKnownOpen; AgentLastKnownActive=$agentLastKnownActive; ActivityGenerated=$activityGenerated; ActivityObserved=$activityObserved; ActivityPath=$activityPath; ActivityIdentity=$activityIdentity; Active=$running; Paused=$paused; Progress=$progress; ProgressKind=$progressKind; ProgressBasis=$progressBasis; Provider="codex"; ProviderName="Codex"; Status=$status; Updated=$updated; Started=$started; StartKey=$startKey; Steps=$steps; Source=$source; PlanConfirmed=$planConfirmed; AgentNickname=$agentNickname })
  }
  if($null -ne $codexTitles){foreach($parentId in @($codexTitles.Keys)){$parentTitle=[string]$codexTitles[$parentId];if(-not $parentTitles.ContainsKey($parentId) -and $parentTitle -cne 'Guardian review'){$parentTitles[$parentId]=$parentTitle}}}
  $script:codexGroupLinks=$groupLinks;$script:codexGroupTitles=$parentTitles
@@ -4335,6 +4483,16 @@ function Source-Snapshot {
      }
      $identityPending=Get-Variable -Scope Script -Name codexIdentityPending -ErrorAction SilentlyContinue
      if($retained.Count -gt 0 -and $null -ne $identityPending -and $null -ne $identityPending.Value -and $identityPending.Value.ContainsKey($id)){
+       # Retain the already verified assistant classification only as an
+       # internal suppression marker while a replacement identity is pending.
+       # A newly verified root with this ID is evaluated normally afterwards.
+       $wasVerifiedAssistant=[bool](Prop $task 'PreviouslyVerifiedAssistantPending' $false) -or
+        (([bool](Prop $task 'AgentKnownOpen' $false) -or [string](Prop $task 'AgentNickname' '')) -and
+         [string](Prop $task 'ActivityPath' '') -and [string](Prop $task 'ActivityIdentity' ''))
+       if($wasVerifiedAssistant){
+        if($null -eq $retained[0].PSObject.Properties['PreviouslyVerifiedAssistantPending']){$retained[0]|Add-Member NoteProperty PreviouslyVerifiedAssistantPending $true}
+        else{$retained[0].PreviouslyVerifiedAssistantPending=$true}
+       }
       $retained[0].Title='Задача Codex';$retained[0].Steps=@();$retained[0].StartKey='';$retained[0].Started=[DateTime]::MinValue
       if($null -eq $retained[0].PSObject.Properties['TitleIdentityPending']){$retained[0]|Add-Member NoteProperty TitleIdentityPending $true}else{$retained[0].TitleIdentityPending=$true}
       foreach($field in @('AgentNickname','ActivityPath','ActivityIdentity')){if($null -ne $retained[0].PSObject.Properties[$field]){$retained[0].$field=''}}
@@ -4371,7 +4529,7 @@ function Source-Snapshot {
  $codex=@($codex | Where-Object {
   [string](Prop $_ 'Provider' '') -cne 'codex' -or [string](Prop $_ 'Source' '') -ceq 'Codex Cloud' -or
   [string](Prop $_ 'Id' '') -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' -or
-  -not [string](Prop $_ 'AgentNickname' '')
+   (-not [string](Prop $_ 'AgentNickname' '') -and -not [bool](Prop $_ 'PreviouslyVerifiedAssistantPending' $false))
  })
  if($null -ne $fixtureProbe -and $null -ne $fixtureProbe.Value){Write-WorkerFixtureStage 'claude-start'}
  try{
@@ -6167,6 +6325,9 @@ function Update-View {
      $agent.Activity='Статус не подтверждён';$agent.Progress=$null;$agent.ProgressKind='none';$agent.Steps=@();$agent.PlanConfirmed=$false
      if($null -ne $agent.PSObject.Properties['TaskLastActivity']){$agent.TaskLastActivity=''}
      $agent|Add-Member -MemberType NoteProperty -Name AgentNickname -Value (@('Atlas','Boreal','Cedar')[$agentIndex]) -Force
+     # Synthetic snapshots represent helpers that were working before a
+     # temporarily unavailable source, so their approved count remains visible.
+     $agent|Add-Member -MemberType NoteProperty -Name AgentLastKnownActive -Value $true -Force
      $agent|Add-Member -MemberType NoteProperty -Name AgentLastActivity -Value (@((Preview-Text 'Проверка исходных данных' 'Checking source data'),(Preview-Text 'Проверка сохранения результатов' 'Checking saved results'),(Preview-Text 'Сравнение результатов' 'Comparing results'))[$agentIndex]) -Force
      if($agentIndex -eq 0){$agent.Activity=Preview-Text 'Проверяю исходные данные' 'Checking source data';$agent.ActivityObserved=$true}
      if($PreviewRelatedAgentsShowcase){

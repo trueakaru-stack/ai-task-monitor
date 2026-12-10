@@ -22,7 +22,7 @@ try{
  $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $app 'CodexProgress.ps1'),[ref]$tokens,[ref]$errors)
  if($errors.Count){throw 'Application source could not be parsed.'}
  $names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Update-CodexRolloutPaths',
-  'Confirm-CodexTerminal','Session-File','Codex-Uncertain','Codex-TurnStartIndex','Codex-FigmaCompleted',
+  'Confirm-CodexTerminal','Session-File','Codex-Uncertain','Codex-SubagentMetadata','Codex-ReadSubagentMetadata','Codex-TurnStartIndex','Codex-FigmaCompleted',
   'Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity',
   'Codex-Activity','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
  $definitions=foreach($name in $names){
@@ -90,9 +90,13 @@ $script:codexRecentEventObserver|Add-Member ScriptMethod Snapshot {param($id,$pa
  $ready=-not $script:fixtureIdentityPending.ContainsKey($id)
  return [PSCustomObject]@{BaselineReady=$ready;IdentityToken=$(if($ready){$script:fixtureIdentities[$id]}else{''});HasEvent=$false}
 }
-$script:fixtureLongProofEnabled=$false;$script:fixtureDeepParent='';$script:fixtureLongProofRequests=0
+$script:fixturePrefixObserver=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessionsDirectory)
+$script:codexRecentEventObserver|Add-Member ScriptMethod LifecyclePrefix {param($id,$path,$identity,$prefixLength,$expectedLength,$expectedTicks,$allowGrowth)
+ return $script:fixturePrefixObserver.LifecyclePrefix($id,$path,$identity,$prefixLength,$expectedLength,$expectedTicks,$allowGrowth)
+}
+$script:fixtureLongProofEnabled=$false;$script:fixtureDeepParent='';$script:fixtureLongProofRequests=0;$script:fixtureRealLongRequests=0
 $script:codexRecentEventObserver|Add-Member ScriptMethod LongLifecycle {param($id,$path,$identity)
- if(-not $script:fixtureLongProofEnabled -or $id -cne $script:fixtureDeepParent){return [PSCustomObject]@{Ready=$false}}
+ if(-not $script:fixtureLongProofEnabled -or $id -cne $script:fixtureDeepParent){$script:fixtureRealLongRequests++;return $script:fixturePrefixObserver.LongLifecycle($id,$path,$identity)}
  $script:fixtureLongProofRequests++
  $file=Get-Item -LiteralPath $path
  return [PSCustomObject]@{Ready=$true;IdentityToken=$identity;TurnId='deep-turn';Lifecycle='task_complete';FileLength=$file.Length;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks;StartedUtcTicks=([DateTime]::UtcNow.AddMinutes(-5).Ticks)}
@@ -166,6 +170,156 @@ try{
   if($cards.Count -eq 1 -and @($new.Tasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 0){$found=$true;break}
   Start-Sleep -Milliseconds 80
  }
+ Require $found 'The new parent turn was unavailable for the assistant lifecycle checks.'
+ function Wait-SyntheticAgentCount([int]$expected,[string]$failure){
+  for($pass=0;$pass -lt 25;$pass++){
+   $snapshot=Source-Snapshot
+   Require (@($snapshot.Unavailable) -notcontains 'Codex') 'The synthetic source failed during an assistant lifecycle check.'
+   $cards=@($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $parent})
+   if($cards.Count -eq 1 -and [int](Prop $cards[0] 'RelatedAgentCount' 0) -eq $expected -and
+      @($snapshot.Tasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 0){return $snapshot}
+   Start-Sleep -Milliseconds 80
+  }
+  throw $failure
+ }
+ function Wait-SyntheticPrefixBaseline([string]$id){
+  for($pass=0;$pass -lt 50;$pass++){
+   [void](Source-Snapshot)
+   if($script:codexObservedStarts.ContainsKey($id) -and [string](Prop $script:codexObservedStarts[$id] 'PrefixDigest' '')){return}
+   Start-Sleep -Milliseconds 80
+  }
+  throw 'A synthetic active assistant did not establish its background prefix baseline.'
+ }
+ [void](Wait-SyntheticAgentCount 0 'An old completed assistant remained in a new parent turn.')
+ # Mirror the reported case: 24 still-open assistant links whose latest
+ # turns ended (21 completed, 3 interrupted), then one restarted assistant.
+ $bulkIds=New-Object 'Collections.Generic.List[string]'
+ for($bulkIndex=0;$bulkIndex -lt 24;$bulkIndex++){
+  $bulkId='30000000-0000-0000-0000-{0:D12}' -f $bulkIndex;$bulkIds.Add($bulkId)
+  $bulkPath=Join-Path $dated ('rollout-2026-11-29T11-00-00-'+$bulkId+'.jsonl')
+  $bulkName='Synthetic'+$bulkIndex
+  $bulkHeader=@{type='session_meta';payload=@{id=$bulkId;parent_thread_id=$parent;agent_nickname=$bulkName;agent_path=('/root/'+$bulkName);source=@{subagent=@{thread_spawn=@{parent_thread_id=$parent;agent_nickname=$bulkName;agent_path=('/root/'+$bulkName)}}}}}|ConvertTo-Json -Compress -Depth 8
+  [IO.File]::WriteAllText($bulkPath,($bulkHeader+"`n"),[Text.UTF8Encoding]::new($false))
+  Write-SyntheticEvent $bulkPath 'task_started' 'bulk-old' $old
+  Write-SyntheticEvent $bulkPath $(if($bulkIndex -lt 21){'task_complete'}else{'turn_aborted'}) 'bulk-old' $old.AddSeconds(1)
+  [IO.File]::SetLastWriteTimeUtc($bulkPath,$old.AddSeconds(1))
+  $bulkIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($bulkPath,$bulkId)
+  Require ([bool]$bulkIdentity) 'A synthetic bulk identity could not be captured.'
+  $script:fixturePaths[$bulkId]=$bulkPath;$script:fixtureIdentities[$bulkId]=$bulkIdentity
+  $script:fixtureReferences[$bulkId]=[PSCustomObject]@{ParentThreadId=$parent;AgentNickname=$bulkName;IdentityToken=$bulkIdentity;EdgeStatus='open'}
+  $script:fixtureSessions+=@([PSCustomObject]@{id=$bulkId;thread_name=$bulkName;updated_at='old'})
+ }
+ $bulkWatch=[Diagnostics.Stopwatch]::StartNew();$bulkSettled=$false
+ for($pass=0;$pass -lt 50;$pass++){
+  $bulk=Source-Snapshot
+  $finishedBulk=@($script:lastCodexTasks|Where-Object {$bulkIds.Contains([string]$_.Id) -and [bool](Prop $_ 'AgentTurnInactive' $false)})
+  $bulkParent=@($bulk.Tasks|Where-Object {[string]$_.Id -ceq $parent})
+  if($finishedBulk.Count -eq 24 -and $bulkParent.Count -eq 1 -and [int](Prop $bulkParent[0] 'RelatedAgentCount' 0) -eq 0){$bulkSettled=$true;break}
+  Start-Sleep -Milliseconds 80
+ }
+ Require $bulkSettled 'The 24 ended assistants did not settle to a zero working count.'
+ Write-SyntheticEvent $script:fixturePaths[$bulkIds[0]] 'task_started' 'bulk-restart' ([DateTime]::UtcNow.AddSeconds(1))
+ [void](Wait-SyntheticAgentCount 1 'One restarted assistant was not counted after 24 ended turns.')
+ $bulkWatch.Stop();Write-Output ('Synthetic 24-agent lifecycle settled in '+$bulkWatch.ElapsedMilliseconds+' ms.')
+ $script:fixtureSessions=@($script:fixtureSessions|Where-Object {-not $bulkIds.Contains([string]$_.id)})
+ $script:lastCodexTasks=@($script:lastCodexTasks|Where-Object {-not $bulkIds.Contains([string]$_.Id)})
+ foreach($bulkId in $bulkIds){[void]$script:fixturePaths.Remove($bulkId);[void]$script:fixtureIdentities.Remove($bulkId);[void]$script:fixtureReferences.Remove($bulkId)}
+ [void](Wait-SyntheticAgentCount 0 'Removing synthetic bulk inputs affected the original group.')
+ # A completed indexed child with an open edge and no writer lock may have
+ # its matching start beyond the normal two-MiB tail. Exercise the real
+ # background long-lifecycle reader rather than a fabricated snapshot.
+ $longId='30000000-0000-0000-0000-000000000099'
+ $longPath=Join-Path $dated ('rollout-2026-11-29T11-00-00-'+$longId+'.jsonl')
+ $longHeader=@{type='session_meta';payload=@{id=$longId;parent_thread_id=$parent;agent_nickname='Long';agent_path='/root/long';source=@{subagent=@{thread_spawn=@{parent_thread_id=$parent;agent_nickname='Long';agent_path='/root/long'}}}}}|ConvertTo-Json -Compress -Depth 8
+ [IO.File]::WriteAllText($longPath,($longHeader+"`n"),[Text.UTF8Encoding]::new($false))
+ Write-SyntheticEvent $longPath 'task_started' 'long-old' $old
+ [IO.File]::AppendAllText($longPath,($paddingLine*24),[Text.UTF8Encoding]::new($false))
+ Write-SyntheticEvent $longPath 'task_complete' 'long-old' $old.AddSeconds(1)
+ [IO.File]::SetLastWriteTimeUtc($longPath,$old.AddSeconds(1))
+ $longIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($longPath,$longId)
+ Require ([bool]$longIdentity -and (Get-Item -LiteralPath $longPath).Length -gt 2097152) 'The long synthetic child was not constructed.'
+ $script:fixturePaths[$longId]=$longPath;$script:fixtureIdentities[$longId]=$longIdentity
+ $script:fixtureReferences[$longId]=[PSCustomObject]@{ParentThreadId=$parent;AgentNickname='Long';IdentityToken=$longIdentity;EdgeStatus='open'}
+ $script:fixtureSessions+=@([PSCustomObject]@{id=$longId;thread_name='Long';updated_at='old'})
+ $longRequestsBefore=$script:fixtureRealLongRequests;$longSettled=$false
+ for($pass=0;$pass -lt 100;$pass++){
+  $longSnapshot=Source-Snapshot
+  $longEnded=@($script:lastCodexTasks|Where-Object {$_.Id -ceq $longId -and [bool](Prop $_ 'AgentTurnInactive' $false)})
+  if($longEnded.Count -eq 1 -and $script:fixtureRealLongRequests -gt $longRequestsBefore){$longSettled=$true;break}
+  Start-Sleep -Milliseconds 80
+ }
+ Require $longSettled 'The real long-lifecycle reader did not confirm a completed indexed child without a lock.'
+ $script:fixtureSessions=@($script:fixtureSessions|Where-Object {$_.id -cne $longId});$script:lastCodexTasks=@($script:lastCodexTasks|Where-Object {$_.Id -cne $longId})
+ [void]$script:fixturePaths.Remove($longId);[void]$script:fixtureIdentities.Remove($longId);[void]$script:fixtureReferences.Remove($longId)
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-a' ([DateTime]::UtcNow.AddSeconds(1))
+ [void](Wait-SyntheticAgentCount 1 'A newly started assistant was not counted.')
+ $foreign=@{timestamp=[DateTime]::UtcNow.AddSeconds(1).ToString('o');type='event_msg';payload=@{type='task_complete';thread_id='foreign-thread';turn_id='assistant-a'}}|ConvertTo-Json -Compress
+ [IO.File]::AppendAllText($childPath,($foreign+"`n"),[Text.UTF8Encoding]::new($false))
+ [void](Wait-SyntheticAgentCount 1 'A foreign terminal hid the previously working assistant.')
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-a2' ([DateTime]::UtcNow.AddSeconds(1))
+ [void](Wait-SyntheticAgentCount 1 'A fresh start did not recover after a foreign boundary.')
+ # An ending for an earlier turn cannot end the currently observed turn.
+ Write-SyntheticEvent $childPath 'task_complete' 'child-turn' ([DateTime]::UtcNow.AddSeconds(2))
+ [void](Wait-SyntheticAgentCount 1 'A stale terminal hid the newer assistant turn.')
+ # An ending without a turn ID is ambiguous; the last verified active count
+ # is retained until a later trustworthy boundary is available.
+ Write-SyntheticEvent $childPath 'task_complete' '' ([DateTime]::UtcNow.AddSeconds(3))
+ [void](Wait-SyntheticAgentCount 1 'An ambiguous terminal hid the previously working assistant.')
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-b' ([DateTime]::UtcNow.AddSeconds(4))
+ [void](Wait-SyntheticAgentCount 1 'A fresh start did not recover after an ambiguous terminal.')
+ Wait-SyntheticPrefixBaseline $child
+ Write-SyntheticEvent $childPath 'task_complete' 'assistant-b' ([DateTime]::UtcNow.AddSeconds(5))
+ $pendingTerminal=Source-Snapshot
+ $pendingCards=@($pendingTerminal.Tasks|Where-Object {[string]$_.Id -ceq $parent})
+ Require ($pendingCards.Count -eq 1 -and [int](Prop $pendingCards[0] 'RelatedAgentCount' 0) -eq 1) 'An ending changed the count before the later source lookup.'
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-b2' ([DateTime]::UtcNow.AddSeconds(5))
+ [void](Wait-SyntheticAgentCount 1 'A terminal that raced with a newer start hid the assistant.')
+ Wait-SyntheticPrefixBaseline $child
+ Write-SyntheticEvent $childPath 'task_complete' 'assistant-b2' ([DateTime]::UtcNow.AddSeconds(5))
+ [void](Wait-SyntheticAgentCount 0 'A matching verified terminal did not remove the assistant.')
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-c' ([DateTime]::UtcNow.AddSeconds(6))
+ [void](Wait-SyntheticAgentCount 1 'A completed assistant was not counted when restarted.')
+ Wait-SyntheticPrefixBaseline $child
+ # Both the old turn's end and an entire newer turn occur between two polls.
+ Write-SyntheticEvent $childPath 'task_complete' 'assistant-c' ([DateTime]::UtcNow.AddSeconds(7))
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-d' ([DateTime]::UtcNow.AddSeconds(8))
+ Write-SyntheticEvent $childPath 'task_complete' 'assistant-d' ([DateTime]::UtcNow.AddSeconds(9))
+ [void](Wait-SyntheticAgentCount 0 'Two completed turns between polls left an assistant in the count.')
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-e' ([DateTime]::UtcNow.AddSeconds(10))
+ [void](Wait-SyntheticAgentCount 1 'A new turn after two completed turns was not counted.')
+ Wait-SyntheticPrefixBaseline $child
+ Write-SyntheticEvent $childPath 'turn_aborted' 'assistant-e' ([DateTime]::UtcNow.AddSeconds(11))
+ [void](Wait-SyntheticAgentCount 0 'A matching verified interruption did not remove the assistant.')
+ Write-SyntheticEvent $childPath 'task_started' 'assistant-f' ([DateTime]::UtcNow.AddSeconds(12))
+ [void](Wait-SyntheticAgentCount 1 'An assistant did not return after interruption.')
+ # Replace the assistant rollout with a different file at the same path,
+ # length and timestamp; old activity must not transfer across identities.
+ $oldChild=Get-Item -LiteralPath $childPath
+ $childLength=[int]$oldChild.Length;$childStamp=$oldChild.LastWriteTimeUtc
+ $replacementChildEvent=@{timestamp=[DateTime]::UtcNow.AddSeconds(13).ToString('o');type='event_msg';payload=@{type='task_started';turn_id='replacement-child-turn'}}|ConvertTo-Json -Compress
+ $replacementChildHeader=[Text.UTF8Encoding]::new($false).GetBytes($childHeader+"`n")
+ $replacementChildTail=[Text.UTF8Encoding]::new($false).GetBytes("`n"+$replacementChildEvent+"`n")
+ Require (($replacementChildHeader.Length+$replacementChildTail.Length) -le $childLength) 'The synthetic child replacement cannot preserve its length.'
+ $replacementChildBytes=[byte[]]::new($childLength);[Array]::Copy($replacementChildHeader,$replacementChildBytes,$replacementChildHeader.Length)
+ for($index=$replacementChildHeader.Length;$index -lt ($childLength-$replacementChildTail.Length);$index++){$replacementChildBytes[$index]=32}
+ [Array]::Copy($replacementChildTail,0,$replacementChildBytes,$childLength-$replacementChildTail.Length,$replacementChildTail.Length)
+ $replacementChildPath=Join-Path $dated 'synthetic-child-replacement.tmp';$savedChildPath=Join-Path $dated 'synthetic-child-original.tmp'
+ Require ([string]::Equals([IO.Directory]::GetParent([IO.Path]::GetFullPath($replacementChildPath)).FullName,$dated,[StringComparison]::OrdinalIgnoreCase) -and
+          [string]::Equals([IO.Directory]::GetParent([IO.Path]::GetFullPath($savedChildPath)).FullName,$dated,[StringComparison]::OrdinalIgnoreCase) -and
+          -not [IO.File]::Exists($replacementChildPath) -and -not [IO.File]::Exists($savedChildPath)) 'Unsafe synthetic child replacement paths.'
+ [IO.File]::WriteAllBytes($replacementChildPath,$replacementChildBytes);[IO.File]::SetLastWriteTimeUtc($replacementChildPath,$childStamp)
+ [IO.File]::Move($childPath,$savedChildPath);[IO.File]::Move($replacementChildPath,$childPath)
+ $newChild=Get-Item -LiteralPath $childPath
+ $newChildIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($childPath,$child)
+ Require ([long]$newChild.Length -eq $childLength -and $newChild.LastWriteTimeUtc.Ticks -eq $childStamp.Ticks -and
+          $newChildIdentity -and $newChildIdentity -cne $childIdentity) 'The synthetic child replacement did not change only the identity.'
+ $script:fixtureIdentityPending[$child]=$true
+ $pendingChild=Source-Snapshot
+ Require (@($pendingChild.Tasks|Where-Object {[string]$_.Id -ceq $parent}).Count -eq 1 -and
+          @($pendingChild.Tasks|Where-Object {[string]$_.Id -ceq $child}).Count -eq 0) 'An identity-pending assistant became a separate task.'
+ [void]$script:fixtureIdentityPending.Remove($child)
+ $script:fixtureIdentities[$child]=$newChildIdentity;$script:fixtureReferences[$child].IdentityToken=$newChildIdentity
+ [void](Wait-SyntheticAgentCount 1 'A verified replacement assistant did not recover its new active turn.')
  # Replace the file while preserving its path, byte length and timestamp.
  # The new file starts another turn, so the old cached start is not evidence.
  $oldFile=Get-Item -LiteralPath $parentPath
@@ -224,7 +378,7 @@ try{
  }
  if($coldFailure){throw $coldFailure}
  Write-Output 'Synthetic cold start: completed parent stayed hidden; new and replaced-file turns became visible.'
-}finally{$neighborLock.Dispose();$lock.Dispose()}
+}finally{$script:fixturePrefixObserver.Dispose();$neighborLock.Dispose();$lock.Dispose()}
 '@
  & ([scriptblock]::Create(($definitions -join "`n")+"`n"+$checks)) $fixture
 }finally{

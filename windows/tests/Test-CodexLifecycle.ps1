@@ -107,6 +107,10 @@ if($foreignState.HasStartMarker -or $foreignState.StartKey -or $foreignState.Sta
 $script:lifecycleState=@{};$script:fakeTail=$ownStart+"`n"+$foreignEnd;$script:fakeLength=$script:fakeTail.Length
 $foreignState=Thread-State 'synthetic-id'
 if($foreignState.State -in @('completed','interrupted') -or $foreignState.HasStartMarker -or -not $foreignState.AmbiguousTerminal){throw 'A foreign terminal closed or confirmed this session.'}
+$missingTurnEnd='{"type":"event_msg","payload":{"type":"task_complete"}}'
+$script:lifecycleState=@{};$script:fakeTail=$ownStart+"`n"+$missingTurnEnd;$script:fakeLength=$script:fakeTail.Length
+$ambiguousState=Thread-State 'synthetic-id'
+if($ambiguousState.State -in @('completed','interrupted') -or -not $ambiguousState.AmbiguousTerminal){throw 'A terminal without a turn ID falsely ended an active turn.'}
 $newOwn='{"type":"event_msg","payload":{"type":"task_started","turn_id":"next-owned-turn"}}'
 $script:lifecycleState=@{};$script:fakeTail=$ownStart+"`n"+$foreignEnd+"`n"+$newOwn;$script:fakeLength=$script:fakeTail.Length
 $recovered=Thread-State 'synthetic-id'
@@ -114,6 +118,21 @@ if(-not $recovered.HasStartMarker -or $recovered.StartKey -cne 'turn:next-owned-
 $noThreadEnd='{"type":"event_msg","payload":{"type":"task_complete","turn_id":"next-owned-turn"}}'
 $script:lifecycleState=@{};$script:fakeTail=$newOwn+"`n"+$noThreadEnd;$script:fakeLength=$script:fakeTail.Length
 if((Thread-State 'synthetic-id').State -cne 'completed'){throw 'Lifecycle events without thread_id lost compatibility.'}
+$firstStart='{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-first"}}'
+$firstEnd='{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-first"}}'
+$secondStart='{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-second"}}'
+$secondEnd='{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-second"}}'
+$script:lifecycleState=@{};$script:fakeTail=$firstStart;$script:fakeLength=$script:fakeTail.Length
+[void](Thread-State 'synthetic-id')
+$script:fakeTail=$firstStart+"`n"+$firstEnd+"`n"+$secondStart+"`n"+$secondEnd
+$script:fakeLength=$script:fakeTail.Length;$script:fakeModified=$script:fakeModified.AddTicks(1)
+$sequence=Thread-State 'synthetic-id'
+if($sequence.State -cne 'completed' -or $sequence.StartKey -cne 'turn:turn-second' -or
+   @($sequence.CompletedStartKeys) -cnotcontains 'turn:turn-first'){throw 'Two completed turns between reads lost their ordered lifecycle proof.'}
+$script:lifecycleState=@{};$script:fakeTail=$firstStart+"`n"+$secondStart+"`n"+$firstEnd+"`n"+$secondEnd
+$script:fakeLength=$script:fakeTail.Length;$script:fakeModified=$script:fakeModified.AddTicks(1)
+$staleSequence=Thread-State 'synthetic-id'
+if($staleSequence.State -cne 'completed' -or @($staleSequence.CompletedStartKeys) -ccontains 'turn:turn-first'){throw 'A stale terminal was accepted as a matched earlier completion.'}
 Write-Output "Codex lifecycle: passive lock metadata, cache invalidation, matched completion and uncertainty verified."
 '@
 & ([scriptblock]::Create(($definitions -join "`n") + "`n" + $checks))
