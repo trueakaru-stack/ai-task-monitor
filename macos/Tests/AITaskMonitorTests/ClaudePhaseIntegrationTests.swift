@@ -328,8 +328,7 @@ final class ClaudePhaseIntegrationTests: XCTestCase {
         XCTAssertNil(claudeSessionKey(String(repeating: "é", count: 129)))
         XCTAssertNotNil(claudeSessionKey(String(repeating: "a", count: 256)))
         XCTAssertNil(claudeSessionKey(String(repeating: "a", count: 257)))
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-phase-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-phase-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("events.jsonl")
         let valid = try JSONSerialization.data(withJSONObject: prompt()) + Data([0x0a])
@@ -346,8 +345,7 @@ final class ClaudePhaseIntegrationTests: XCTestCase {
     }
 
     func testKnownTruncationCannotProduceTerminalOrConfirmedPlan() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-phase-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-phase-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("events.jsonl")
         var data = Data(repeating: 0x61, count: 4_194_304)

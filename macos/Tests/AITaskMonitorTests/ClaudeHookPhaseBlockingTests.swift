@@ -15,8 +15,7 @@ final class ClaudeHookPhaseBlockingTests: XCTestCase {
             ("TaskCompleted", "", "")
         ]
         for (event, tool, status) in cases {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-claude-phase-" + UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let directory = try codexSyntheticDirectory(prefix: "aitm-claude-phase-")
             defer { try? FileManager.default.removeItem(at: directory) }
             let file = directory.appendingPathComponent("events.jsonl")
             func record(_ seconds: TimeInterval, _ event: String, task: Bool = false,
@@ -33,7 +32,7 @@ final class ClaudeHookPhaseBlockingTests: XCTestCase {
                 try record(1, "TaskCreated", task: true, status: "pending"),
                 try record(2, event, task: true, tool: tool, status: status)
             ]
-            try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+            try (lines.joined(separator: "\n") + "\n").writeSyntheticAtomically(to: file)
             let task = try XCTUnwrap(ClaudeTaskReader(eventFile: file).readTasks(now: start.addingTimeInterval(3)).first)
             let falselyConfirmed = task.planConfirmed && task.steps.first?.status == .done
             XCTAssertFalse(falselyConfirmed, "\(event) / \(tool): intent or a blockable hook is not a committed result")
