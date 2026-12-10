@@ -20,11 +20,6 @@ private struct ClaudeBackgroundRead {
     let selectionGeneration: UInt64
 }
 
-private struct CodexProjectionChildBinding {
-    let identity: CodexVerifiedAgentIdentity
-    let startKey: String
-}
-
 private struct CodexHomeObservation: Equatable {
     let exists: Bool
     let path: String?
@@ -355,6 +350,7 @@ final class TaskStore: ObservableObject {
         }
     }
     private var verifiedCodexChildrenForProjection: [String: CodexProjectionChildBinding] = [:]
+    private var carriedCodexChildrenForProjection: [String: CodexProjectionChildBinding] = [:]
     private var confirmedCodexChildrenForCompact: [String: CodexFileIdentity] = [:] {
         didSet { if oldValue != confirmedCodexChildrenForCompact { compactSnapshotGeneration &+= 1 } }
     }
@@ -1326,12 +1322,14 @@ final class TaskStore: ObservableObject {
                 self.codexReadStartedAt = startedAtUptime
             }
             let before = CodexHomeObservation.read(reader.codexHome)
-            func readSnapshot(repeatingAgentProofIDs: Set<String>? = nil) -> Result<CodexTaskSnapshot, Error> {
+            func readSnapshot(repeatingAgentProofIDs: Set<String>? = nil,
+                              repeatingStandaloneChildProofIDs: Set<String>? = nil) -> Result<CodexTaskSnapshot, Error> {
               AppLanguage.withSourceLanguage(language) {
                 Result<CodexTaskSnapshot, Error> {
                     if !before.exists && wasSeen { throw CocoaError(.fileReadNoSuchFile) }
                     return try reader.readSnapshot(observedSince: observedSince, previouslyObserved: previouslyObserved,
-                        priorityAgentProofIDs: agentProofPriorities, repeatingAgentProofIDs: repeatingAgentProofIDs)
+                        priorityAgentProofIDs: agentProofPriorities, repeatingAgentProofIDs: repeatingAgentProofIDs,
+                        repeatingStandaloneChildProofIDs: repeatingStandaloneChildProofIDs)
                 }
               }
             }
@@ -1342,7 +1340,8 @@ final class TaskStore: ObservableObject {
             if case .success(let initial) = first,
                (ProcessInfo.processInfo.systemUptime - startedAtUptime >= pollInterval ||
                 !initial.terminalIDs.isDisjoint(with: previouslyObserved)) {
-                result = readSnapshot(repeatingAgentProofIDs: initial.selectedAgentProofIDs)
+                result = readSnapshot(repeatingAgentProofIDs: initial.selectedAgentProofIDs,
+                                      repeatingStandaloneChildProofIDs: initial.selectedStandaloneChildProofIDs)
                 revalidated = true
                 if case .success(let later) = result {
                     agrees = initial.agreesWith(later)
@@ -1409,6 +1408,11 @@ final class TaskStore: ObservableObject {
               (codexRead.revalidated && !codexRead.agrees) || (slow && !codexRead.revalidated)
           if invalid {
             let oldTasks = previousCodex
+            var observedSnapshots: [CodexTaskSnapshot] = []
+            if case .success(let first) = codexRead.firstResult { observedSnapshots.append(first) }
+            if case .success(let latest) = codexRead.result { observedSnapshots.append(latest) }
+            let carriedChildren = codexRead.homeStable && codexRead.language == AppLanguage.current
+                ? carryCodexChildBindings(previous: oldTasks, snapshots: observedSnapshots) : [:]
             var replacedIDs: Set<String> = []
             if codexRead.language != AppLanguage.current { codexReadPending = true }
             if case .success(let first) = codexRead.firstResult {
@@ -1430,6 +1434,7 @@ final class TaskStore: ObservableObject {
             }
             codexSourcePartial = true
             clearCodexDisplayEvidence()
+            carriedCodexChildrenForProjection = carriedChildren
             updateCodexAgentRetention(snapshot: nil, previous: oldTasks, replacedIDs: replacedIDs, sourceUnavailable: true)
           } else {
            switch codexRead.result {
@@ -1454,9 +1459,13 @@ final class TaskStore: ObservableObject {
                                        acceptedTerminals: safe.terminalIDs)
            case .failure:
             let oldTasks = previousCodex
+            var observedSnapshots: [CodexTaskSnapshot] = []
+            if case .success(let first) = codexRead.firstResult { observedSnapshots.append(first) }
+            let carriedChildren = carryCodexChildBindings(previous: oldTasks, snapshots: observedSnapshots)
             codexSourceUnavailable = true
             codexSourcePartial = false
             clearCodexDisplayEvidence()
+            carriedCodexChildrenForProjection = carriedChildren
             previousCodex = TaskSnapshotMerger.merge(previous: previousCodex, current: [], terminalIDs: [])
             updateCodexAgentRetention(snapshot: nil, previous: oldTasks, replacedIDs: [], sourceUnavailable: true)
            }
@@ -1604,6 +1613,7 @@ final class TaskStore: ObservableObject {
                                                                   retainedCards: codexAgentCardBindings,
                                                                   fallbackRoots: codexAgentFallbackRoots,
                                                                   verifiedChildren: verifiedCodexChildrenForProjection.mapValues(\.identity),
+                                                                  carriedChildren: carriedCodexChildrenForProjection,
                                                                   confirmedRoots: codexRootsForDisplay)
         combined = projection.tasks + combined.filter { !isLocalCodex($0) }
         let selectedID = selectedTask?.id
@@ -1673,11 +1683,57 @@ final class TaskStore: ObservableObject {
                       terminalIDs: terminalIDs, interruptedIDs: interruptedIDs, toolInputs: toolInputs)
     }
 
+    private static func matchesChildBinding(_ task: MonitoredTask, _ binding: CodexProjectionChildBinding) -> Bool {
+        task.provider == .codex && task.lastActivityFileIdentity == binding.identity.file &&
+            task.verifiedTitleHeaderDigest == binding.identity.headerDigest &&
+            !binding.startKey.isEmpty && task.startKey == binding.startKey
+    }
+
+    // On a lost or rejected read, retain only an already proven child whose
+    // displayed file, header and turn are unchanged in every available read.
+    // This preserves classification, not a claim that the child is active.
+    private func carryCodexChildBindings(previous: [MonitoredTask],
+                                         snapshots: [CodexTaskSnapshot]) -> [String: CodexProjectionChildBinding] {
+        guard previous.count <= 2_048, snapshots.count <= 2,
+              snapshots.allSatisfy({ $0.tasks.count <= 2_048 && $0.verifiedAgentIdentities.count <= 2_048 &&
+                  $0.subagentParents.count <= 2_048 && $0.confirmedSubagentRoots.count <= 2_048 }) else { return [:] }
+        var known = carriedCodexChildrenForProjection
+        for (id, binding) in verifiedCodexChildrenForProjection { known[id] = binding }
+        guard known.count <= 2_048 else { return [:] }
+        let old = Dictionary(grouping: previous.filter { $0.provider == .codex }, by: { $0.id.lowercased() })
+        let evidence = snapshots.map { snapshot in
+            (roots: Set(snapshot.confirmedSubagentRoots.map { $0.lowercased() }),
+             proofs: Dictionary(grouping: snapshot.verifiedAgentIdentities, by: { $0.key.lowercased() }),
+             parents: Dictionary(grouping: snapshot.subagentParents, by: { $0.key.lowercased() }),
+             tasks: Dictionary(grouping: snapshot.tasks.filter { $0.provider == .codex }, by: { $0.id.lowercased() }))
+        }
+        var carried: [String: CodexProjectionChildBinding] = [:]
+        for (id, binding) in known {
+            guard !codexParentConflicts.contains(id), !binding.identity.isRoot,
+                  binding.identity.headerDigest.count == 32,
+                  let prior = old[id], prior.count == 1, Self.matchesChildBinding(prior[0], binding) else { continue }
+            let consistent = evidence.allSatisfy { snapshot in
+                if snapshot.roots.contains(id) { return false }
+                let proofs = snapshot.proofs[id] ?? []
+                if proofs.count > 1 || proofs.contains(where: { $0.value != binding.identity }) { return false }
+                let parents = snapshot.parents[id] ?? []
+                if parents.count > 1 || parents.contains(where: { $0.value.lowercased() != binding.identity.parentID?.lowercased() }) {
+                    return false
+                }
+                let tasks = snapshot.tasks[id] ?? []
+                return tasks.isEmpty || (tasks.count == 1 && Self.matchesChildBinding(tasks[0], binding))
+            }
+            if consistent { carried[id] = binding }
+        }
+        return carried
+    }
+
     private func clearCodexDisplayEvidence() {
         codexParentsForDisplay = [:]
         codexRootsForDisplay = []
         confirmedCodexChildrenForCompact = [:]
         verifiedCodexChildrenForProjection = [:]
+        carriedCodexChildrenForProjection = [:]
     }
 
     private func updateCodexAgentRetention(snapshot: CodexTaskSnapshot?, previous: [MonitoredTask],
@@ -1763,6 +1819,12 @@ final class TaskStore: ObservableObject {
         for (child, parent) in snapshot.subagentParents {
             let key = child.lowercased(), value = parent.lowercased()
             guard !codexParentConflicts.contains(key) else { continue }
+            if let known = verifiedCodexChildrenForProjection[key] ?? carriedCodexChildrenForProjection[key],
+               known.identity.parentID?.lowercased() != value {
+                codexParentConflicts.insert(key)
+                codexParentEvidence.removeValue(forKey: key)
+                continue
+            }
             if let old = codexParentEvidence[key], old != value {
                 codexParentConflicts.insert(key)
                 codexParentEvidence.removeValue(forKey: key)
@@ -1775,6 +1837,8 @@ final class TaskStore: ObservableObject {
         let proofsByID = Dictionary(grouping: snapshot.verifiedAgentIdentities, by: { $0.key.lowercased() })
         let terminalIDs = Set(snapshot.terminalIDs.map { $0.lowercased() })
         let rootIDs = Set(codexRootsForDisplay.map { $0.lowercased() })
+        var knownBindings = carriedCodexChildrenForProjection
+        for (id, binding) in verifiedCodexChildrenForProjection { knownBindings[id] = binding }
         var projectionBindings: [String: CodexProjectionChildBinding] = [:]
         if snapshot.tasks.count <= 2_048 && snapshot.verifiedAgentIdentities.count <= 2_048 {
             for (id, matches) in currentTasksByID {
@@ -1794,7 +1858,7 @@ final class TaskStore: ObservableObject {
                     projectionBindings[id] = CodexProjectionChildBinding(identity: proof, startKey: task.startKey)
                 } else if snapshot.isPartial || snapshot.agentIdentityPartial {
                     guard !codexParentConflicts.contains(id), !task.startKey.isEmpty,
-                          let old = verifiedCodexChildrenForProjection[id],
+                          let old = knownBindings[id],
                           old.identity.file == file, old.identity.headerDigest == header,
                           old.startKey == task.startKey else { continue }
                     projectionBindings[id] = old
@@ -1802,6 +1866,24 @@ final class TaskStore: ObservableObject {
             }
         }
         verifiedCodexChildrenForProjection = projectionBindings
+        var carried: [String: CodexProjectionChildBinding] = [:]
+        if knownBindings.count <= 2_048 {
+            let previous = Dictionary(grouping: previousCodex.filter { $0.provider == .codex }, by: { $0.id.lowercased() })
+            for (id, binding) in knownBindings where projectionBindings[id] == nil && !rootIDs.contains(id) &&
+                !codexParentConflicts.contains(id) {
+                if let proofs = proofsByID[id], proofs.count != 1 || proofs[0].value != binding.identity { continue }
+                if let current = currentTasksByID[id] {
+                    guard snapshot.isPartial || snapshot.agentIdentityPartial,
+                          current.count == 1, let task = current.first, task.isUnconfirmed,
+                          !task.isActive, !task.isWaiting, task.lastActivityIdentityConfirmed != true,
+                          Self.matchesChildBinding(task, binding) else { continue }
+                } else {
+                    guard let old = previous[id], old.count == 1, Self.matchesChildBinding(old[0], binding) else { continue }
+                }
+                carried[id] = binding
+            }
+        }
+        carriedCodexChildrenForProjection = carried
         for (id, title) in snapshot.subagentTitles {
             let key = id.lowercased()
             if codexParentTitles[key] != nil || codexParentTitles.count < 512 { codexParentTitles[key] = title }

@@ -207,6 +207,43 @@ final class CodexRetainedProjectionTests: XCTestCase {
         XCTAssertEqual(grouped.displayIDBySourceID[child], root)
     }
 
+    func testCarriedColdChildRequiresSameFileHeaderAndTurn() throws {
+        let proof = identity(2, parent: root)
+        var assistant = task(child, inode: 2)
+        assistant.isActive = false
+        assistant.isUnconfirmed = true
+        assistant.lastActivityIdentityConfirmed = false
+        assistant.verifiedTitleHeaderDigest = proof.headerDigest
+        let binding = CodexProjectionChildBinding(identity: proof, startKey: assistant.startKey)
+        let neighbor = task("30000000-0000-0000-0000-000000000001", inode: 4)
+        func projection(_ candidate: MonitoredTask, roots: Set<String> = []) -> CodexTaskGrouping.Projection {
+            CodexTaskGrouping.makeRetainedProjection([candidate, neighbor], groups: [], titles: [:],
+                                                    carriedChildren: [child: binding], confirmedRoots: roots)
+        }
+        let carried = projection(assistant)
+        XCTAssertFalse(carried.tasks.contains { $0.id == child })
+        XCTAssertTrue(carried.tasks.contains { $0.id == neighbor.id }, "An independent task must remain visible")
+        var changed = assistant
+        changed.lastActivityFileIdentity = identity(6, root: true).file
+        XCTAssertTrue(projection(changed).tasks.contains { $0.id == child }, "A different file cannot inherit a child binding")
+        changed = assistant
+        changed.verifiedTitleHeaderDigest = Data(repeating: 9, count: 32)
+        XCTAssertTrue(projection(changed).tasks.contains { $0.id == child }, "A different header cannot inherit a child binding")
+        changed = assistant
+        changed.startKey = "different-turn"
+        XCTAssertTrue(projection(changed).tasks.contains { $0.id == child }, "A different turn cannot inherit a child binding")
+        changed = assistant
+        changed.verifiedTitleHeaderDigest = nil
+        XCTAssertTrue(projection(changed).tasks.contains { $0.id == child }, "Missing identity cannot prove a carried binding")
+        changed = assistant
+        changed.isActive = true
+        changed.isUnconfirmed = false
+        changed.lastActivityIdentityConfirmed = true
+        XCTAssertTrue(projection(changed).tasks.contains { $0.id == child }, "An active replacement requires fresh classification")
+        XCTAssertTrue(projection(assistant, roots: [child]).tasks.contains { $0.id == child },
+                      "A confirmed root must override any prior child binding")
+    }
+
     @MainActor
     func testTaskStoreUsesAndClearsColdChildProofForFullProjection() {
         let childProof = identity(2, parent: root)
@@ -238,6 +275,78 @@ final class CodexRetainedProjectionTests: XCTestCase {
         store.testSetCompactSnapshot(partial)
         store.testRefreshDisplayState()
         XCTAssertTrue(store.tasks.contains { $0.id == child }, "Cleared proof must not suppress an unclassified task")
+    }
+
+    @MainActor
+    func testOmittedColdChildKeepsClassificationWhenPriorTaskIsCarried() {
+        let proof = identity(2, parent: root)
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = proof.headerDigest
+        let neighbor = task("30000000-0000-0000-0000-000000000001", inode: 4)
+        let store = TaskStore(previewTasks: [])
+        store.testSeedCodexTasks([assistant, neighbor])
+        var first = CodexTaskSnapshot()
+        first.tasks = [assistant, neighbor]
+        first.verifiedAgentIdentities = [child: proof]
+        store.testSetCompactSnapshot(first)
+        store.testRefreshDisplayState()
+        XCTAssertFalse(store.tasks.contains { $0.id == child })
+
+        // TaskStore updates its evidence before merging an omitted prior task.
+        var omitted = CodexTaskSnapshot()
+        omitted.tasks = [neighbor]
+        store.testSetCompactSnapshot(omitted)
+        let merged = TaskSnapshotMerger.merge(previous: [assistant, neighbor], current: [neighbor], terminalIDs: [])
+        store.testSeedCodexTasks(merged)
+        store.testRefreshDisplayState()
+        XCTAssertFalse(store.tasks.contains { $0.id == child }, "An omitted carried child must not become a chat")
+        XCTAssertTrue(store.tasks.contains { $0.id == neighbor.id })
+
+        store.testSetCompactSnapshot(omitted)
+        let mergedAgain = TaskSnapshotMerger.merge(previous: merged, current: [neighbor], terminalIDs: [])
+        store.testSeedCodexTasks(mergedAgain)
+        store.testRefreshDisplayState()
+        XCTAssertFalse(store.tasks.contains { $0.id == child }, "Repeated omissions must not lose the proven classification")
+
+        var terminal = omitted
+        terminal.terminalIDs = [child]
+        terminal.terminalEvidence[child] = CodexTerminalEvidence(file: proof.file, startKey: assistant.startKey)
+        store.testSetCompactSnapshot(terminal)
+        let ended = TaskSnapshotMerger.merge(previous: mergedAgain, current: [neighbor], terminalIDs: [child])
+        store.testSeedCodexTasks(ended)
+        store.testRefreshDisplayState()
+        XCTAssertFalse(store.tasks.contains { $0.id == child })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighbor.id })
+    }
+
+    @MainActor
+    func testEarlyChildProofIsNotCarriedAcrossConflictingParentEvidence() {
+        let proof = identity(2, parent: root)
+        var assistant = task(child, inode: 2)
+        assistant.verifiedTitleHeaderDigest = proof.headerDigest
+        let neighbor = task("30000000-0000-0000-0000-000000000001", inode: 4)
+        let store = TaskStore(previewTasks: [])
+        store.testSeedCodexTasks([assistant, neighbor])
+        var initial = CodexTaskSnapshot()
+        initial.tasks = [assistant, neighbor]
+        initial.verifiedAgentIdentities = [child: proof]
+        store.testSetCompactSnapshot(initial)
+        store.testRefreshDisplayState()
+        XCTAssertFalse(store.tasks.contains { $0.id == child })
+
+        var conflicting = CodexTaskSnapshot()
+        conflicting.tasks = [assistant, neighbor]
+        conflicting.agentIdentityPartial = true
+        conflicting.subagentParents = [child: "40000000-0000-0000-0000-000000000001"]
+        store.testSetCompactSnapshot(conflicting)
+        store.testRefreshDisplayState()
+        XCTAssertTrue(store.tasks.contains { $0.id == child }, "A contradictory parent must not reuse the earlier binding")
+        XCTAssertTrue(store.tasks.contains { $0.id == neighbor.id })
+        XCTAssertNil(store.testGroupingParent(child))
+
+        store.testSetCompactSnapshot(initial)
+        store.testRefreshDisplayState()
+        XCTAssertFalse(store.tasks.contains { $0.id == child }, "A fresh independent child proof can classify the session again")
     }
 
     @MainActor

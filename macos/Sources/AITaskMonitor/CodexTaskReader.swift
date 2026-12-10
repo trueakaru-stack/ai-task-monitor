@@ -34,6 +34,7 @@ struct CodexTaskSnapshot {
     var agentIdentityPartial = false
     // IDs nominate a bounded selection only; their headers are read afresh.
     var selectedAgentProofIDs: Set<String> = []
+    var selectedStandaloneChildProofIDs: Set<String> = []
     var isPartial = false
     var didCompleteUnindexedSweep = false
 
@@ -133,6 +134,7 @@ struct CodexTaskReader {
     private let subagentMetadata = CodexSubagentMetadataWorker()
     private let ambiguousRootMetadata = CodexAmbiguousRootMetadataWorker()
     private let agentProofSelection = CodexAgentProofSelection()
+    private let standaloneChildProofSelection = CodexAgentProofSelection()
     private let coldTerminalCache = ColdTerminalCache()
     private let longTurnCache = LongTurnCache()
     private let appendFingerprints = CodexAppendFingerprintCache()
@@ -152,6 +154,7 @@ struct CodexTaskReader {
     private let beforePlanReadForTests: ((String) -> Void)?
     private let afterPlanReadForTests: ((String) -> Void)?
     private let afterAppendFingerprintForTests: ((String) -> Void)?
+    private let beforeStandaloneChildProofForTests: ((String) -> Void)?
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
@@ -168,7 +171,8 @@ struct CodexTaskReader {
          afterLongTurnProofForTests: ((String) -> Void)? = nil,
          beforePlanReadForTests: ((String) -> Void)? = nil,
          afterPlanReadForTests: ((String) -> Void)? = nil,
-         afterAppendFingerprintForTests: ((String) -> Void)? = nil) {
+         afterAppendFingerprintForTests: ((String) -> Void)? = nil,
+         beforeStandaloneChildProofForTests: ((String) -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
@@ -185,6 +189,7 @@ struct CodexTaskReader {
         self.beforePlanReadForTests = beforePlanReadForTests
         self.afterPlanReadForTests = afterPlanReadForTests
         self.afterAppendFingerprintForTests = afterAppendFingerprintForTests
+        self.beforeStandaloneChildProofForTests = beforeStandaloneChildProofForTests
         if let codexHome {
             self.codexHome = codexHome
         } else if let configured = ProcessInfo.processInfo.environment["CODEX_HOME"], !configured.isEmpty {
@@ -207,7 +212,8 @@ struct CodexTaskReader {
     }
 
     func readSnapshot(now: Date = Date(), observedSince: Date? = nil, previouslyObserved: Set<String> = [],
-                      priorityAgentProofIDs: [String] = [], repeatingAgentProofIDs: Set<String>? = nil) throws -> CodexTaskSnapshot {
+                      priorityAgentProofIDs: [String] = [], repeatingAgentProofIDs: Set<String>? = nil,
+                      repeatingStandaloneChildProofIDs: Set<String>? = nil) throws -> CodexTaskSnapshot {
         let index = codexHome.appendingPathComponent("session_index.jsonl")
         if !fileManager.fileExists(atPath: codexHome.path) { return CodexTaskSnapshot() }
         let sessions: [String: [String: Any]]
@@ -752,6 +758,44 @@ struct CodexTaskReader {
         result.verifiedAgentIdentities = agentProofs.identities
         result.agentIdentityPartial = agentProofs.partial || discovered.didHitLimit || extraFiles.didHitLimit
         result.selectedAgentProofIDs = agentProofs.selected
+
+        // On the first scan the metadata worker may not have returned yet.
+        // Independently classify a bounded number of visible child headers;
+        // full ancestry still comes only from the regular proof worker.
+        if result.tasks.count <= 2_048 {
+            let taskGroups = Dictionary(grouping: result.tasks.filter {
+                $0.provider == .codex && UUID(uuidString: $0.id) != nil
+            }, by: { $0.id.lowercased() })
+            let fileGroups = Dictionary(grouping: proofCandidates.keys.compactMap { raw -> (String, String)? in
+                guard let uuid = UUID(uuidString: raw) else { return nil }
+                return (uuid.uuidString.lowercased(), raw)
+            }, by: { $0.0 })
+            let ambiguous = Set(ambiguousProofIDs.compactMap { UUID(uuidString: $0)?.uuidString.lowercased() })
+            var chains: [String: [String]] = [:]
+            for (id, matches) in taskGroups where matches.count == 1 && !ambiguous.contains(id) {
+                guard result.verifiedAgentIdentities[id] == nil, let task = matches.first,
+                      task.lastActivityIdentityConfirmed == true,
+                      task.lastActivityFileIdentity != nil, task.verifiedTitleHeaderDigest?.count == 32,
+                      fileGroups[id]?.count == 1, visibleMetadataStamps[task.id] != nil,
+                      visibleAgentStamps[task.id] != nil else { continue }
+                chains[id] = [id]
+            }
+            let standalone = standaloneChildProofSelection.next(chains: chains, maximumNodes: 32,
+                prioritizing: priorityAgentProofIDs, repeating: repeatingStandaloneChildProofIDs)
+            result.selectedStandaloneChildProofIDs = standalone.childIDs
+            for id in standalone.childIDs.sorted() {
+                beforeStandaloneChildProofForTests?(id)
+                guard let task = taskGroups[id]?.first, let rawFile = fileGroups[id]?.first?.1,
+                      let file = proofCandidates[rawFile], let stamp = visibleMetadataStamps[task.id],
+                      let agentStamp = visibleAgentStamps[task.id], let digest = task.verifiedTitleHeaderDigest,
+                      task.lastActivityFileIdentity == CodexFileIdentity(device: agentStamp.device, inode: agentStamp.inode),
+                      let first = try? readStandaloneChildProof(file, id: task.id, expectedTaskStamp: stamp,
+                          expectedAgentStamp: agentStamp, expectedHeaderDigest: digest),
+                      let second = try? readStandaloneChildProof(file, id: task.id, expectedTaskStamp: stamp,
+                          expectedAgentStamp: agentStamp, expectedHeaderDigest: digest), first == second else { continue }
+                result.verifiedAgentIdentities[id] = second.identity
+            }
+        }
 
         // Prepare continuity evidence only for a freshly verified assistant.
         // An ordinary matching terminal never waits for this optional proof.
@@ -2261,6 +2305,36 @@ struct CodexTaskReader {
                                                   parentID: header.parentID?.lowercased(),
                                                   isRoot: header.rootClassification != nil,
                                                   nickname: header.nickname)
+        return AgentProofRead(identity: identity, stamp: before)
+    }
+
+    // Classification alone does not establish a usable parent chain. It lets
+    // projection avoid briefly presenting a proven child as a separate chat
+    // while the bounded metadata worker continues establishing that chain.
+    private func readStandaloneChildProof(_ file: URL, id: String,
+                                          expectedTaskStamp: CodexSubagentMetadataWorker.Stamp,
+                                          expectedAgentStamp: AgentProofStamp,
+                                          expectedHeaderDigest: Data) throws -> AgentProofRead {
+        let before = try agentProofStamp(file)
+        guard before == expectedAgentStamp, currentIdentity(of: file, matches: expectedTaskStamp),
+              let child = UUID(uuidString: id) else { throw CocoaError(.fileReadUnknown) }
+        let header = try readSubagentParent(file, id: id)
+        let after = try agentProofStamp(file)
+        guard before == after, before.device == header.device, before.inode == header.inode,
+              before.size == header.size, header.headerDigest == expectedHeaderDigest,
+              header.rootClassification == nil, let rawParent = header.parentID,
+              let parent = UUID(uuidString: rawParent), parent != child,
+              currentIdentity(of: file, matches: expectedTaskStamp) else { throw CocoaError(.fileReadUnknown) }
+        if let nickname = header.nickname {
+            guard !nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  nickname.utf16.count <= 256,
+                  !nickname.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        let identity = CodexVerifiedAgentIdentity(file: CodexFileIdentity(device: before.device, inode: before.inode),
+            headerDigest: header.headerDigest, parentID: parent.uuidString.lowercased(), isRoot: false,
+            nickname: header.nickname)
         return AgentProofRead(identity: identity, stamp: before)
     }
 

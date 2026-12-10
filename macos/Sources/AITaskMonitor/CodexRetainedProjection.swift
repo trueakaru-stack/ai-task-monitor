@@ -5,6 +5,11 @@ struct CodexRetainedAgentCard: Equatable {
     let startKey: String
 }
 
+struct CodexProjectionChildBinding: Equatable {
+    let identity: CodexVerifiedAgentIdentity
+    let startKey: String
+}
+
 extension CodexTaskGrouping {
     // Only the retention owner can decide whether its evidence still belongs
     // to this root. A retained count is not proof of current agent activity.
@@ -13,6 +18,7 @@ extension CodexTaskGrouping {
                                        retainedCards: [String: CodexRetainedAgentCard] = [:],
                                        fallbackRoots: [String: MonitoredTask] = [:],
                                        verifiedChildren: [String: CodexVerifiedAgentIdentity] = [:],
+                                       carriedChildren: [String: CodexProjectionChildBinding] = [:],
                                        confirmedRoots: Set<String> = []) -> Projection {
         let visible = source.filter { $0.isActive || $0.isUnconfirmed || $0.isWaiting }
         let codex = visible.filter { $0.provider == .codex && UUID(uuidString: $0.id) != nil }
@@ -47,6 +53,33 @@ extension CodexTaskGrouping {
                       task.lastActivityIdentityConfirmed == true,
                       task.lastActivityFileIdentity == proof.file,
                       task.verifiedTitleHeaderDigest == proof.headerDigest else { continue }
+                individuallyVerifiedChildren.insert(id)
+            }
+        }
+        if carriedChildren.count <= 2_048 {
+            var bindings: [String: CodexProjectionChildBinding] = [:]
+            var conflicts: Set<String> = []
+            for (rawID, binding) in carriedChildren {
+                guard let uuid = UUID(uuidString: rawID), rawID.utf8.count == 36 else { continue }
+                let id = uuid.uuidString.lowercased()
+                guard !conflicts.contains(id) else { continue }
+                if let old = bindings[id], old != binding {
+                    bindings.removeValue(forKey: id)
+                    conflicts.insert(id)
+                } else {
+                    bindings[id] = binding
+                }
+            }
+            for (id, binding) in bindings {
+                guard let uuid = UUID(uuidString: id) else { continue }
+                let proof = binding.identity
+                guard !confirmedRootIDs.contains(id), !proof.isRoot, proof.headerDigest.count == 32,
+                      let rawParent = proof.parentID, let parent = UUID(uuidString: rawParent), parent != uuid,
+                      let matches = tasksByID[id], matches.count == 1, let task = matches.first,
+                      task.isUnconfirmed, !task.isActive, !task.isWaiting,
+                      task.lastActivityIdentityConfirmed != true, task.lastActivityFileIdentity == proof.file,
+                      task.verifiedTitleHeaderDigest == proof.headerDigest,
+                      !binding.startKey.isEmpty, task.startKey == binding.startKey else { continue }
                 individuallyVerifiedChildren.insert(id)
             }
         }
