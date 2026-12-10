@@ -75,9 +75,19 @@ extension CodexTaskGrouping {
         func hasLiveChild(_ group: CodexAgentRetention.Group) -> Bool {
             guard group.conflictIDs.isEmpty else { return false }
             return group.members.contains { member in
-                guard let task = confirmedChild(member), !task.isUnconfirmed else { return false }
+                guard member.hasOpenTurn, member.currentTurnMatches,
+                      let task = confirmedChild(member), task.startKey == member.startKey,
+                      !task.isUnconfirmed else { return false }
                 return task.isActive || task.isWaiting
             }
+        }
+        func hasWorkingTurn(_ member: CodexAgentRetention.Member) -> Bool {
+            guard member.hasOpenTurn else { return false }
+            if member.currentTurnMatches, let task = confirmedChild(member), task.startKey == member.startKey,
+               !task.isUnconfirmed {
+                return !task.isWaiting
+            }
+            return !member.waiting
         }
         var roots: [String: MonitoredTask] = [:]
         var childTargets: [String: String] = [:]
@@ -134,11 +144,12 @@ extension CodexTaskGrouping {
                                        titleIsFallback: false)
             }
             var projected = parent
-            projected.codexAgentCount = members.count
+            let openMembers = members.filter(hasWorkingTurn)
+            projected.codexAgentCount = openMembers.count
             projected.codexAgentCountUnconfirmed = group.countUnconfirmed
-            projected.codexAgentsUnconfirmed = members.contains(where: \.statusUnconfirmed)
+            projected.codexAgentsUnconfirmed = openMembers.contains(where: \.statusUnconfirmed)
             let targetID = projected.id
-            projected.codexAgents = members.map { member in
+            projected.codexAgents = members.compactMap { member -> CodexAgentDetail? in
                 let matches = tasksByID[member.id] ?? []
                 let independentlyMatched = (matchingHeader || synthesizeKnownRoot) && matches.count == 1 &&
                     matches[0].verifiedTitleHeaderDigest == member.identity.headerDigest
@@ -149,14 +160,16 @@ extension CodexTaskGrouping {
                     !matches[0].isActive && !matches[0].isWaiting &&
                     (matches[0].verifiedTitleHeaderDigest == nil || matches[0].verifiedTitleHeaderDigest == member.identity.headerDigest)
                 if current != nil || carried { childTargets[member.id] = targetID }
-                let title = member.identity.nickname ?? current?.title ?? (member.title.isEmpty ? tr("Агент", "Agent") : member.title)
-                let activity = current.map { task in
+                guard hasWorkingTurn(member) else { return nil }
+                let running = member.currentTurnMatches && current?.startKey == member.startKey ? current : nil
+                let title = member.identity.nickname ?? running?.title ?? (member.title.isEmpty ? tr("Агент", "Agent") : member.title)
+                let activity = running.map { task in
                     task.lastActivityIdentityConfirmed == true
                         ? (task.lastKnownActivity ?? (!task.isUnconfirmed ? task.activity : "")) : ""
                 } ?? (member.conflict ? "" : (member.lastKnownActivity ?? ""))
                 return CodexAgentDetail(id: member.id, title: title, activity: activity,
-                                        isActive: current?.isActive == true && current?.isUnconfirmed != true,
-                                        isUnconfirmed: member.statusUnconfirmed, loopWarning: current?.loopWarning)
+                                        isActive: running?.isActive == true && running?.isUnconfirmed != true,
+                                        isUnconfirmed: member.statusUnconfirmed, loopWarning: running?.loopWarning)
             }
             roots[rootID] = projected
             displayIDs[rootID] = projected.id
@@ -207,8 +220,10 @@ extension CodexTaskGrouping {
                   old.lastActivityFileIdentity == group.rootIdentity.file,
                   old.verifiedTitleHeaderDigest == group.rootIdentity.headerDigest,
                   old.titleIsFallback != true, knownTitle(old.title) != nil else { continue }
-            let details = members.map { member in
-                let current = confirmedChild(member)
+            let openMembers = members.filter(hasWorkingTurn)
+            let details = openMembers.map { member in
+                let match = confirmedChild(member)
+                let current = member.currentTurnMatches && match?.startKey == member.startKey ? match : nil
                 return CodexAgentDetail(id: member.id, title: member.title.isEmpty ? tr("Агент", "Agent") : member.title,
                                         activity: member.conflict ? "" : (current?.lastKnownActivity ?? member.lastKnownActivity ?? ""),
                                         isActive: current?.isActive == true && current?.isUnconfirmed != true,
@@ -218,7 +233,7 @@ extension CodexTaskGrouping {
                 activity: tr("Статус не подтверждён", "Status unconfirmed"), isActive: false,
                 progress: nil, progressKind: .none, steps: old.steps, updatedAt: old.updatedAt,
                 isUnconfirmed: true, startedAt: old.startedAt, startKey: old.startKey, planConfirmed: false,
-                codexAgentCount: members.count, codexAgentCountUnconfirmed: true,
+                codexAgentCount: openMembers.count, codexAgentCountUnconfirmed: true,
                 codexAgentsUnconfirmed: true, codexAgents: details,
                 lastActivityIdentityConfirmed: false, lastActivityFileIdentity: group.rootIdentity.file)
             displayIDs[id] = retained.id

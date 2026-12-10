@@ -36,6 +36,28 @@ final class CodexAgentReaderProofTests: XCTestCase {
         XCTAssertTrue(earlier.revalidatingAgentEvidence(against: later).agentIdentityPartial)
     }
 
+    func testRevalidationDoesNotCombineChangedContinuityProofs() {
+        let id = "20000000-0000-0000-0000-000000000001"
+        let identity = CodexFileIdentity(device: 1, inode: 2)
+        let digest = Data(repeating: 2, count: 32)
+        func proof(_ version: Int64) -> CodexAppendFingerprintCache.Proof {
+            let stamp = CodexAppendFingerprintCache.Stamp(path: "/synthetic/agent.jsonl", file: identity,
+                size: 2, modifiedSeconds: version, modifiedNanoseconds: 0,
+                changedSeconds: version, changedNanoseconds: 0, headerDigest: digest)
+            return CodexAppendFingerprintCache.Proof(stamp: stamp, file: identity, headerDigest: digest,
+                precedingStartKey: "turn:A", currentStartKey: "turn:B", currentIsTerminal: true)
+        }
+        var first = CodexTaskSnapshot()
+        first.verifiedAppendProofs[id] = proof(1)
+        var second = first
+        XCTAssertEqual(second.revalidatingAgentEvidence(against: first).verifiedAppendProofs[id], proof(1))
+        second.verifiedAppendProofs[id] = proof(2)
+        XCTAssertTrue(first.agreesWith(second))
+        XCTAssertNil(second.revalidatingAgentEvidence(against: first).verifiedAppendProofs[id])
+        second.verifiedAppendProofs.removeAll()
+        XCTAssertNil(second.revalidatingAgentEvidence(against: first).verifiedAppendProofs[id])
+    }
+
     private let rootID = "10000000-0000-0000-0000-000000000001"
 
     private final class MetadataGate {
@@ -1224,6 +1246,170 @@ final class CodexAgentReaderProofTests: XCTestCase {
     }
 
     @MainActor
+    func testTwentyFourFinishedAgentsLeaveCountAndNewTurnReturns() throws {
+        let (root, ids, files) = try fixture(children: 24)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reader = CodexTaskReader(codexHome: root)
+        let store = TaskStore(codexReader: reader,
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("no-claude")),
+                              previewTasks: [])
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func append(_ kind: String, turn: String, to file: URL, offset: TimeInterval) throws {
+            let row: [String: Any] = ["timestamp": formatter.string(from: Date().addingTimeInterval(offset)),
+                                      "type": "event_msg", "payload": ["type": kind, "turn_id": turn]]
+            var data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+            data.append(10)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd(); try handle.write(contentsOf: data); try handle.close()
+        }
+        for file in files.values { try append("task_started", turn: "bulk-turn", to: file, offset: 1) }
+        var initialCount = false
+        for _ in 0..<80 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 24 { initialCount = true; break }
+        }
+        XCTAssertTrue(initialCount, "All 24 started agents must belong to the same chat")
+        guard initialCount else { return }
+        for (index, id) in ids.enumerated() {
+            try append(index.isMultiple(of: 2) ? "task_complete" : "turn_aborted",
+                       turn: "bulk-turn", to: try XCTUnwrap(files[id]), offset: 2)
+        }
+        var allFinished = false
+        for _ in 0..<80 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if let card = store.tasks.first(where: { $0.id == rootID }),
+               card.codexAgentCount == 0, card.codexAgents?.isEmpty == true { allFinished = true; break }
+        }
+        XCTAssertTrue(allFinished, "An open relationship does not mean its last turn is still running")
+        let resumedID = try XCTUnwrap(ids.last)
+        try append("task_started", turn: "resumed-turn", to: try XCTUnwrap(files[resumedID]), offset: 3)
+        var oneResumed = false
+        for _ in 0..<80 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if let card = store.tasks.first(where: { $0.id == rootID }),
+               card.codexAgentCount == 1, card.codexAgents?.first?.id == resumedID { oneResumed = true; break }
+        }
+        XCTAssertTrue(oneResumed, "A newly started turn must return only that agent to the same chat")
+    }
+
+    func testFingerprintRechecksStampAfterConcurrentAppend() throws {
+        let (root, ids, files) = try fixture(children: 1)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try XCTUnwrap(ids.first), file = try XCTUnwrap(files[id])
+        let mutation = Mutation()
+        let reader = CodexTaskReader(codexHome: root, afterAppendFingerprintForTests: { candidate in
+            if candidate == id { mutation.run() }
+        })
+        let observedSince = Date().addingTimeInterval(-60)
+        let initial = try awaitProof(reader, id: id)
+        let old = try XCTUnwrap(initial.tasks.first(where: { $0.id == id }))
+        func append(_ payload: [String: Any]) throws {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let row: [String: Any] = ["timestamp": formatter.string(from: Date()), "type": "event_msg", "payload": payload]
+            var bytes = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
+            bytes.append(10)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd(); try handle.write(contentsOf: bytes); try handle.close()
+        }
+        try append(["type": "task_complete", "turn_id": "synthetic-turn"])
+        try append(["type": "task_started", "turn_id": "next"])
+        try append(["type": "task_complete", "turn_id": "next"])
+        mutation.schedule { try append(["type": "agent_message", "message": "synthetic"] ) }
+        var changedSnapshot: CodexTaskSnapshot?
+        for _ in 0..<30 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [rootID, id])
+            if mutation.result().0 { changedSnapshot = snapshot; break }
+            reader.waitForAmbiguousObservationForTests()
+        }
+        XCTAssertTrue(mutation.result().0)
+        XCTAssertNil(mutation.result().1)
+        let snapshot = try XCTUnwrap(changedSnapshot)
+        XCTAssertNil(snapshot.verifiedAppendProofs[id], "An append after hashing must invalidate the proof")
+        var guardState = CodexTerminalGuard()
+        let reconciled = guardState.reconcile(snapshot, previous: [old])
+        XCTAssertFalse(reconciled.terminalIDs.contains(id), "A changed proof must not hide the older live turn")
+    }
+
+    func testOverflowedHistoryAcceptsReaderProvenRestartWithoutOldReplay() throws {
+        let (root, ids, files) = try fixture(children: 1)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = try XCTUnwrap(ids.first), file = try XCTUnwrap(files[id])
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func row(_ kind: String, _ turn: String) throws -> Data {
+            let value: [String: Any] = ["timestamp": formatter.string(from: Date()), "type": "event_msg",
+                                       "payload": ["type": kind, "turn_id": turn]]
+            var bytes = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+            bytes.append(10)
+            return bytes
+        }
+        func append(_ bytes: Data) throws {
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd(); try handle.write(contentsOf: bytes); try handle.close()
+        }
+        var history = Data()
+        for number in 0..<128 {
+            try history.append(row("task_started", "turn-\(number)"))
+            try history.append(row("task_complete", "turn-\(number)"))
+        }
+        try history.append(row("task_started", "turn-128"))
+        try append(history)
+        let observedSince = Date().addingTimeInterval(-60)
+        let reader = CodexTaskReader(codexHome: root)
+        let initial = try awaitProof(reader, id: id)
+        let parent = try XCTUnwrap(initial.tasks.first(where: { $0.id == rootID }))
+        let current = try XCTUnwrap(initial.tasks.first(where: { $0.id == id }))
+        let rootProof = try XCTUnwrap(initial.verifiedAgentIdentities[rootID])
+        let childProof = try XCTUnwrap(initial.verifiedAgentIdentities[id])
+        let proofs = [rootID: rootProof, id: childProof]
+        var retention = CodexAgentRetention()
+        var old = current
+        for number in 0..<128 {
+            old.startKey = "turn:turn-\(number)"
+            _ = retention.observe(tasks: [parent, old], identities: proofs)
+            let ended = CodexTerminalEvidence(file: childProof.file, startKey: old.startKey)
+            _ = retention.observe(tasks: [parent], identities: proofs, terminalEvidence: [id: ended])
+        }
+        let currentState = retention.observe(tasks: [parent, current], identities: proofs)
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([parent, current], groups: currentState.groups,
+                                                               titles: [:]).tasks.first?.codexAgentCount, 1)
+        try append(row("task_complete", "turn-128"))
+        var ending: CodexTaskSnapshot?
+        for _ in 0..<30 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [rootID, id])
+            if snapshot.terminalEvidence[id] != nil && snapshot.terminalActivities[id] != nil { ending = snapshot; break }
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let terminal = try XCTUnwrap(ending)
+        let ended = retention.observe(tasks: [parent], identities: terminal.verifiedAgentIdentities,
+                                      terminalEvidence: terminal.terminalEvidence,
+                                      terminalActivities: terminal.terminalActivities)
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([parent], groups: ended.groups,
+                                                               titles: [:]).tasks.first?.codexAgentCount, 0)
+        old.startKey = "turn:turn-0"
+        let replay = retention.observe(tasks: [parent, old], identities: proofs)
+        XCTAssertEqual(CodexTaskGrouping.makeRetainedProjection([parent, old], groups: replay.groups,
+                                                               titles: [:]).tasks.first?.codexAgentCount, 0)
+        try append(row("task_started", "turn-129"))
+        var restarted: CodexTaskSnapshot?
+        for _ in 0..<30 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [rootID, id])
+            if snapshot.verifiedAppendProofs[id] != nil && snapshot.verifiedAgentIdentities[id] != nil {
+                restarted = snapshot; break
+            }
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let resumed = try XCTUnwrap(restarted)
+        let grouped = retention.observe(tasks: resumed.tasks, identities: resumed.verifiedAgentIdentities,
+                                        continuityProofs: resumed.verifiedAppendProofs)
+        let card = CodexTaskGrouping.makeRetainedProjection(resumed.tasks, groups: grouped.groups, titles: [:])
+        XCTAssertEqual(card.tasks.first(where: { $0.id == rootID })?.codexAgentCount, 1,
+                       "A real new start should recover after overflow without reviving an old one")
+    }
+
+    @MainActor
     func testFinishedAgentRecordAndFinishedRootWithLiveChild() throws {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }
@@ -1259,18 +1445,59 @@ final class CodexAgentReaderProofTests: XCTestCase {
         try append(["type": "agent_message", "phase": "commentary", "message": "Checked fixtures"],
                    to: childFile, offset: 2)
         try append(["type": "task_complete", "turn_id": "store-turn"], to: childFile, offset: 3)
-        var lastShown = false
+        var finishedHidden = false
         for _ in 0..<12 {
             store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
-            if store.tasks.first(where: { $0.id == rootID })?.codexAgents?.first?.displayedActivity == "Last: Checked fixtures" {
-                lastShown = true; break
+            if let card = store.tasks.first(where: { $0.id == rootID }),
+               card.codexAgentCount == 0, card.codexAgents?.isEmpty == true {
+                finishedHidden = true; break
             }
         }
-        XCTAssertTrue(lastShown, "The final observation survives an agent turn ending")
-        XCTAssertEqual(store.tasks.first(where: { $0.id == rootID })?.codexAgentCount, 1)
+        XCTAssertTrue(finishedHidden, "The finished turn must leave the running count and detail list")
 
         try append(["type": "task_started", "turn_id": "child-next"], to: childFile, offset: 4)
-        try append(["type": "task_complete", "turn_id": "store-turn"], to: parentFile, offset: 5)
+        var childResumed = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 1 { childResumed = true; break }
+        }
+        XCTAssertTrue(childResumed, "A newly started child turn must return to the same chat")
+
+        try append(["type": "turn_aborted", "turn_id": "child-next"], to: childFile, offset: 5)
+        var interruptedHidden = false
+        for _ in 0..<12 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 0 { interruptedHidden = true; break }
+        }
+        XCTAssertTrue(interruptedHidden, "An interrupted turn must leave the running count")
+        try append(["type": "task_started", "turn_id": "child-third"], to: childFile, offset: 6)
+        var childResumedAgain = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 1 { childResumedAgain = true; break }
+        }
+        XCTAssertTrue(childResumedAgain)
+
+        // Two complete child turns can pass between source polls. The older
+        // displayed turn must not remain running after the later turn ended.
+        try append(["type": "task_complete", "turn_id": "child-third"], to: childFile, offset: 7)
+        try append(["type": "task_started", "turn_id": "child-missed"], to: childFile, offset: 8)
+        try append(["type": "task_complete", "turn_id": "child-missed"], to: childFile, offset: 9)
+        var missedEndingHidden = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 0 { missedEndingHidden = true; break }
+        }
+        XCTAssertTrue(missedEndingHidden, "An intervening start and ending must not leave the older turn running")
+        try append(["type": "task_started", "turn_id": "child-fourth"], to: childFile, offset: 10)
+        var resumedAfterMissedTurn = false
+        for _ in 0..<20 {
+            store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == rootID })?.codexAgentCount == 1 { resumedAfterMissedTurn = true; break }
+        }
+        XCTAssertTrue(resumedAfterMissedTurn, "A new start after the missed turn must be counted")
+
+        try append(["type": "task_complete", "turn_id": "store-turn"], to: parentFile, offset: 11)
         var parentEnded = false
         for _ in 0..<12 {
             store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()
@@ -1280,7 +1507,7 @@ final class CodexAgentReaderProofTests: XCTestCase {
             }
         }
         XCTAssertTrue(parentEnded, "Neither the finished chat nor its child may reappear")
-        try append(["type": "task_started", "turn_id": "parent-next"], to: parentFile, offset: 6)
+        try append(["type": "task_started", "turn_id": "parent-next"], to: parentFile, offset: 12)
         var resumed = false
         for _ in 0..<20 {
             store.refresh(); waitForCodexRead(store); reader.waitForAmbiguousObservationForTests()

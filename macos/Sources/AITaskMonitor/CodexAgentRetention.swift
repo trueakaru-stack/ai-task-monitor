@@ -29,9 +29,15 @@ struct CodexAgentRetention {
         let identity: CodexVerifiedAgentIdentity
         let title: String
         let lastKnownActivity: String?
+        let startKey: String
         /// A verified observation in this snapshot, not proof of a continuous lifetime.
         let current: Bool
+        let currentTurnMatches: Bool
         let active: Bool
+        /// A verified turn start without a matching accepted terminal.
+        let hasOpenTurn: Bool
+        /// The last confirmed state is waiting, not performing work.
+        let waiting: Bool
         let statusUnconfirmed: Bool
         let conflict: Bool
     }
@@ -80,6 +86,10 @@ struct CodexAgentRetention {
         var title: String
         var lastKnownActivity: String?
         var lastStartKey: String
+        var finishedStartKeys: [String]
+        var lastStartFinished: Bool
+        var historyOverflow: Bool
+        var waiting: Bool
     }
 
     private struct RootBinding {
@@ -129,11 +139,13 @@ struct CodexAgentRetention {
                           sourcePartial: Bool = false, sourceUnavailable: Bool = false,
                           conflictedIDs: Set<String> = [], retainedRootBindings: [String: UUID] = [:],
                           terminalEvidence: [String: CodexTerminalEvidence] = [:],
-                          terminalActivities: [String: CodexTerminalActivity] = [:]) -> Snapshot {
+                          terminalActivities: [String: CodexTerminalActivity] = [:],
+                          continuityProofs: [String: CodexAppendFingerprintCache.Proof] = [:]) -> Snapshot {
         var taskByID: [String: MonitoredTask] = [:]
         var duplicateIDs: Set<String> = []
         let overInputLimit = tasks.count > 2048 || identities.count > 2048 || conflictedIDs.count > 2048 ||
-            retainedRootBindings.count > 2048 || terminalEvidence.count > 2048 || terminalActivities.count > 2048
+            retainedRootBindings.count > 2048 || terminalEvidence.count > 2048 || terminalActivities.count > 2048 ||
+            continuityProofs.count > 2048
         var transientConflicts = Set(conflictedIDs.prefix(2048).compactMap(Self.normalizedID))
         var missing: Set<String> = []
         let boundedTasks = overInputLimit ? [] : tasks
@@ -197,6 +209,18 @@ struct CodexAgentRetention {
 
         var current: Set<String> = []
         if !sourceUnavailable && !overInputLimit {
+            // A freshly verified child can change between working and waiting
+            // even while the root's proof is temporarily outside this batch.
+            for (id, task) in taskByID {
+                guard !duplicateIDs.contains(id), !conflicts.contains(id), !transientConflicts.contains(id),
+                      let agent = agents[id], currentNodes[id]?.identity == agent.identity,
+                      task.lastActivityIdentityConfirmed == true,
+                      task.lastActivityFileIdentity == agent.identity.file,
+                      task.verifiedTitleHeaderDigest == nil || task.verifiedTitleHeaderDigest == agent.identity.headerDigest,
+                      !agent.lastStartFinished, !agent.lastStartKey.isEmpty, task.startKey == agent.lastStartKey,
+                      !task.isUnconfirmed, task.isActive || task.isWaiting else { continue }
+                agents[id]?.waiting = task.isWaiting
+            }
             for (rawID, observation) in terminalActivities {
                 guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
                       let agent = agents[id], observation.file == agent.identity.file,
@@ -267,14 +291,32 @@ struct CodexAgentRetention {
                     if agents[node.id] == nil {
                         agents[node.id] = Agent(id: node.id, parentID: parent, identity: node.identity,
                                                 rootID: root.id, ancestry: chain[index...].map(\.id), title: "",
-                                                lastKnownActivity: nil, lastStartKey: "")
+                                                lastKnownActivity: nil, lastStartKey: "", finishedStartKeys: [],
+                                                lastStartFinished: false, historyOverflow: false, waiting: false)
                     }
                 }
                 current.insert(id)
-                if !task.startKey.isEmpty, task.startKey.utf8.count <= 512 {
+                let transition = agents[id].map { agent in
+                    guard let proof = continuityProofs[id], !proof.currentIsTerminal else { return false }
+                    return proof.file == agent.identity.file && proof.headerDigest == agent.identity.headerDigest &&
+                        proof.stamp.file == proof.file && proof.stamp.headerDigest == proof.headerDigest &&
+                        proof.precedingStartKey == agent.lastStartKey && proof.currentStartKey == task.startKey
+                } ?? false
+                if !task.startKey.isEmpty, task.startKey.utf8.count <= 512,
+                   agents[id]?.finishedStartKeys.contains(task.startKey) != true,
+                   (agents[id]?.historyOverflow != true || transition),
+                   agents[id]?.lastStartKey != task.startKey {
                     agents[id]?.lastStartKey = task.startKey
+                    agents[id]?.lastStartFinished = false
+                    agents[id]?.waiting = false
                 }
-                if task.verifiedTitleHeaderDigest == first.identity.headerDigest,
+                if !task.startKey.isEmpty, task.startKey == agents[id]?.lastStartKey,
+                   agents[id]?.lastStartFinished == false, !task.isUnconfirmed,
+                   task.isActive || task.isWaiting {
+                    agents[id]?.waiting = task.isWaiting
+                }
+                if !task.startKey.isEmpty, task.startKey == agents[id]?.lastStartKey,
+                   task.verifiedTitleHeaderDigest == first.identity.headerDigest,
                    (task.lastKnownActivity?.utf16.count ?? 0) <= 4096 {
                     agents[id]?.lastKnownActivity = task.lastKnownActivity
                 }
@@ -283,6 +325,48 @@ struct CodexAgentRetention {
                     !title.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
                     agents[id]?.title = title
                 }
+            }
+            // A completed turn no longer counts as running, but the node must
+            // remain available to attach its current and future descendants.
+            for (rawID, evidence) in terminalEvidence {
+                guard let id = Self.normalizedID(rawID), !conflicts.contains(id), !transientConflicts.contains(id),
+                      let agent = agents[id], !agent.lastStartKey.isEmpty,
+                      evidence.file == agent.identity.file else { continue }
+                let transition: Bool
+                if let proof = continuityProofs[id], proof.currentIsTerminal,
+                   let activity = terminalActivities[id] {
+                    transition = proof.file == agent.identity.file && proof.headerDigest == agent.identity.headerDigest &&
+                        proof.stamp.file == proof.file && proof.stamp.headerDigest == proof.headerDigest &&
+                        proof.precedingStartKey == agent.lastStartKey && proof.currentStartKey == evidence.startKey &&
+                        activity.file == proof.file && activity.startKey == proof.currentStartKey &&
+                        activity.headerDigest == proof.headerDigest
+                } else {
+                    transition = false
+                }
+                guard evidence.startKey == agent.lastStartKey || transition else { continue }
+                if let visible = taskByID[id], visible.isActive || visible.isWaiting { continue }
+                if let observation = terminalActivities[id] {
+                    guard observation.file == evidence.file, observation.startKey == evidence.startKey,
+                          observation.headerDigest == agent.identity.headerDigest else { continue }
+                } else {
+                    guard currentNodes[id]?.identity == agent.identity else { continue }
+                }
+                var finished = agent.finishedStartKeys
+                var overflow = agent.historyOverflow
+                for key in transition ? [agent.lastStartKey, evidence.startKey] : [evidence.startKey] {
+                    guard !finished.contains(key) else { continue }
+                    if finished.count < 128 {
+                        finished.append(key)
+                    } else {
+                        // Never resurrect evicted historical starts. Further
+                        // starts require independent continuity evidence.
+                        overflow = true
+                    }
+                }
+                agents[id]?.finishedStartKeys = finished
+                agents[id]?.historyOverflow = overflow
+                agents[id]?.lastStartKey = evidence.startKey
+                agents[id]?.lastStartFinished = true
             }
             // A parent may finish before its group has acquired a retained
             // card binding. In that case require the terminal's independently
@@ -313,10 +397,19 @@ struct CodexAgentRetention {
                 }
                 let present = current.contains(agent.id) && !conflicts.contains(agent.id)
                 let task = present ? taskByID[agent.id] : nil
+                // The root's proof may rotate out while the same child is
+                // independently verified. Projection checks that child's file
+                // and header separately before using this turn match.
+                let observed = taskByID[agent.id]
+                let currentTurnMatches = !agent.lastStartKey.isEmpty && !conflicts.contains(agent.id) &&
+                    !transientConflicts.contains(agent.id) && observed?.startKey == agent.lastStartKey
                 return Member(id: agent.id, parentID: agent.parentID, identity: agent.identity, title: agent.title,
-                              lastKnownActivity: agent.lastKnownActivity,
-                              current: present, active: present && (task?.isActive == true) && (task?.isUnconfirmed != true),
-                              statusUnconfirmed: !present || (task?.isUnconfirmed == true),
+                              lastKnownActivity: agent.lastKnownActivity, startKey: agent.lastStartKey,
+                              current: present, currentTurnMatches: currentTurnMatches,
+                              active: currentTurnMatches && (task?.isActive == true) && (task?.isUnconfirmed != true),
+                              hasOpenTurn: !agent.lastStartKey.isEmpty && !agent.lastStartFinished,
+                              waiting: agent.waiting,
+                              statusUnconfirmed: !present || !currentTurnMatches || (task?.isUnconfirmed == true),
                               conflict: conflicts.contains(agent.id) || transientConflicts.contains(agent.id))
             }
             if conflicts.contains(rootID) || transientConflicts.contains(rootID) { groupConflicts.insert(rootID) }
