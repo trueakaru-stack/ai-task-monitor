@@ -49,7 +49,7 @@ jobs:
             throw 'The tested installer evidence is missing.'
           }
           $testedHash = (Get-FileHash -LiteralPath $tested -Algorithm SHA256).Hash.ToLowerInvariant()
-          $reportedHash = ([IO.File]::ReadAllText($sumPath).Trim() -split '\\s+')[0].ToLowerInvariant()
+          $reportedHash = ([IO.File]::ReadAllText($sumPath).Trim() -split '\s+')[0].ToLowerInvariant()
           $reportedRevision = [IO.File]::ReadAllText($revisionPath).Trim()
           $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($tested).ProductVersion
           if ($testedHash -cne $reportedHash -or $reportedRevision -cne $expected -or $version -cne '0.2.20') {
