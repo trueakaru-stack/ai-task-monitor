@@ -1,0 +1,93 @@
+name: Verify Windows installer 0.2.20
+
+on:
+  push:
+    branches:
+      - codex/windows-installer-check-20261211-0949668
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: '0'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@v4
+        with:
+          ref: 09496685f098a04d906971a9d6d2750e23a81492
+          persist-credentials: false
+
+      - name: Test actual install, registration and removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
+            throw 'This test requires a disposable hosted Windows runner.'
+          }
+          $expected = '09496685f098a04d906971a9d6d2750e23a81492'
+          $expectedTree = '75ce0ccdf5f6dafaff98e57a8fc74dfeb6a4065a'
+          $expectedMainBlob = '76c55d9ffb4df7a73c127e54bdd9f61104562b03'
+          $head = (git rev-parse HEAD).Trim()
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          $mainBlob = (git rev-parse 'HEAD:windows/app/CodexProgress.ps1').Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $expected -or $tree -cne $expectedTree -or $mainBlob -cne $expectedMainBlob) {
+            throw 'The candidate checkout differs from the requested source.'
+          }
+          $env:GITHUB_SHA = $expected
+          & (Join-Path $env:GITHUB_WORKSPACE 'windows/tests/Test-UninstallPreservesData.ps1')
+          $verified = Join-Path $env:RUNNER_TEMP ('aitm-verified-setup-' + $expected)
+          $tested = Join-Path $verified 'AITaskMonitorSetup.exe'
+          $sumPath = Join-Path $verified 'SHA256SUMS-windows.txt'
+          $revisionPath = Join-Path $verified 'SOURCE-REVISION.txt'
+          if (-not [IO.File]::Exists($tested) -or -not [IO.File]::Exists($sumPath) -or -not [IO.File]::Exists($revisionPath)) {
+            throw 'The tested installer evidence is missing.'
+          }
+          $testedHash = (Get-FileHash -LiteralPath $tested -Algorithm SHA256).Hash.ToLowerInvariant()
+          $reportedHash = ([IO.File]::ReadAllText($sumPath).Trim() -split '\\s+')[0].ToLowerInvariant()
+          $reportedRevision = [IO.File]::ReadAllText($revisionPath).Trim()
+          $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($tested).ProductVersion
+          if ($testedHash -cne $reportedHash -or $reportedRevision -cne $expected -or $version -cne '0.2.20') {
+            throw 'The installer hash, source revision or version did not match.'
+          }
+          $output = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP 'aitm-tested-release-0949668'))
+          if ([IO.Directory]::Exists($output) -or [IO.File]::Exists($output)) { throw 'The output path already exists.' }
+          [void][IO.Directory]::CreateDirectory($output)
+          $versioned = Join-Path $output 'AITaskMonitorSetup-0.2.20.exe'
+          [IO.File]::Copy($tested, $versioned, $false)
+          if ((Get-FileHash -LiteralPath $versioned -Algorithm SHA256).Hash.ToLowerInvariant() -cne $testedHash) {
+            throw 'The versioned artifact differs from the tested installer.'
+          }
+          $builderBlob = (git rev-parse 'HEAD:windows/app/Build-Installer-v2.ps1').Trim()
+          $installerBlob = (git rev-parse 'HEAD:windows/app/CodexProgressInstaller.cs').Trim()
+          $versionBlob = (git rev-parse 'HEAD:windows/app/VersionInfo.cs').Trim()
+          $evidence = @(
+            ('commit ' + $head)
+            ('tree ' + $tree)
+            ('blob windows/app/CodexProgress.ps1 ' + $mainBlob)
+            ('blob windows/app/Build-Installer-v2.ps1 ' + $builderBlob)
+            ('blob windows/app/CodexProgressInstaller.cs ' + $installerBlob)
+            ('blob windows/app/VersionInfo.cs ' + $versionBlob)
+            ('sha256 ' + $testedHash)
+          ) -join [Environment]::NewLine
+          [IO.File]::WriteAllText((Join-Path $output 'SOURCE-REVISION.txt'), $evidence + [Environment]::NewLine, [Text.Encoding]::ASCII)
+          [IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS-windows.txt'), $testedHash + '  AITaskMonitorSetup-0.2.20.exe' + [Environment]::NewLine, [Text.Encoding]::ASCII)
+          Write-Output ('Tested source tree: ' + $tree)
+          Write-Output ('Tested application blob: ' + $mainBlob)
+          Write-Output ('Tested versioned installer SHA-256: ' + $testedHash)
+
+      - name: Save exact tested installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-0.2.20-0949668-tested
+          path: |
+            ${{ runner.temp }}/aitm-tested-release-0949668/AITaskMonitorSetup-0.2.20.exe
+            ${{ runner.temp }}/aitm-tested-release-0949668/SHA256SUMS-windows.txt
+            ${{ runner.temp }}/aitm-tested-release-0949668/SOURCE-REVISION.txt
+          if-no-files-found: error
+          retention-days: 7
