@@ -7472,6 +7472,9 @@ if ($SnapshotFile) {
   Write-Output ('Pending source UI: compact click and rendered title switch '+$watch.ElapsedMilliseconds+' ms; settings generation, selection and single collector verified.')
  }
  if($PreviewAgentCountUiTest){
+  # This fixture drives Update-View explicitly. An overdue timer tick would
+  # recreate the original synthetic plan during the scripted transition.
+  $timer.Stop()
   function Collect-PreviewAgentCountText($parent,$collector){
    if($parent -is [Windows.Controls.TextBlock] -and $parent.IsVisible){$collector.Add($parent)}
    for($index=0;$index -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($parent);$index++){
@@ -7629,6 +7632,7 @@ if ($SnapshotFile) {
     if($nextActive -lt 0){throw 'The synthetic next step is unavailable.'}
     if($oldActive -ge 0){$transitionSteps[$oldActive].status='done'}
     $transitionSteps[$nextActive].status='active'
+    if(-not (Related-AgentCountAtStep $previewParent[0])){throw 'The synthetic transition did not activate exactly one plan step.'}
     $script:diagnosticRuntime.LoopStates[$secondKey]=[PSCustomObject]@{Warning=$true;Dismissed=$false;Threshold=5;WindowMinutes=10;VerifiedSource=$false;WarningId='preview-second-warning'}
     Render-CurrentTasks $script:lastTasks $script:lastAllTasks
     $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
