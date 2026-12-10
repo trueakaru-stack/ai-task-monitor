@@ -26,8 +26,7 @@ final class ExternalProviderChannelTests: XCTestCase {
     }
 
     func testLocalEventsAndShutdown() throws {
-        let directory = "/private/tmp/aitm-provider-test-\(UUID().uuidString)"
-        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let directory = try SyntheticSocketFixture.makeDirectory()
         let channel = try ExternalProviderChannel(directory: directory)
         defer { channel.stop() }
         channel.setAllowedProviders(["kimi", "deepseek", "hermes", "opencode"])
@@ -77,13 +76,8 @@ final class ExternalProviderChannelTests: XCTestCase {
     }
 
     func testSymlinkDirectoryIsRejected() throws {
-        let destination = "/private/tmp/aitm-provider-target-\(UUID().uuidString)"
-        let link = "/private/tmp/aitm-provider-link-\(UUID().uuidString)"
-        try FileManager.default.createDirectory(atPath: destination, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer {
-            try? FileManager.default.removeItem(atPath: link)
-            try? FileManager.default.removeItem(atPath: destination)
-        }
+        let destination = try SyntheticSocketFixture.makeDirectory()
+        let link = try SyntheticSocketFixture.verifiedRoot() + "/" + SyntheticSocketFixture.uniqueName()
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: destination)
         XCTAssertThrowsError(try ExternalProviderChannel(directory: link))
     }

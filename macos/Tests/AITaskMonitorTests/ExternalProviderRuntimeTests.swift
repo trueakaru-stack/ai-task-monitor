@@ -27,8 +27,7 @@ final class ExternalProviderRuntimeTests: XCTestCase {
     }
 
     func testConnectedSourcesWaitingPlansAndDelayedReads() throws {
-        let directory = "/private/tmp/aitm-provider-runtime-\(UUID().uuidString)"
-        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let directory = try SyntheticSocketFixture.makeDirectory()
         let channel = try ExternalProviderChannel(directory: directory)
         let runtime = ExternalProviderRuntime(channel: channel)
         defer { runtime.stop() }
@@ -72,8 +71,7 @@ final class ExternalProviderRuntimeTests: XCTestCase {
     }
 
     func testProfileScopesIsolateFailureDisconnectAndLateEvents() throws {
-        let directory = "/private/tmp/aitm-provider-scopes-\(UUID().uuidString)"
-        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let directory = try SyntheticSocketFixture.makeDirectory()
         let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: directory))
         defer { runtime.stop() }
         let first = String(repeating: "a", count: 32)
