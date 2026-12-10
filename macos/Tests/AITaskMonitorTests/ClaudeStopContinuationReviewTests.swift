@@ -15,8 +15,7 @@ final class ClaudeStopContinuationReviewTests: XCTestCase {
         return result
     }
     private func snapshot(_ records: [[String: Any]]) throws -> ClaudeTaskSnapshot {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-stop-review-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-stop-review-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-events-v2.jsonl")
         var data = Data()

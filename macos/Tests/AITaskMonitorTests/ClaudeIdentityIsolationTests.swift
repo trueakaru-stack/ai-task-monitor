@@ -29,8 +29,7 @@ final class ClaudeIdentityIsolationTests: XCTestCase {
     }
 
     func testUnsupportedSessionOrToolIDDoesNotConfirmOwnPlanOrAffectNeighbor() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-identity-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-identity-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("events.jsonl")
         for unsupported in ["é", String(repeating: "a", count: 129)] {

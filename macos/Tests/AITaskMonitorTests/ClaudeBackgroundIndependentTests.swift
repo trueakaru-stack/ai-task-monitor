@@ -5,9 +5,7 @@ import XCTest
 // Synthetic regression case. Not compiled or executed on the Windows reviewer.
 final class ClaudeBackgroundIndependentTests: XCTestCase {
     func testStopWithRunningBackgroundTaskDoesNotEraseTask() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aitm-background-independent-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try codexSyntheticDirectory(prefix: "aitm-background-independent-")
         defer { try? FileManager.default.removeItem(at: directory) }
         let now = Date()
         let formatter = ISO8601DateFormatter()

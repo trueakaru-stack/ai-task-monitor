@@ -44,8 +44,7 @@ final class ClaudePhaseIntegrationTests: XCTestCase {
 
     private func snapshot(_ records: [[String: Any]], legacy: [[String: Any]]? = nil,
                           since: TimeInterval? = 0) throws -> ClaudeTaskSnapshot {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-phase-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-phase-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let current = dir.appendingPathComponent("current.jsonl")
         let old = dir.appendingPathComponent("legacy.jsonl")

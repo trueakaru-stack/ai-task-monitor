@@ -5,7 +5,7 @@ import XCTest
 final class CodexSiblingDirectoryIndependentTests: XCTestCase {
     func testSameBasenameInDifferentDirectoriesIsNotOnePhysicalRollout() throws {
         let id = "019127f4-35ae-7c73-9e72-a10123456789"
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-sibling-dirs-" + UUID().uuidString, isDirectory: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-sibling-dirs-")
         let a = root.appendingPathComponent("sessions/a", isDirectory: true)
         let b = root.appendingPathComponent("sessions/b", isDirectory: true)
         try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)

@@ -25,8 +25,7 @@ final class ClaudeTitleHistoryTests: XCTestCase {
                                   "statusChange": ["from": "pending", "to": "completed"]]], time: time)
     }
     private func snapshot(_ records: [[String: Any]], evidence: ClaudePhaseEvidence? = nil) throws -> ClaudeTaskSnapshot {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-title-history-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-title-history-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-events-v2.jsonl")
         var data = Data()

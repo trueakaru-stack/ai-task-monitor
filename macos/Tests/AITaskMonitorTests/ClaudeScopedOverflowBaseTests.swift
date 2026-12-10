@@ -14,8 +14,7 @@ enum ClaudeScopedOverflowFixture {
         XCTAssertFalse(evidence.isSessionUncertain("neighbor"))
         XCTAssertFalse(evidence.poisoned)
 
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-scoped-overflow-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-scoped-overflow-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-events-v2.jsonl")
         let formatter = ISO8601DateFormatter()
