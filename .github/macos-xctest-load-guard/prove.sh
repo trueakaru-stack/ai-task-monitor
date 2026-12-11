@@ -51,6 +51,20 @@ case "$task_object" in /Users/runner/work/_temp/aitm-card-tests.*/temp/xctest-pr
 ' Package.swift > "$task_manifest"
 task_manifest_digest="$(/usr/bin/shasum -a 256 "$task_manifest")"
 task_manifest_digest="${task_manifest_digest%% *}"
+AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
+  "$task_swift" package --disable-sandbox dump-package > "$task_root/temp/selected-manifest.json"
+AITM_GUARD_EXPECT="$task_object" "$AITM_TEST_NODE_BIN" - "$task_root/temp/selected-manifest.json" <<'NODE'
+const fs = require('node:fs');
+const manifest = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const find = value => value === process.env.AITM_GUARD_EXPECT ||
+  (value && typeof value === 'object' && Object.values(value).some(find));
+const testTargets = manifest.targets.filter(target => target.name === 'AITaskMonitorTests');
+const appTargets = manifest.targets.filter(target => target.name === 'AITaskMonitor');
+if (testTargets.length !== 1 || appTargets.length !== 1 || !find(testTargets[0]) || find(appTargets[0])) {
+  throw new Error('SwiftPM did not select the test-only scoped manifest');
+}
+NODE
+echo 'SwiftPM selected the generated scoped manifest.'
 task_swift_flags=(--cache-path "$task_root/swift-cache" --config-path "$task_root/swift-config" --security-path "$task_root/swift-security")
 # macOS refuses SwiftPM's nested sandbox; the already-verified outer offline
 # sandbox remains in force for this build and all of its subprocesses.
@@ -61,6 +75,8 @@ task_bin="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DI
   "$task_swift" build --disable-sandbox --show-bin-path "${task_swift_flags[@]}")"
 task_built_bundle="$task_bin/AITaskMonitorPackageTests.xctest"
 test -d "$task_built_bundle" && test ! -L "$task_built_bundle"
+PS4='+ guard-probe:${LINENO}: '
+set -x
 
 # Freeze the test bundle on a verified read-only image.  The backing inode is
 # unlinked while open, so code running inside the sandbox cannot rewrite it.
@@ -129,7 +145,11 @@ verify_test_executable() {
   test "${actual%% *}" = "$expected" || return 1
   has_preflight_symbol "$1"
 }
-verify_test_executable "$task_test_exec"
+if ! verify_test_executable "$task_test_exec"; then
+  echo 'The immutable XCTest executable lacks the expected guard or has changed.' >&2
+  /usr/bin/nm -g "$task_test_exec" 2>/dev/null | /usr/bin/grep -E 'aitm_xctest_preflight' || true
+  exit 1
+fi
 test -f "$task_bin/AITaskMonitor" && test ! -L "$task_bin/AITaskMonitor"
 /usr/bin/nm -g "$task_bin/AITaskMonitor" > "$task_root/temp/app-symbols.txt"
 if /usr/bin/grep -Eq '[[:space:]]_aitm_xctest_preflight$' "$task_root/temp/app-symbols.txt"; then
@@ -144,6 +164,7 @@ fi
 /bin/cp "$task_test_exec" "$task_root/temp/tampered-test-exec"
 printf x >> "$task_root/temp/tampered-test-exec"
 if verify_test_executable "$task_root/temp/tampered-test-exec"; then echo 'Modified-bundle check failed.' >&2; exit 1; fi
+set +x
 echo 'Verified the constructor in an immutable test bundle; missing or modified binaries are rejected.'
 
 task_selector='AITaskMonitorTests.DeepSeekIntegrationTests/testScopeValidation'
