@@ -338,11 +338,42 @@ jobs:
                   : m{/(?:private/)?var/folders/} ? "system-temporary"
                   : /<private>/ ? "private"
                   : "other-or-redacted";
-                print "sandbox-denial time=$when operation=$op location=$place\n";
+                my $shape = "none";
+                if ($place eq "foundation-temp") {
+                  my $offset = index($_, $ENV{TASK_FOUNDATION_TEMP}) + length($ENV{TASK_FOUNDATION_TEMP});
+                  my $rest = substr($_, $offset);
+                  if ($rest =~ m{^/?([^/\s]+)}) {
+                    my $component = $1;
+                    $shape = $component eq "TemporaryItems" ? "TemporaryItems" :
+                      $component =~ /^\.dat\./ ? ".dat.*" :
+                      $component =~ /^\.tmp/ ? ".tmp*" : do {
+                        $component =~ s/[A-Za-z]/a/g;
+                        $component =~ s/[0-9]/9/g;
+                        $component =~ s/[^a9._()-]/?/g;
+                        substr($component, 0, 100);
+                      };
+                  }
+                }
+                print "sandbox-denial time=$when operation=$op location=$place shape=$shape\n";
               ' "$task_logs"
           else
             echo 'sandbox-denial-log=unavailable'
           fi
+          task_valid_suffix="aitm-probe-$(/usr/bin/uuidgen)"
+          task_long_suffix="$(/usr/bin/printf '%01024d' 0 | /usr/bin/tr '0' 'x')"
+          for task_variant in valid long; do
+            case "$task_variant" in valid) task_suffix="$task_valid_suffix";; long) task_suffix="$task_long_suffix";; esac
+            task_variant_output="$AITM_TEST_TASK_ROOT/temp/atomic-probe-$task_variant-output"
+            AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
+              /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
+              "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" "$task_script" > "$task_variant_output"
+            while IFS= read -r task_line; do
+              case "$task_line" in
+                foundation-temp-in-root=*|foundation-atomic-existing-*=*|same-directory-posix-rename=*)
+                  printf 'suffix-variant-%s %s\n' "$task_variant" "$task_line";;
+              esac
+            done < "$task_variant_output"
+          done
       - name: Verify control files after the job
         if: ${{ always() && !cancelled() }}
         shell: bash
