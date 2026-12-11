@@ -312,6 +312,7 @@ jobs:
           set -euo pipefail
           task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
           task_source="$AITM_TEST_TASK_ROOT/source"
+          cd "$task_source/macos"
           export AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
           task_guard="$task_source/macos/integration-tests/DeepSeekSyntheticHomeGuard.cjs"
           "$AITM_TEST_NODE_BIN" "$task_source/.github/deepseek-fullsuite/offline-controller.cjs"
