@@ -32,3 +32,9 @@ jobs:
           task_developer="$(/usr/bin/perl -MCwd=realpath -e 'my $p=realpath($ARGV[0]); defined($p) or exit 1; print $p' "$DEVELOPER_DIR")"
           printf 'real developer=%s\nreal executable=%s\n' "$task_developer" "$task_target"
           /usr/bin/stat -f 'target uid=%u mode=%Lp path=%N' "$task_target"
+          if /usr/bin/codesign --verify --strict -R='anchor apple' "$task_target" >/dev/null 2>&1; then
+            echo 'Apple signing anchor verified'
+          else
+            echo 'Apple signing anchor not verified'
+          fi
+          /usr/bin/codesign -dv --verbose=2 "$task_target" 2>&1 | /usr/bin/grep -E '^(Identifier|Authority|TeamIdentifier)=' || true
