@@ -375,10 +375,14 @@ jobs:
           # Pinned upstream Hermes files must already be verified inside task_root.
           test -d "$AITM_TEST_TASK_ROOT/temp/hermes-source"
           test -x "$AITM_TEST_BIN/AITaskMonitor"
+          task_layout="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-layout-XXXXXXXX")"
+          task_feedback="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-feedback-XXXXXXXX")"
           set +e
           AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
             "AITM_HERMES_SOURCE=$AITM_TEST_TASK_ROOT/temp/hermes-source" "AITM_HERMES_PYTHON=$AITM_TEST_PYTHON_BIN" \
             "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_BIN/AITaskMonitor" "AITM_NODE=$AITM_TEST_NODE_BIN" \
+            "RUNNER_TEMP=$AITM_TEST_TASK_ROOT/temp" AITM_LAYOUT_SYNTHETIC_CI=1 "AITM_LAYOUT_SYNTHETIC_ROOT=$task_layout" \
+            AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_feedback" \
             "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "$task_selectors" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" \
             2>&1 | tee "$task_common"
           task_result=${PIPESTATUS[0]}
