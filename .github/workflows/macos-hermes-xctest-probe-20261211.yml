@@ -54,7 +54,12 @@ jobs:
             candidate_real="$(/usr/bin/perl -MCwd=realpath -e 'my $p=realpath($ARGV[0]); defined $p or exit 1; print $p' "$candidate" || true)"
             [[ "$candidate_real" =~ ^/opt/homebrew/Cellar/python@[0-9]+[.][0-9]+/[0-9]+[.][0-9]+[.][0-9]+/ ]] || continue
             test -f "$candidate_real" && test ! -L "$candidate_real" || continue
-            if "$candidate" -I -S -B -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 15)' 2>/dev/null; then task_python="$candidate"; break; fi
+            candidate_uid="$(/usr/bin/stat -f %u "$candidate_real")"
+            case "$candidate_uid" in 0|"$(id -u)") ;; *) continue;; esac
+            candidate_mode="$(/usr/bin/stat -f %Lp "$candidate_real")"
+            [[ "$candidate_mode" =~ ^[0-7]{3,4}$ ]] || continue
+            (( (8#$candidate_mode & 022) == 0 )) || continue
+            if "$candidate_real" -I -S -B -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 15)' 2>/dev/null; then task_python="$candidate_real"; break; fi
           done
           test -n "$task_python"
           task_python_root="$("$task_python" -I -S -B -c 'import os,sys; print(os.path.realpath(sys.base_prefix))')"
