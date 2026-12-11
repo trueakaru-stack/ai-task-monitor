@@ -23,12 +23,12 @@ jobs:
           printf 'Authorization: Bearer %s\nAccept: application/vnd.github+json\n' "$GH_ACTION_TOKEN" > "$task_header"
           task_api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
           curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_api/branches/macos" --output "$task_response"
-          jq -e '.commit.sha == "9d18eddd50ecb239bbea31f68ab9d62db9fab29f"' "$task_response" >/dev/null
-          task_id=48695909112
+          jq -e '.commit.sha == "b28c4f5d959d83ada70dc678ce69edd673f75546"' "$task_response" >/dev/null
+          task_id=48701276948
           task_url="$task_api/actions/runs/$task_id"
           curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_url" --output "$task_response"
           jq -e --arg repo "$GITHUB_REPOSITORY" \
-            '.head_repository.full_name == $repo and .head_sha == "efe69efa3c12d43f6a9436befdbebabae0110b9d" and .head_branch == "macos" and .event == "push"' "$task_response" >/dev/null
+            '.head_repository.full_name == $repo and .head_sha == "b28c4f5d959d83ada70dc678ce69edd673f75546" and .head_branch == "macos" and .event == "push"' "$task_response" >/dev/null
           task_status="$(jq -r '.status' "$task_response")"
           if [[ "$task_status" == completed ]]; then
             printf 'Run %s already completed; left unchanged.\n' "$task_id"
