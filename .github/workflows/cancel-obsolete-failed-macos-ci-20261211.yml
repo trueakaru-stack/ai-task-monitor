@@ -24,7 +24,7 @@ jobs:
           task_api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
           curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_api/branches/macos" --output "$task_response"
           jq -e '.commit.sha == "b28c4f5d959d83ada70dc678ce69edd673f75546"' "$task_response" >/dev/null
-          task_id=48701276948
+          task_id=48701276945
           task_url="$task_api/actions/runs/$task_id"
           curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_url" --output "$task_response"
           jq -e --arg repo "$GITHUB_REPOSITORY" \
