@@ -314,6 +314,36 @@ jobs:
           test -f "$task_sentinel" && test ! -L "$task_sentinel" && test -x "$task_sentinel"
           task_digest="$(/usr/bin/shasum -a 256 "$task_sentinel" | /usr/bin/awk '{print $1}')"
           [[ "$task_digest" =~ ^[a-f0-9]{64}$ ]]
+          task_negative_home="$AITM_TEST_TASK_ROOT/temp/claude-negative-home"
+          test ! -e "$task_negative_home" && test ! -L "$task_negative_home"
+          /bin/mkdir -m 700 "$task_negative_home"
+          if AITM_TEST_SOCKET=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb" "$task_run" /usr/bin/env -i \
+            "CFFIXED_USER_HOME=$task_negative_home" "PATH=/usr/bin:/bin" \
+            "AI_TASK_MONITOR_SUPPORT_DIR=$task_negative_home/support" AI_TASK_MONITOR_AUDIT=1 \
+            "TMPDIR=$AITM_TEST_TASK_ROOT/temp/not-the-root" "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
+            AITM_MACOS_TEST_SANDBOX=1 "AITM_SYNTHETIC_TEST_ROOT=$AITM_TEST_TASK_ROOT/temp" \
+            "AITM_CLAUDE_SOCKET_TEST_ROOT=$AITM_TEST_TASK_ROOT/temp" "AITM_CI_DENIED_FILE=$AITM_TEST_DENIED_FILE" \
+            GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=macOS "$task_sentinel"; then
+            echo 'Child sentinel accepted an unsafe temp environment.' >&2; exit 1
+          fi
+          echo 'Child sentinel rejected an unsafe temp environment.'
+          task_before="$(/usr/bin/find "$AITM_TEST_TASK_ROOT/temp" -maxdepth 1 -name 'aitm-claude-safety-*' -print | /usr/bin/sort)"
+          task_negative="$AITM_TEST_TASK_ROOT/temp/claude-unsafe-environment.log"
+          set +e
+          AITM_TEST_SOCKET=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb" "$task_run" /usr/bin/env \
+            "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" "TMPDIR=$AITM_TEST_TASK_ROOT/temp/not-the-root" \
+            "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_BIN/AITaskMonitor" \
+            "AITM_CLAUDE_CHILD_TEMP_SENTINEL=$task_sentinel" "AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256=$task_digest" \
+            "$DEVELOPER_DIR/usr/bin/xctest" -XCTest 'AITaskMonitorTests.ClaudeIntegrationSafetyTests/testGeneratedHookCommandRunsExecutableAndUpdatesReader' \
+            "$task_binary" > "$task_negative" 2>&1
+          task_negative_result=$?
+          set -e
+          test "$task_negative_result" != 0
+          grep -Eq 'Test Case .*testGeneratedHookCommandRunsExecutableAndUpdatesReader.* failed' "$task_negative"
+          task_after="$(/usr/bin/find "$AITM_TEST_TASK_ROOT/temp" -maxdepth 1 -name 'aitm-claude-safety-*' -print | /usr/bin/sort)"
+          test "$task_before" = "$task_after"
+          test "$(/usr/bin/shasum -a 256 "$task_sentinel" | /usr/bin/awk '{print $1}')" = "$task_digest"
+          echo 'Unsafe child environment rejected before the hook fixture.'
           selectors=(
             'AITaskMonitorTests.FoundationSyntheticTempProofTests/testXCTestUsesSyntheticFoundationTempAndAtomicWrites'
             'AITaskMonitorTests.ClaudeIntegrationSafetyTests/testProfileAloneDoesNotProveClaudeInstallation'

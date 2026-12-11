@@ -7,6 +7,45 @@ import XCTest
 final class ClaudeIntegrationSafetyTests: XCTestCase {
     private let executable = "/tmp/AI user's $(sample)/AI Task Monitor"
 
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let env = ProcessInfo.processInfo.environment
+        if env["AITM_SYNTHETIC_REQUIRED"] == "1" && env["AITM_MACOS_TEST_SANDBOX"] != "1" {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        guard env["AITM_MACOS_TEST_SANDBOX"] == "1" else { return }
+        guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
+              env["RUNNER_OS"] == "macOS", env["HOME"] == nil, env["CODEX_HOME"] == nil,
+              let temp = env["AITM_SYNTHETIC_TEST_ROOT"], env["TMPDIR"] == temp,
+              env["AITM_CLAUDE_SOCKET_TEST_ROOT"] == temp,
+              let suffix = env["DIRHELPER_USER_DIR_SUFFIX"],
+              suffix.range(of: #"^aitm-ci-[A-Fa-f0-9-]{36}$"#, options: .regularExpression) != nil,
+              let denied = env["AITM_CI_DENIED_FILE"] else { throw CocoaError(.fileWriteNoPermission) }
+        let root = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+        let actual = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let nsTemp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .resolvingSymlinksInPath().standardizedFileURL
+        guard root.path == temp, actual == root, nsTemp == root else { throw CocoaError(.fileWriteNoPermission) }
+        let deniedURL = URL(fileURLWithPath: denied).standardizedFileURL
+        let runnerTemp = URL(fileURLWithPath: "/Users/runner/work/_temp", isDirectory: true)
+            .resolvingSymlinksInPath().standardizedFileURL
+        var deniedInfo = stat()
+        guard deniedURL.path == denied, deniedURL.deletingLastPathComponent() == runnerTemp,
+              deniedURL.lastPathComponent.range(of: #"^aitm-profile-deny\.[A-Za-z0-9]{8}$"#,
+                                                options: .regularExpression) != nil,
+              denied.withCString({ lstat($0, &deniedInfo) }) == 0,
+              (deniedInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+              deniedInfo.st_uid == geteuid(), deniedInfo.st_nlink == 1,
+              (deniedInfo.st_mode & mode_t(0o777)) == mode_t(0o600) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        for mode in [O_RDONLY, O_WRONLY] {
+            let fd = denied.withCString { open($0, mode | O_NOFOLLOW | O_CLOEXEC) }
+            if fd >= 0 { close(fd); throw CocoaError(.fileWriteNoPermission) }
+            guard errno == EACCES || errno == EPERM else { throw CocoaError(.fileWriteNoPermission) }
+        }
+    }
+
     func testProfileAloneDoesNotProveClaudeInstallation() throws {
         let home = try codexSyntheticDirectory(prefix: "aitm-install-")
         XCTAssertEqual(ClaudeIntegration.installationState(home: home, searchPath: "", includeStandardPaths: false, desktopAppDetected: false), .notFound)
@@ -100,6 +139,14 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
                 throw CocoaError(.fileWriteNoPermission)
             }
             guard probe.terminationStatus == 0 else { throw CocoaError(.fileWriteNoPermission) }
+            var completed = stat()
+            let finalDigest = SHA256.hash(data: try Data(contentsOf: sentinel)).map { String(format: "%02x", $0) }.joined()
+            guard sentinel.path.withCString({ lstat($0, &completed) }) == 0,
+                  (completed.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+                  completed.st_dev == before.st_dev, completed.st_ino == before.st_ino,
+                  completed.st_nlink == 1, completed.st_uid == geteuid(),
+                  (completed.st_mode & mode_t(0o022)) == 0,
+                  finalDigest == expectedDigest else { throw CocoaError(.fileWriteNoPermission) }
         }
 
         func invoke(_ event: String, clearBackground: Bool = false) throws {
