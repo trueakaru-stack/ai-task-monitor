@@ -1,6 +1,8 @@
-name: Draft complete isolated macOS suite
+name: Isolated Kimi and V2 accounting probe
 on:
   workflow_dispatch:
+  push:
+    branches: ['codex/macos-special-batches-20261211']
 permissions:
   contents: read
 jobs:
@@ -18,11 +20,11 @@ jobs:
     env:
       DEVELOPER_DIR: ${{ matrix.developer }}
     steps:
-      - name: Stop until fixture isolation is verified
+      - name: Restrict probe scope
         run: |
-          echo '### macOS XCTest accounting: all tests not run; this draft is deliberately blocked.' >> "$GITHUB_STEP_SUMMARY"
-          echo '::error::Draft only. Verify all fixtures, special sandbox controls and result accounting before enabling this workflow.'
-          exit 1
+          test "$GITHUB_REPOSITORY" = 'trueakaru-stack/ai-task-monitor'
+          test "$GITHUB_REF" = 'refs/heads/codex/macos-special-batches-20261211'
+          echo '### Isolated probe only: ordinary, DeepSeek and Hermes tests are not run.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
@@ -363,17 +365,6 @@ jobs:
           test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "$GITHUB_SHA"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
-      - name: Prepare hash-pinned Hermes files for the synthetic suite
-        shell: bash
-        run: |
-          set -euo pipefail
-          /usr/bin/curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
-            'https://codeload.github.com/NousResearch/hermes-agent/tar.gz/b200f5bc60e31588ba2cb60e288029c4a54ba5fa' \
-            --output "$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz"
-          cd "$AITM_TEST_TASK_ROOT/source/macos"
-          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
-            "$AITM_TEST_PYTHON_BIN" -I -S -B integration-tests/Extract-HermesFixture.py \
-            "$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz" "$AITM_TEST_TASK_ROOT/temp/hermes-source"
       - name: Build and verify guarded XCTest and discovery
         id: build
         shell: bash
@@ -437,59 +428,15 @@ jobs:
           printf '%s\n' "$task_result" > "$task_control_parent/swift-test-kimi.exit"
           git -C "$task_source" diff --quiet HEAD -- macos/Tests/AITaskMonitorTests/KimiIntegrationTests.swift macos/integrations .github/kimi-integration-isolation
           test "$task_result" = 0
-      - name: Discover and run ordinary XCTest selectors
-        id: ordinary
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.claude_sentinel.outcome == 'success' }}
+      - name: Record guarded discovery catalog without ordinary tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
-          task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
-          task_catalog="$task_control_parent/swift-test-catalog.log"
-          task_common="$task_control_parent/swift-test-common.log"
-          task_report="$AITM_TEST_CONTROL_ROOT/catalog-and-report.mjs"
-          task_policy="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb"
-          test -f "$task_report" && test ! -L "$task_report"
-          (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
-          # Host-owned logs and the catalog remain outside the test sandbox.
-          if "$task_run" /usr/bin/touch "$task_control_parent/forbidden-log" >/dev/null 2>&1; then
-            echo 'The test sandbox can alter host-owned result files.' >&2; exit 1
-          fi
-          test ! -e "$task_control_parent/forbidden-log"
-          cd "$AITM_TEST_TASK_ROOT/source/macos"
-          task_suffix="$AITM_FOUNDATION_SUFFIX"
-          [[ "$task_suffix" =~ ^aitm-ci-[A-Fa-f0-9-]{36}$ ]]
-          test -f "$AITM_TEST_DISCOVERY_JSON" && test ! -L "$AITM_TEST_DISCOVERY_JSON"
-          test ! -e "$task_catalog" && test ! -L "$task_catalog"
-          "$AITM_TEST_NODE_BIN" "$task_report" discovery "$AITM_TEST_DISCOVERY_JSON" > "$task_catalog"
-          task_selectors="$("$AITM_TEST_NODE_BIN" "$task_report" ordinary "$task_catalog")"
-          test -n "$task_selectors"
-          # Pinned upstream Hermes files must already be verified inside task_root.
-          test -d "$AITM_TEST_TASK_ROOT/temp/hermes-source"
-          test -x "$AITM_TEST_APP_BIN" && test -f "$AITM_TEST_APP_BIN" && test ! -L "$AITM_TEST_APP_BIN"
-          task_layout="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-layout-XXXXXXXX")"
-          task_feedback="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-feedback-XXXXXXXX")"
-          task_claude_profile="$AITM_TEST_TASK_ROOT/temp/claude-channel-profile"
-          test ! -e "$task_claude_profile" && test ! -L "$task_claude_profile"
-          /bin/mkdir -m 700 "$task_claude_profile"
-          set +e
-          AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
-            "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
-            "AITM_HERMES_SOURCE=$AITM_TEST_TASK_ROOT/temp/hermes-source" "AITM_HERMES_PYTHON=$AITM_TEST_PYTHON_BIN" \
-            "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_APP_BIN" \
-            "AITM_CLAUDE_CHILD_TEMP_SENTINEL=$AITM_CLAUDE_CHILD_TEMP_SENTINEL" \
-            "AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256=$AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256" "AITM_NODE=$AITM_TEST_NODE_BIN" \
-            "RUNNER_TEMP=$AITM_TEST_TASK_ROOT/temp" AITM_LAYOUT_SYNTHETIC_CI=1 "AITM_LAYOUT_SYNTHETIC_ROOT=$task_layout" \
-            AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_feedback" \
-            "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "$task_selectors" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" \
-            2>&1 | tee "$task_common"
-          task_pipeline=("${PIPESTATUS[@]}")
-          set -e
-          task_result=${task_pipeline[0]}
-          if test "${task_pipeline[1]}" != 0; then task_result=1; fi
-          printf '%s\n' "$task_result" > "$task_control_parent/swift-test-common.exit"
-          test "$task_result" = 0
+          task_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
+          test ! -e "$task_parent/swift-test-catalog.log" && test ! -L "$task_parent/swift-test-catalog.log"
+          "$AITM_TEST_NODE_BIN" "$AITM_TEST_CONTROL_ROOT/catalog-and-report.mjs" discovery "$AITM_TEST_DISCOVERY_JSON" > "$task_parent/swift-test-catalog.log"
       - name: Run V2 sender selectors in separate verified socket roots
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
@@ -524,47 +471,37 @@ jobs:
           printf '%s\n' "$task_result" > "$task_control_parent/swift-test-v2-controller.exit"
           (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
           test "$task_result" = 0
-      - name: Run the DeepSeek bridge selector in its separately verified sandbox
-        if: ${{ success() }}
-        run: |
-          echo '::error::Not enabled: the DeepSeek bridge requires a separately verified aitm-macos-tests root and locked upstream fixture.'
-          exit 1
-      - name: Report every result and omission
+          for task_name in sender1 sender2 sender3 sender4; do
+            test -f "$task_control_parent/swift-test-$task_name.log" && test ! -L "$task_control_parent/swift-test-$task_name.log"
+            cat "$task_control_parent/swift-test-$task_name.log"
+          done
+      - name: Report the exact isolated probe scope
         if: ${{ always() && !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
-          if test -z "${AITM_TEST_CONTROL_ROOT:-}" || test -z "${AITM_TEST_TASK_ROOT:-}" || test -z "${AITM_TEST_NODE_BIN:-}"; then
-            echo '### macOS XCTest accounting: catalog unavailable; every test remains unrun.' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
-          task_report="$AITM_TEST_CONTROL_ROOT/catalog-and-report.mjs"
-          if ! (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256); then
-            echo '### macOS XCTest accounting: report script integrity check failed.' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          if ! test -f "$task_control_parent/swift-test-catalog.log"; then
-            echo '### macOS XCTest accounting: discovery failed; every test remains unrun.' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
+          umask 077
+          task_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
+          (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
           set +e
-          "$AITM_TEST_NODE_BIN" "$task_report" report "$task_control_parent/swift-test-catalog.log" "$task_control_parent" \
-            | tee "$task_control_parent/swift-test-report.json"
-          task_pipeline=("${PIPESTATUS[@]}")
+          "$AITM_TEST_NODE_BIN" "$AITM_TEST_CONTROL_ROOT/catalog-and-report.mjs" report \
+            "$task_parent/swift-test-catalog.log" "$task_parent" > "$task_parent/probe-report.json"
+          task_report_status=$?
           set -e
-          task_report_status=${task_pipeline[0]}
-          if test "${task_pipeline[1]}" != 0; then task_report_status=1; fi
-          {
-            echo '### macOS XCTest accounting'
-            echo '```json'
-            cat "$task_control_parent/swift-test-report.json"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          test "$task_report_status" = 0
-          for task_name in common sender1 sender2 sender3 sender4 deepseek kimi; do
-            test "$(cat "$task_control_parent/swift-test-$task_name.exit")" = 0
-          done
+          test "$task_report_status" = 1
+          "$AITM_TEST_NODE_BIN" - "$task_parent/probe-report.json" <<'NODE'
+          const fs = require('node:fs');
+          const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          for (const key of ['failed', 'skipped', 'unexpected', 'duplicates', 'unparsed', 'failedBatches', 'misplaced', 'extraBatches', 'preflightFailures']) {
+            if (!Array.isArray(report[key]) || report[key].length) throw new Error(`Unexpected ${key} in isolated probe`);
+          }
+          if (report.controllerFailed || report.complete || report.passed !== 7 ||
+              JSON.stringify(report.missingBatches) !== JSON.stringify(['common', 'deepseek']) || !report.missing.length) {
+            throw new Error('Isolated probe did not account for exactly 3 Kimi and 4 V2 tests');
+          }
+          console.log(`Verified ${report.passed} isolated Kimi/V2 tests; ${report.missing.length} other tests intentionally not run.`);
+          NODE
+          cat "$task_parent/probe-report.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify source inputs after tests
         if: ${{ always() && !cancelled() && env.AITM_TEST_TASK_ROOT != '' }}
         shell: bash
