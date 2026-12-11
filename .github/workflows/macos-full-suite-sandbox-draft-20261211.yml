@@ -366,8 +366,16 @@ jobs:
           fi
           test ! -e "$task_control_parent/forbidden-log"
           cd "$AITM_TEST_TASK_ROOT/source/macos"
+          task_native="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; print(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path)')"
+          case "$task_native" in /*) ;; *) echo 'Foundation temp is not absolute' >&2; exit 1;; esac
+          test "$task_native" != / && test -d "$task_native" && test ! -L "$task_native"
+          task_suffix="aitm-ci-$(/usr/bin/uuidgen)"
+          test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
+          AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
+            "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; let env = ProcessInfo.processInfo.environment; guard env["HOME"] == nil, env["CODEX_HOME"] == nil, let root = env["AITM_SYNTHETIC_TEST_ROOT"] else { exit(1) }; let actual = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path; guard actual == URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path else { exit(2) }; print("Verified Foundation temp equals the synthetic root")'
           AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" \
-            "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" test list --skip-build \
+            /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
+            "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" test list --skip-build --disable-sandbox \
             --cache-path "$AITM_TEST_TASK_ROOT/swift-cache" --config-path "$AITM_TEST_TASK_ROOT/swift-config" \
             --security-path "$AITM_TEST_TASK_ROOT/swift-security" > "$task_catalog"
           task_selectors="$("$AITM_TEST_NODE_BIN" "$task_report" ordinary "$task_catalog")"
@@ -379,6 +387,7 @@ jobs:
           task_feedback="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-feedback-XXXXXXXX")"
           set +e
           AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
+            "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
             "AITM_HERMES_SOURCE=$AITM_TEST_TASK_ROOT/temp/hermes-source" "AITM_HERMES_PYTHON=$AITM_TEST_PYTHON_BIN" \
             "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_BIN/AITaskMonitor" "AITM_NODE=$AITM_TEST_NODE_BIN" \
             "RUNNER_TEMP=$AITM_TEST_TASK_ROOT/temp" AITM_LAYOUT_SYNTHETIC_CI=1 "AITM_LAYOUT_SYNTHETIC_ROOT=$task_layout" \
