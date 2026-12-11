@@ -32,6 +32,29 @@ final class CodexExecDiscoveryTests: XCTestCase {
         }
     }
 
+    private final class ChildProofMutation {
+        private let lock = NSLock()
+        private var attempted = false
+        private var failure: Error?
+
+        func appendOnce(to file: URL) {
+            lock.lock()
+            guard !attempted else { lock.unlock(); return }
+            attempted = true
+            lock.unlock()
+            do {
+                let handle = try FileHandle(forWritingTo: file)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: Data("{\"type\":\"synthetic-tail\"}\n".utf8))
+            } catch {
+                lock.lock(); failure = error; lock.unlock()
+            }
+        }
+
+        var result: (Bool, Error?) { lock.lock(); defer { lock.unlock() }; return (attempted, failure) }
+    }
+
     private func makeRoot() throws -> URL {
         let environment = ProcessInfo.processInfo.environment
         guard environment["GITHUB_ACTIONS"] == "true", environment["RUNNER_ENVIRONMENT"] == "github-hosted",
@@ -928,6 +951,81 @@ final class CodexExecDiscoveryTests: XCTestCase {
             XCTAssertEqual(refreshedParent.codexAgentCount, 1)
             XCTAssertEqual(refreshedParent.codexAgents?.map(\.id), [second])
         }
+    }
+
+    @MainActor
+    func testSelectedUnprovenChildFollowsParentAfterDelayedProof() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let neighbor2 = "f19127f4-35ae-7c73-9e72-a10123456789"
+        let neighbor3 = "f29127f4-35ae-7c73-9e72-a10123456789"
+        try indexRows(root, [(first, "Parent"), (second, "Child"), (revision, "Neighbor"),
+                             (neighbor2, "Neighbor 2"), (neighbor3, "Neighbor 3")])
+        _ = try rollout(root, fileID: first)
+        _ = try rollout(root, fileID: revision)
+        _ = try rollout(root, fileID: neighbor2)
+        _ = try rollout(root, fileID: neighbor3)
+        try subagentRollout(root, id: second, parent: first)
+        let childFile = root.appendingPathComponent("sessions/2026/11/16").appendingPathComponent(rolloutName(second))
+        let childID = second
+        let gate = ChildMetadataGate()
+        let mutation = ChildProofMutation()
+        let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { candidate in
+            gate.pause(candidate, target: childID)
+        }, beforeStandaloneChildProofForTests: { candidate in
+            if candidate == childID { mutation.appendOnce(to: childFile) }
+        })
+        defer {
+            gate.release.signal()
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let initial = try reader.readSnapshot()
+        guard gate.entered.wait(timeout: .now() + 5) == .success else {
+            XCTFail("The synthetic child metadata worker was not paused")
+            return
+        }
+        XCTAssertTrue(gate.isWaiting)
+        XCTAssertFalse(gate.didTimeOut)
+        XCTAssertTrue(mutation.result.0)
+        XCTAssertNil(mutation.result.1)
+        XCTAssertNil(initial.verifiedAgentIdentities[second])
+        let ids = [second, revision, neighbor2, neighbor3, first]
+        let previouslyDisplayed = try ids.map { id in try XCTUnwrap(initial.tasks.first { $0.id == id }) }
+        let store = TaskStore(codexReader: reader,
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("unused")),
+                              previewTasks: [])
+        // Model a card that was already displayed while its identity proof was unavailable.
+        store.testSeedCodexTasks(previouslyDisplayed)
+        let childDot = try XCTUnwrap(store.compactDots.first { $0.task.id == second })
+        store.selectCompactTask(dot: childDot)
+        XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, second)
+
+        gate.release.signal()
+        reader.waitForAmbiguousObservationForTests()
+        var found = false
+        for _ in 0..<12 {
+            store.refresh()
+            waitForCodexRead(store)
+            reader.waitForAmbiguousObservationForTests()
+            if store.tasks.first(where: { $0.id == first })?.codexAgentCount == 1 {
+                found = true
+                break
+            }
+        }
+        XCTAssertTrue(found, "The complete proof must group the previously displayed child")
+        XCTAssertFalse(gate.didTimeOut)
+        XCTAssertFalse(store.tasks.contains { $0.id == second })
+        XCTAssertEqual(store.count(for: .all), 4)
+        let parent = try XCTUnwrap(store.tasks.first { $0.id == first })
+        XCTAssertEqual(parent.codexAgentCount, 1)
+        XCTAssertEqual(parent.codexAgents?.map(\.id), [second])
+        XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, first)
+        XCTAssertTrue(store.compactDots.contains { $0.task.id == first })
+        XCTAssertTrue(store.tasks.contains { $0.id == revision })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighbor2 })
+        XCTAssertTrue(store.tasks.contains { $0.id == neighbor3 })
     }
 
     func testMissingParentOrUnconfirmedNicknameKeepsGenericTitle() throws {
