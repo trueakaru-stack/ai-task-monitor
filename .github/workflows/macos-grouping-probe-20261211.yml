@@ -282,6 +282,7 @@ jobs:
           selectors=(
             'CodexExecDiscoveryTests/testVerifiedAgentNameAppearsInParentDisclosure'
             'CodexExecDiscoveryTests/testTaskStoreGroupsVerifiedChildAndKeepsSelectionAndDisclosure'
+            'CodexExecDiscoveryTests/testSelectedUnprovenChildFollowsParentAfterDelayedProof'
             'CodexExecDiscoveryTests/testUnindexedSubagentUsesIndexedParentAndConfirmedName'
             'CodexExecDiscoveryTests/testVerifiedParentIDReachesSnapshotForIndexedAndUnindexedChild'
             'CodexExecDiscoveryTests/testIndexedChildWithConflictingParentMetadataHasNoLink'
@@ -297,7 +298,7 @@ jobs:
             'CodexRetainedProjectionTests/testKnownStartRemainsCountedDuringLongSilence'
             'CodexRetainedProjectionTests/testConfirmedWaitingLeavesWorkingCountAndResumesWithoutLosingParent'
           )
-          test "${#selectors[@]}" = 16
+          test "${#selectors[@]}" = 17
           for selector in "${selectors[@]}"; do
             task_hash="$(printf '%s' "$selector" | /usr/bin/shasum | cut -c 1-12)"
             log="$AITM_TEST_TASK_ROOT/fixture-$task_hash.log"
