@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, rmdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromKimi } from '../integrations/kimi-plugin/kimi-observer.mjs';
 import { userPipeName } from '../integrations/provider-transport.mjs';
+import { requireKimiObserverSandbox } from './KimiObserverSandbox.mjs';
 
+const sandbox = process.platform === 'darwin' ? requireKimiObserverSandbox() : null;
 const assets = join(dirname(dirname(fileURLToPath(import.meta.url))), 'integrations', 'kimi-plugin');
+if (sandbox) {
+  assert.equal(await realpath(assets), join(dirname(process.env.AITM_MACOS_TEST_ROOT), 'source/macos/integrations/kimi-plugin'));
+}
 assert.deepEqual(await readFile(join(assets, 'provider-transport.mjs')), await readFile(join(assets, '..', 'provider-transport.mjs')));
 const manifest = JSON.parse(await readFile(join(assets, 'kimi.plugin.json'), 'utf8'));
 const names = ['TurnStarted', 'PermissionRequest', 'PermissionResult', 'Interrupt'];
@@ -39,12 +44,13 @@ assert.equal(fromKimi({ ...input, hook_event_name: 'PermissionRequest' }, kimiHo
 assert.equal(fromKimi({ ...input, hook_event_name: 'PermissionResult' }, kimiHome).kind, 'unknown');
 assert.equal(fromKimi({ ...input, hook_event_name: 'SessionEnd' }, kimiHome), null);
 
-function runHook(body) {
+function runChild(args, body) {
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'PATHEXT', 'TMP', 'TEMP']
     .filter(key => typeof process.env[key] === 'string').map(key => [key, process.env[key]]));
   env.USERPROFILE = fixture;
   env.KIMI_CODE_HOME = kimiHome;
-  const child = spawn(process.execPath, [join(assets, 'kimi-hook.mjs')],
+  if (sandbox) env.AITM_CI_DENIED_FILE = process.env.AITM_CI_DENIED_FILE;
+  const child = spawn(process.execPath, args,
     { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const output = [], errors = [];
   child.stdout.on('data', value => output.push(value));
@@ -58,9 +64,23 @@ function runHook(body) {
   return result;
 }
 
-let socketDirectory = null;
+function runHook(body) { return runChild([join(assets, 'kimi-hook.mjs')], body); }
+
 let server;
 try {
+  if (sandbox) {
+    const script = `const fs=require('node:fs'),e=process.env;
+if ('HOME' in e || 'CODEX_HOME' in e) process.exit(2);
+for (const mode of [fs.constants.O_RDONLY,fs.constants.O_WRONLY]) {
+  try { const fd=fs.openSync(e.AITM_CI_DENIED_FILE,mode|fs.constants.O_NOFOLLOW);fs.closeSync(fd);process.exit(3); }
+  catch (error) { if (!['EACCES','EPERM'].includes(error.code)) process.exit(4); }
+}
+process.stdout.write('child protected');`;
+    const child = await runChild(['-e', script], '');
+    assert.equal(child.code, 0);
+    assert.equal(child.output.toString(), 'child protected');
+    assert.equal(child.errors.length, 0);
+  }
   for (const body of ['{invalid', 'x'.repeat(70000), JSON.stringify({ ...input, hook_event_name: 'Stop' })]) {
     const result = await runHook(body);
     assert.equal(result.code, 0);
@@ -69,12 +89,17 @@ try {
   let endpoint;
   if (process.platform === 'win32') endpoint = `\\\\.\\pipe\\${userPipeName(fixture)}`;
   else if (process.platform === 'darwin') {
-    socketDirectory = `/private/tmp/aitm-provider-${process.getuid()}`;
-    try { await mkdir(socketDirectory, { mode: 0o700 }); }
-    catch (error) { if (error.code === 'EEXIST') socketDirectory = null; else throw error; }
-    if (socketDirectory) endpoint = join(socketDirectory, 'events.sock');
+    sandbox.verify();
+    endpoint = join(sandbox.directory, 'events.sock');
+    try {
+      await lstat(endpoint);
+      throw Error('EEXIST: the synthetic socket path is already occupied.');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
-  if (endpoint) {
+  assert.ok(endpoint, 'An isolated channel is required for the Kimi observer test.');
+  {
     let accept;
     const received = new Promise(resolve => { accept = resolve; });
     server = net.createServer(socket => {
@@ -94,14 +119,14 @@ try {
     assert.equal(result.output.length + result.errors.length, 0);
     assert.deepEqual(await Promise.race([received, new Promise((_, reject) => setTimeout(() => reject(Error('No event received.')), 2000))]), event);
   }
-  console.log(`Kimi observer: passive events, privacy, silent failure${endpoint ? ' and isolated channel' : ''} passed.`);
+  console.log('Kimi observer: passive events, privacy, silent failure and isolated channel passed.');
 } finally {
-  if (server) await new Promise(resolve => server.close(resolve));
-  if (socketDirectory) {
-    try { await unlink(join(socketDirectory, 'events.sock')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    await rmdir(socketDirectory);
+  if (server?.listening) await new Promise(resolve => server.close(resolve));
+  if (!sandbox) {
+    const rel = relative(temp, fixture);
+    if (await realpath(fixture) !== fixture || !rel.startsWith('aitm-kimi-observer-') || rel.includes(sep)) throw Error('Unsafe fixture cleanup.');
+    await rm(fixture, { recursive: true });
   }
-  const rel = relative(temp, fixture);
-  if (await realpath(fixture) !== fixture || !rel.startsWith('aitm-kimi-observer-') || rel.includes(sep)) throw Error('Unsafe fixture cleanup.');
-  await rm(fixture, { recursive: true });
+  sandbox?.verify();
+  sandbox?.close();
 }
