@@ -2123,16 +2123,22 @@ final class CodexExecDiscoveryTests: XCTestCase {
         var snapshot = try reader.readSnapshot()
         for _ in 0..<20 {
             if snapshot.verifiedAgentIdentities[second] != nil,
+               snapshot.verifiedAgentIdentities[first]?.isRoot == true,
                snapshot.tasks.contains(where: { $0.id == second && $0.lastKnownActivity == "Synthetic detail" }) { break }
             reader.waitForAmbiguousObservationForTests()
             snapshot = try reader.readSnapshot()
         }
-        XCTAssertEqual(snapshot.verifiedAgentIdentities[second]?.nickname, "Sparrow")
+        let rootProof = try XCTUnwrap(snapshot.verifiedAgentIdentities[first], "The root identity must be confirmed before grouping")
+        let childProof = try XCTUnwrap(snapshot.verifiedAgentIdentities[second], "The child identity must be confirmed before grouping")
+        XCTAssertTrue(rootProof.isRoot)
+        XCTAssertEqual(childProof.parentID, first)
+        XCTAssertEqual(childProof.nickname, "Sparrow")
         var retention = CodexAgentRetention()
         let groups = retention.observe(tasks: snapshot.tasks, identities: snapshot.verifiedAgentIdentities)
-        let projection = CodexTaskGrouping.makeRetainedProjection(snapshot.tasks, groups: groups.groups, titles: [:])
+        let projection = CodexTaskGrouping.makeRetainedProjection(snapshot.tasks, groups: groups.groups,
+                                                                  titles: snapshot.subagentTitles,
+                                                                  verifiedChildren: snapshot.verifiedAgentIdentities)
         let task = try XCTUnwrap(projection.tasks.first { $0.id == first })
-        print("AITM_LONG_DEBUG childProof=\(snapshot.verifiedAgentIdentities[second] != nil) rootProof=\(snapshot.verifiedAgentIdentities[first] != nil) groups=\(groups.groups.count) missingRoot=\(groups.missingIdentityIDs.contains(first)) sourcePartial=\(snapshot.agentIdentityPartial) childMatchesFile=\(snapshot.tasks.first(where: { $0.id == second })?.lastActivityFileIdentity == snapshot.verifiedAgentIdentities[second]?.file)")
         XCTAssertEqual(projection.tasks.count, 1)
         XCTAssertEqual(task.title, "Parent task")
         XCTAssertEqual(task.codexAgents?.first?.title, "Sparrow")

@@ -285,9 +285,16 @@ jobs:
           set -euo pipefail
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
           failed=0
-          for method in testLongUnindexedAssistantStaysInsideParentTask testLongUnindexedAssistantTaskStoreDuringDelayedProof; do
+          for selector in \
+            CodexExecDiscoveryTests/testLongUnindexedAssistantStaysInsideParentTask \
+            CodexExecDiscoveryTests/testLongUnindexedAssistantTaskStoreDuringDelayedProof \
+            CodexExecDiscoveryTests/testTaskStoreGroupsVerifiedChildAndKeepsSelectionAndDisclosure \
+            CodexExecDiscoveryTests/testSelectedUnprovenChildFollowsParentAfterDelayedProof \
+            CodexAgentReaderProofTests/testColdChildIsNotPresentedAsAChatBeforeMetadataWorkerReturns \
+            CodexAgentReaderProofTests/testEarlyChildProofSurvivesRepeatedSnapshotValidation; do
+            method="${selector#*/}"
             log="$AITM_TEST_TASK_ROOT/$method.log"
-            if ! AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.CodexExecDiscoveryTests/$method" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"; then
+            if ! AITM_TEST_SANDBOX_POLICY="$task_policy" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$selector" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"; then
               failed=1
             fi
             if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then failed=1; fi
