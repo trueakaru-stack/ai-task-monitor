@@ -7,10 +7,31 @@ import sys
 import tempfile
 import unittest
 
-ASSETS = Path(__file__).parent.parent / "integrations"
+sandbox_spec = importlib.util.spec_from_file_location(
+    "aitm_provider_test_sandbox", Path(__file__).resolve().with_name("HermesSandbox.py"))
+sandbox = importlib.util.module_from_spec(sandbox_spec)
+sandbox_spec.loader.exec_module(sandbox)
+TEST_ROOT = sandbox.disposable_test_root()
+if TEST_ROOT is not None:
+    tempfile.tempdir = str(TEST_ROOT)
+
+ASSETS = (Path(__file__).resolve().parent.parent / "integrations").resolve(strict=True)
+if TEST_ROOT is not None and ASSETS != TEST_ROOT.parent / "source/macos/integrations":
+    raise RuntimeError("Provider assets must come from the disposable checkout.")
 spec = importlib.util.spec_from_file_location("provider_bundle", ASSETS / "provider_bundle.py")
 bundles = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundles)
+
+
+def child_code(code, *, writes_bytecode=False):
+    if TEST_ROOT is None:
+        return code
+    prefix = ("import sys;sys.dont_write_bytecode=True;import importlib.util;"
+              f"s=importlib.util.spec_from_file_location('sandbox_probe',{str(Path(sandbox.__file__).resolve())!r});"
+              "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.disposable_test_root();")
+    if writes_bytecode:
+        prefix += "sys.dont_write_bytecode=False;"
+    return prefix + code
 
 
 class ProviderBundleTests(unittest.TestCase):
@@ -85,7 +106,10 @@ class ProviderBundleTests(unittest.TestCase):
                     "submodule_search_locations=[sys.argv[2]]); "
                     "module=importlib.util.module_from_spec(spec); sys.modules[spec.name]=module; "
                     "spec.loader.exec_module(module)")
-            subprocess.run([sys.executable, "-c", code, str(bundle.folder / "__init__.py"), str(bundle.folder)],
+            child_env = sandbox.child_environment(child_env, TEST_ROOT)
+            isolated_flags = ["-I", "-S"] if TEST_ROOT is not None else []
+            subprocess.run([sys.executable, *isolated_flags, "-c", child_code(code, writes_bytecode=True),
+                            str(bundle.folder / "__init__.py"), str(bundle.folder)],
                            env=child_env, check=True, capture_output=True, timeout=10)
             cache = bundle.folder / "__pycache__"
             generated = list(cache.iterdir())
@@ -130,7 +154,8 @@ class ProviderBundleTests(unittest.TestCase):
                     "b.install(sys.argv[3],'hermes.observer.v1',before_commit=lambda:os._exit(23))")
             child_env = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "PATH") if name in os.environ}
             child_env.update({"TMP": root, "TEMP": root, "TMPDIR": root})
-            result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code,
+            child_env = sandbox.child_environment(child_env, TEST_ROOT)
+            result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", child_code(code),
                                      str(ASSETS / "provider_bundle.py"), str(profile), str(ASSETS)],
                                     env=child_env, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 23)
@@ -162,7 +187,8 @@ class ProviderBundleTests(unittest.TestCase):
                     "sys.stdin.read();m._release_lock(d)")
             child_env = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "PATH") if name in os.environ}
             child_env.update({"TMP": root, "TEMP": root, "TMPDIR": root})
-            child = subprocess.Popen([sys.executable, "-I", "-S", "-B", "-c", code,
+            child_env = sandbox.child_environment(child_env, TEST_ROOT)
+            child = subprocess.Popen([sys.executable, "-I", "-S", "-B", "-c", child_code(code),
                                       str(ASSETS / "provider_bundle.py"), str(lock)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=child_env)
             try:

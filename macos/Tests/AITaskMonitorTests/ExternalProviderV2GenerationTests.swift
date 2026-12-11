@@ -4,15 +4,13 @@ import XCTest
 
 final class ExternalProviderV2GenerationTests: XCTestCase {
     private func directory() throws -> URL {
-        let url = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-generation-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        return url
+        // The disposable runner owns cleanup; do not recursively delete a path
+        // that could have been replaced after the test created it.
+        URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
     }
 
     func testIndependentScopesAndRandomGeneration() throws {
         let directory = try directory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let first = ExternalProviderV2Scope(provider: "deepseek", scope: String(repeating: "a", count: 32))
         let second = ExternalProviderV2Scope(provider: "deepseek", scope: String(repeating: "b", count: 32))
         let one = try ExternalProviderV2GenerationFile.randomValue(), two = try ExternalProviderV2GenerationFile.randomValue()
@@ -31,7 +29,6 @@ final class ExternalProviderV2GenerationTests: XCTestCase {
 
     func testSymlinkAndHardLinkDestinationAreNotOverwritten() throws {
         let directory = try directory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let target = directory.appendingPathComponent("synthetic-foreign"), destination = directory.appendingPathComponent("generations-v2.json")
         let secret = Data("synthetic-preserve".utf8)
         try secret.write(to: target)
