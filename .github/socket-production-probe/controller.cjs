@@ -17,6 +17,7 @@ assert.equal(env.GITHUB_ACTIONS, 'true');
 assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
 assert.equal(env.RUNNER_OS, 'macOS');
 assert.equal(process.platform, 'darwin');
+let hostResults = null, recorder = null;
 assert.match(env.AITM_TEST_TASK_ROOT, /^\/Users\/runner\/work\/_temp\/aitm-card-tests\.[A-Za-z0-9]{8}$/);
 assert.equal(fs.realpathSync(env.AITM_TEST_TASK_ROOT), env.AITM_TEST_TASK_ROOT);
 const temp = path.join(env.AITM_TEST_TASK_ROOT, 'temp');
@@ -30,7 +31,10 @@ const run = path.join(env.AITM_TEST_CONTROL_ROOT, 'run-isolated');
 const policy = path.join(env.AITM_TEST_CONTROL_ROOT, 'profile-external-socket.sb');
 const offline = path.join(env.AITM_TEST_CONTROL_ROOT, 'profile-offline.sb');
 const source = path.join(env.AITM_TEST_TASK_ROOT, 'source');
-const negative = path.join(source, '.github/socket-production-probe/negative.cjs');
+const accounted = Boolean(env.AITM_V2_RESULT_DIR);
+const negative = accounted ? path.join(env.AITM_TEST_CONTROL_ROOT, 'v2-negative.cjs')
+  : path.join(source, '.github/socket-production-probe/negative.cjs');
+const hostModule = path.join(env.AITM_TEST_CONTROL_ROOT, 'host-results.cjs');
 const fixtures = path.join(env.AITM_TEST_TASK_ROOT, 'socket-js/synthetic');
 const xctest = path.join(env.DEVELOPER_DIR, 'usr/bin/xctest');
 const bundle = path.join(env.AITM_TEST_BIN, 'AITaskMonitorPackageTests.xctest');
@@ -83,9 +87,52 @@ function verifyXCTest() {
     named.size === xctestInfo.size && hashXCTest() === xctestDigest,
     'XCTest executable changed during the probe');
 }
-for (const file of [run, policy, offline]) {
+for (const file of [run, policy, offline, ...(accounted ? [negative, hostModule, __filename] : [])]) {
   try { const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW); fs.closeSync(fd); assert.fail('Sandbox control is writable.'); }
   catch (error) { if (error.code !== 'EROFS') throw error; }
+}
+if (accounted) {
+  assert.equal(fs.realpathSync(__filename), path.join(env.AITM_TEST_CONTROL_ROOT, 'v2-controller.cjs'));
+  assert.match(env.AITM_V2_FOUNDATION_SUFFIX || '', /^aitm-ci-[A-Fa-f0-9-]{36}$/);
+  hostResults = require(hostModule);
+  recorder = hostResults.createHostRecorder(env.AITM_V2_RESULT_DIR, env.AITM_TEST_CONTROL_ROOT);
+}
+let bundleFD = null, bundleInfo = null, bundleDigest = null;
+const bundleExecutable = path.join(bundle, 'Contents/MacOS/AITaskMonitorPackageTests');
+function hashBundle() {
+  const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(65536);
+  let offset = 0;
+  for (;;) {
+    const count = fs.readSync(bundleFD, buffer, 0, buffer.length, offset);
+    if (!count) break;
+    hash.update(buffer.subarray(0, count)); offset += count;
+    assert.ok(offset <= bundleInfo.size, 'XCTest bundle executable grew while hashing');
+  }
+  assert.equal(offset, bundleInfo.size, 'XCTest bundle executable changed length');
+  return hash.digest('hex');
+}
+function verifyBundle() {
+  if (!accounted) return;
+  const opened = fs.fstatSync(bundleFD), named = fs.lstatSync(bundleExecutable);
+  assert.ok(opened.isFile() && named.isFile() && !named.isSymbolicLink() &&
+    sameIdentity(bundleInfo, opened) && sameIdentity(bundleInfo, named) &&
+    opened.size === bundleInfo.size && hashBundle() === bundleDigest,
+  'XCTest bundle executable changed during the probe');
+}
+if (accounted) {
+  assert.equal(env.AITM_TEST_BIN, path.join(env.AITM_TEST_TASK_ROOT, 'xctest-readonly'));
+  bundleFD = fs.openSync(bundleExecutable, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  bundleInfo = fs.fstatSync(bundleFD);
+  assert.ok(bundleInfo.isFile() && bundleInfo.size > 0 && bundleInfo.size <= 256 * 1024 * 1024);
+  bundleDigest = hashBundle();
+  verifyBundle();
+  try {
+    const fd = fs.openSync(bundleExecutable, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW);
+    fs.closeSync(fd); assert.fail('XCTest bundle executable is writable.');
+  } catch (error) { if (error.code !== 'EROFS') throw error; }
+  const symbols = spawnSync('/usr/bin/nm', ['-g', bundleExecutable], { encoding: 'utf8', timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(symbols.status, 0, 'Could not inspect the XCTest bundle symbol table');
+  assert.match(symbols.stdout, /\s_aitm_xctest_preflight$/m);
 }
 const deniedInfo = fs.lstatSync(env.AITM_TEST_DENIED_FILE);
 assert.ok(deniedInfo.isFile() && !deniedInfo.isSymbolicLink() && deniedInfo.uid === process.getuid() &&
@@ -172,25 +219,44 @@ function verify(item) {
   }
 }
 
-function isolated(item, program, args, extra = {}) {
+function isolated(item, program, args, extra = {}, selector = null) {
   const childEnv = { ...env, AITM_TEST_EXTERNAL_ROOT: item.directory,
     AITM_TEST_SANDBOX_POLICY: policy, AITM_TEST_SOCKET: '1' };
   const vars = [
     `AITM_TEST_PROVIDER_ROOT=${item.directory}`, `AITM_TEST_PROVIDER_TOKEN=${item.token}`,
+    ...(recorder ? [`DIRHELPER_USER_DIR_SUFFIX=${env.AITM_V2_FOUNDATION_SUFFIX}`] : []),
     ...Object.entries(extra).map(([key, value]) => `${key}=${value}`),
   ];
   return new Promise((resolve, reject) => {
-    const child = spawn(run, ['/usr/bin/env', ...vars, program, ...args], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '', timedOut = false;
-    const collect = chunk => { output += chunk.toString('utf8'); if (output.length > 1024 * 1024) child.kill(); };
+    // When recording, merge stderr before the sandboxed process starts so the
+    // constructor marker and XCTest output share a single ordered pipe.
+    const command = recorder ? '/bin/sh' : run;
+    const commandArgs = recorder ? ['-c', 'exec "$@" 2>&1', 'aitm-host', run, '/usr/bin/env', ...vars, program, ...args]
+      : ['/usr/bin/env', ...vars, program, ...args];
+    const child = spawn(command, commandArgs, { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '', timedOut = false, outputExceeded = false, settled = false;
+    const collect = chunk => {
+      if (outputExceeded) return;
+      output += chunk.toString('utf8');
+      if (Buffer.byteLength(output, 'utf8') > 1024 * 1024) { outputExceeded = true; child.kill(); }
+    };
     child.stdout.on('data', collect); child.stderr.on('data', collect);
     const timer = setTimeout(() => { timedOut = true; child.kill(); }, 90000);
-    child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('close', code => {
+    function finish(code, signal, error) {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      if (timedOut || code !== 0) return reject(new Error(`Sandboxed probe failed (${timedOut ? 'timeout' : code}):\n${output}`));
+      try {
+        if (selector && recorder) recorder.record(selector, output, hostResults.processExit(code, timedOut, outputExceeded, signal, error));
+      } catch (recordError) { return reject(recordError); }
+      if (error) return reject(error);
+      if (timedOut || outputExceeded || code !== 0 || signal) {
+        return reject(new Error(`Sandboxed probe failed (${timedOut ? 'timeout' : outputExceeded ? 'output limit' : signal || code}):\n${output}`));
+      }
       resolve(output);
-    });
+    }
+    child.once('error', error => finish(null, null, error));
+    child.once('close', (code, signal) => finish(code, signal, null));
   });
 }
 
@@ -216,14 +282,17 @@ async function main() {
   tcp.listen(0, '127.0.0.1'); await once(tcp, 'listening');
   tcp6.listen(0, '::1'); await once(tcp6, 'listening');
   try {
-    const proof = await isolated(provider, env.AITM_TEST_NODE_BIN, [negative], {
+    const negativeArgs = recorder ? ['-e', fs.readFileSync(negative, 'utf8')] : [negative];
+    const proof = await isolated(provider, env.AITM_TEST_NODE_BIN, negativeArgs, {
       AITM_PROBE_PROVIDER_ROOT: provider.directory, AITM_PROBE_DENIED_MARKER: env.AITM_TEST_DENIED_FILE,
       AITM_PROBE_SIBLING: sibling.directory, AITM_PROBE_OUTSIDE_SOCKET: outside,
       AITM_PROBE_BIND_PATH: bindPath, AITM_PROBE_TCP_PORT: String(tcp.address().port),
       AITM_PROBE_TCP6_PORT: String(tcp6.address().port), AITM_PROBE_XCTEST: realXCTest,
+      ...(recorder ? { AITM_PROBE_RESULT_PATH: recorder.probePath } : {}),
+      ...(recorder ? { AITM_PROBE_BUNDLE_EXECUTABLE: bundleExecutable } : {}),
     });
     assert.match(proof, /External socket sandbox denied profile/);
-    verify(provider); verify(sibling); verifyXCTest();
+    verify(provider); verify(sibling); verifyXCTest(); verifyBundle();
     verify(sibling);
     console.log('External-root negative checks passed.');
   } finally {
@@ -253,13 +322,13 @@ async function main() {
         AITM_V2_SENDER_FIXTURE: path.join(fixtures, 'mac-v2-sender-child.mjs'),
         AITM_V2_DEEPSEEK_FIXTURE: path.join(fixtures, 'mac-v2-deepseek-child.mjs'),
         ...(alias ? { AITM_TEST_PROVIDER_ALIAS: alias } : {}),
-      });
+      }, selector);
       assert.doesNotMatch(output, /Test Case .* skipped|[1-9][0-9]* tests? skipped/i);
       assert.match(output, /Executed 1 tests?, with 0 failures/);
-      verify(item); verifyXCTest();
+      verify(item); verifyXCTest(); verifyBundle();
       console.log(`Verified ${selector}`);
     } finally {
-      verify(item); verifyXCTest();
+      verify(item); verifyXCTest(); verifyBundle();
       if (alias) {
         const current = fs.lstatSync(alias);
         assert.ok(current.isSymbolicLink() && sameIdentity(aliasIdentity, current));
@@ -267,7 +336,7 @@ async function main() {
       }
     }
   }
-  verifyXCTest();
+  verifyXCTest(); verifyBundle();
   console.log(`Final hosted XCTest SHA-256 matches: ${xctestDigest}.`);
   console.log('Verified the marker/symlink guard and three real sender socket fixtures.');
 }
@@ -278,4 +347,6 @@ main().catch(error => { console.error(error.stack || error.message); process.exi
     fs.closeSync(item.fd);
   }
   fs.closeSync(xctestFD);
+  if (bundleFD !== null) fs.closeSync(bundleFD);
+  if (recorder) recorder.close();
 });

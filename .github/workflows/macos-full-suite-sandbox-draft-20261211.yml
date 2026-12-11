@@ -349,6 +349,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
           task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
           task_catalog="$task_control_parent/swift-test-catalog.log"
@@ -417,10 +418,20 @@ jobs:
         run: |
           echo '::error::Not enabled: import the independently verified scoped controller before running ExternalProviderV2SyntheticIPCTests/testTwoSyntheticProfilesUseRealLocalChannel.'
           exit 1
+      - name: Run the hosted provider-root guard in its own verified socket sandbox
+        if: ${{ success() }}
+        run: |
+          echo '::error::Not enabled: verify and account for HostedProductionSocketFixtureTests/testChangedMarkerAndSymlinkRootAreRejected separately.'
+          exit 1
       - name: Run the DeepSeek bridge selector in its separately verified sandbox
         if: ${{ success() }}
         run: |
           echo '::error::Not enabled: the DeepSeek bridge requires a separately verified aitm-macos-tests root and locked upstream fixture.'
+          exit 1
+      - name: Run the Kimi selectors in individually verified fixture roots
+        if: ${{ success() }}
+        run: |
+          echo '::error::Not enabled: three KimiIntegrationTests require separate verified /private/tmp/aitm-kimi-tests roots and host-owned results.'
           exit 1
       - name: Report every result and omission
         if: ${{ always() && !cancelled() }}
@@ -441,13 +452,8 @@ jobs:
             echo '### macOS XCTest accounting: discovery failed; every test remains unrun.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          set --
-          for task_name in common sender1 sender2 sender3 deepseek; do
-            task_log="$task_control_parent/swift-test-$task_name.log"
-            if test -f "$task_log" && test ! -L "$task_log"; then set -- "$@" "$task_log"; fi
-          done
           set +e
-          "$AITM_TEST_NODE_BIN" "$task_report" report "$task_control_parent/swift-test-catalog.log" "$@" \
+          "$AITM_TEST_NODE_BIN" "$task_report" report "$task_control_parent/swift-test-catalog.log" "$task_control_parent" \
             | tee "$task_control_parent/swift-test-report.json"
           task_report_status=${PIPESTATUS[0]}
           set -e
@@ -458,7 +464,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           test "$task_report_status" = 0
-          for task_name in common sender1 sender2 sender3 deepseek; do
+          for task_name in common sender1 sender2 sender3 sender4 deepseek kimi1 kimi2 kimi3; do
             test "$(cat "$task_control_parent/swift-test-$task_name.exit")" = 0
           done
       - name: Verify source inputs after tests
