@@ -173,8 +173,8 @@ private enum KimiHostedFixture {
         var link = stat(), viaLink = stat(), physical = stat()
         guard "/tmp".withCString({ lstat($0, &link) }) == 0,
               (link.st_mode & mode_t(S_IFMT)) == mode_t(S_IFLNK),
-              "/tmp".withCString({ Darwin.stat($0, &viaLink) }) == 0,
-              "/private/tmp".withCString({ Darwin.stat($0, &physical) }) == 0,
+              "/tmp".withCString({ fstatat(AT_FDCWD, $0, &viaLink, 0) }) == 0,
+              "/private/tmp".withCString({ fstatat(AT_FDCWD, $0, &physical, 0) }) == 0,
               (physical.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR),
               viaLink.st_dev == physical.st_dev, viaLink.st_ino == physical.st_ino,
               try physicalPath("/tmp") == "/private/tmp" else {
