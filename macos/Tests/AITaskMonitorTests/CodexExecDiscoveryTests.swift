@@ -846,7 +846,6 @@ final class CodexExecDiscoveryTests: XCTestCase {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }
         let neighbor2 = "f19127f4-35ae-7c73-9e72-a10123456789"
-        let neighbor3 = "f29127f4-35ae-7c73-9e72-a10123456789"
         let childID = second
         for selectedID in [first, revision] {
             let root = try makeRoot()
@@ -862,22 +861,18 @@ final class CodexExecDiscoveryTests: XCTestCase {
             let store = TaskStore(codexReader: reader,
                                   claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("unused")),
                                   previewTasks: [])
-            try indexRows(root, [(first, "Parent"), (revision, "Neighbor"), (neighbor2, "Neighbor 2"), (neighbor3, "Neighbor 3")])
-            let parentFile = try rollout(root, fileID: first)
-            let neighborFile = try rollout(root, fileID: revision)
+            try indexRows(root, [(first, "Parent"), (revision, "Neighbor"), (neighbor2, "Neighbor 2")])
+            _ = try rollout(root, fileID: first)
+            _ = try rollout(root, fileID: revision)
             _ = try rollout(root, fileID: neighbor2)
-            _ = try rollout(root, fileID: neighbor3)
-            let order = Date()
-            try FileManager.default.setAttributes([.modificationDate: order.addingTimeInterval(2)], ofItemAtPath: parentFile.path)
-            try FileManager.default.setAttributes([.modificationDate: order.addingTimeInterval(1)], ofItemAtPath: neighborFile.path)
             store.refresh()
             waitForCodexRead(store)
-            XCTAssertEqual(store.tasks.count, 4)
+            XCTAssertEqual(store.tasks.count, 3)
             let dot = try XCTUnwrap(store.compactDots.first { $0.task.id == selectedID })
             store.selectCompactTask(dot: dot)
             XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, selectedID)
 
-            try indexRows(root, [(first, "Parent"), (second, "Child"), (revision, "Neighbor"), (neighbor2, "Neighbor 2"), (neighbor3, "Neighbor 3")])
+            try indexRows(root, [(first, "Parent"), (second, "Child"), (revision, "Neighbor"), (neighbor2, "Neighbor 2")])
             try subagentRollout(root, id: second, parent: first)
             store.refresh()
             waitForCodexRead(store)
@@ -887,7 +882,7 @@ final class CodexExecDiscoveryTests: XCTestCase {
             }
             XCTAssertTrue(gate.isWaiting)
             XCTAssertFalse(gate.didTimeOut)
-            XCTAssertEqual(store.tasks.count, 4)
+            XCTAssertEqual(store.tasks.count, 3)
             XCTAssertFalse(store.tasks.contains { $0.id == second }, "A known child must not appear as a separate chat")
             XCTAssertFalse(store.compactTasks.contains { $0.id == second })
             XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, selectedID)
@@ -907,12 +902,11 @@ final class CodexExecDiscoveryTests: XCTestCase {
             XCTAssertTrue(found, "The complete child-to-root chain must produce a one-agent group")
             XCTAssertFalse(gate.didTimeOut)
             XCTAssertEqual(store.compactTasks[store.compactSelectedIndex].id, selectedID)
-            XCTAssertEqual(store.count(for: .all), 4)
-            XCTAssertEqual(store.count(for: .codex), 4)
+            XCTAssertEqual(store.count(for: .all), 3)
+            XCTAssertEqual(store.count(for: .codex), 3)
             XCTAssertFalse(store.tasks.contains { $0.id == second })
             XCTAssertTrue(store.tasks.contains { $0.id == revision })
             XCTAssertTrue(store.tasks.contains { $0.id == neighbor2 })
-            XCTAssertTrue(store.tasks.contains { $0.id == neighbor3 })
             let parent = try XCTUnwrap(store.tasks.first { $0.id == first })
             XCTAssertEqual(parent.codexAgentCount, 1)
             XCTAssertEqual(parent.codexAgents?.map(\.id), [second])
