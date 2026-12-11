@@ -129,6 +129,7 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
             let probe = Process()
             probe.executableURL = sentinel
             probe.environment = childEnvironment
+            probe.currentDirectoryURL = directory
             probe.standardOutput = FileHandle.nullDevice
             probe.standardError = FileHandle.nullDevice
             let ended = DispatchSemaphore(value: 0)
@@ -157,6 +158,7 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", command]
             process.environment = childEnvironment
+            process.currentDirectoryURL = directory
             let input = Pipe(), output = Pipe(), errors = Pipe()
             process.standardInput = input
             process.standardOutput = output
