@@ -12,7 +12,17 @@ import unittest
 from unittest.mock import patch
 
 
-module_path = Path(__file__).parent.parent / "integrations" / "provider_hooks.py"
+sandbox_spec = importlib.util.spec_from_file_location(
+    "aitm_provider_test_sandbox", Path(__file__).resolve().with_name("HermesSandbox.py"))
+sandbox = importlib.util.module_from_spec(sandbox_spec)
+sandbox_spec.loader.exec_module(sandbox)
+TEST_ROOT = sandbox.disposable_test_root()
+if TEST_ROOT is not None:
+    tempfile.tempdir = str(TEST_ROOT)
+
+module_path = (Path(__file__).resolve().parent.parent / "integrations" / "provider_hooks.py").resolve(strict=True)
+if TEST_ROOT is not None and module_path != TEST_ROOT.parent / "source/macos/integrations/provider_hooks.py":
+    raise RuntimeError("Provider assets must come from the disposable checkout.")
 spec = importlib.util.spec_from_file_location("provider_hooks", module_path)
 hooks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hooks)
@@ -37,6 +47,11 @@ def invoke(callback, **payload):
 class ProviderHookFixtures(unittest.TestCase):
     def setUp(self):
         # Each fixture uses an isolated selection and restores the test process.
+        managed_root = tempfile.TemporaryDirectory(prefix="aitm-managed-default-", dir=TEST_ROOT)
+        self.addCleanup(managed_root.cleanup)
+        managed = patch.object(observers, "_DEFAULT_MANAGED_DIR", Path(managed_root.name) / "missing")
+        managed.start()
+        self.addCleanup(managed.stop)
         environment = patch.dict(os.environ, {"HERMES_MANAGED_DIR": "", "HERMES_CONFIG_BACKEND": ""})
         environment.start()
         self.addCleanup(environment.stop)
