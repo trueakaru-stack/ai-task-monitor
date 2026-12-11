@@ -37,8 +37,7 @@ final class ExternalProviderV2ChannelTests: XCTestCase {
     }
 
     func testLocalSocketRequiresActionAndRejectsStaleTicket() throws {
-        let path = directory(), broker = ExternalProviderV2Broker()
-        defer { try? FileManager.default.removeItem(atPath: path) }
+        let path = try SyntheticSocketFixture.makeDirectory(), broker = ExternalProviderV2Broker()
         XCTAssertTrue(broker.configure(scope, generation: generation))
         let channel = try ExternalProviderV2Channel(directory: path, broker: broker)
         defer { _ = channel.stop() }

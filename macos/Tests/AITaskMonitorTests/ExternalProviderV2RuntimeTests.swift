@@ -7,7 +7,7 @@ final class ExternalProviderV2RuntimeTests: XCTestCase {
     private let b = String(repeating: "b", count: 32)
     private let instance = String(repeating: "c", count: 32)
 
-    private func directory() -> String { "/private/tmp/aitm-provider-\(UUID().uuidString)" }
+    private func directory() throws -> String { try SyntheticSocketFixture.makeDirectory() }
 
     private func generation(_ directory: String, _ scope: ExternalProviderV2Scope) throws -> String {
         let data = try Data(contentsOf: URL(fileURLWithPath: directory + "/generations-v2.json"))
@@ -34,10 +34,10 @@ final class ExternalProviderV2RuntimeTests: XCTestCase {
     }
 
     func testSelectedProfileGetsNewStateAndDelayedFramesCannotRemoveIt() throws {
-        let path = directory(), first = ExternalProviderV2Scope(provider: "deepseek", scope: a)
+        let path = try directory(), first = ExternalProviderV2Scope(provider: "deepseek", scope: a)
         let other = ExternalProviderV2Scope(provider: "deepseek", scope: b)
         let runtime = try ExternalProviderV2Runtime(directory: path)
-        defer { _ = runtime.stop(); try? FileManager.default.removeItem(atPath: path) }
+        defer { _ = runtime.stop() }
         try runtime.setScopes([first, other])
         let ga = try generation(path, first), gb = try generation(path, other)
         _ = try send(runtime, scope: first, generation: ga, kind: "hello")
@@ -62,10 +62,10 @@ final class ExternalProviderV2RuntimeTests: XCTestCase {
     }
 
     func testGapRevokesOnlySelectedProfileAndOldGenerationCannotRestoreIt() throws {
-        let path = directory(), first = ExternalProviderV2Scope(provider: "deepseek", scope: a)
+        let path = try directory(), first = ExternalProviderV2Scope(provider: "deepseek", scope: a)
         let other = ExternalProviderV2Scope(provider: "deepseek", scope: b)
         let runtime = try ExternalProviderV2Runtime(directory: path)
-        defer { _ = runtime.stop(); try? FileManager.default.removeItem(atPath: path) }
+        defer { _ = runtime.stop() }
         try runtime.setScopes([first, other])
         let ga = try generation(path, first), gb = try generation(path, other)
         for (scope, gen) in [(first, ga), (other, gb)] {
@@ -89,9 +89,9 @@ final class ExternalProviderV2RuntimeTests: XCTestCase {
     }
 
     func testFirstTerminalOrPlanDoesNotEraseOrConfirmOldCard() throws {
-        let path = directory(), scope = ExternalProviderV2Scope(provider: "deepseek", scope: a)
+        let path = try directory(), scope = ExternalProviderV2Scope(provider: "deepseek", scope: a)
         let runtime = try ExternalProviderV2Runtime(directory: path)
-        defer { _ = runtime.stop(); try? FileManager.default.removeItem(atPath: path) }
+        defer { _ = runtime.stop() }
         try runtime.setScopes([scope]); let gen = try generation(path, scope)
         _ = try send(runtime, scope: scope, generation: gen, kind: "hello")
         _ = try send(runtime, scope: scope, generation: gen, kind: "event", session: "work")
@@ -106,9 +106,9 @@ final class ExternalProviderV2RuntimeTests: XCTestCase {
     }
 
     func testOpenCodeStillUnconfirmedAfterAction() throws {
-        let path = directory(), source = ExternalProviderV2Scope(provider: "opencode", scope: "global")
+        let path = try directory(), source = ExternalProviderV2Scope(provider: "opencode", scope: "global")
         let runtime = try ExternalProviderV2Runtime(directory: path)
-        defer { _ = runtime.stop(); try? FileManager.default.removeItem(atPath: path) }
+        defer { _ = runtime.stop() }
         try runtime.setScopes([source]); let gen = try generation(path, source)
         _ = try send(runtime, scope: source, generation: gen, kind: "hello")
         XCTAssertTrue(runtime.acknowledge(source))
@@ -118,10 +118,10 @@ final class ExternalProviderV2RuntimeTests: XCTestCase {
     }
 
     func testSlowReplyDoesNotBlockSnapshotOrShowPendingConfirmation() throws {
-        let path = directory(), scope = ExternalProviderV2Scope(provider: "deepseek", scope: a)
+        let path = try directory(), scope = ExternalProviderV2Scope(provider: "deepseek", scope: a)
         let other = ExternalProviderV2Scope(provider: "deepseek", scope: b)
         let runtime = try ExternalProviderV2Runtime(directory: path)
-        defer { _ = runtime.stop(); try? FileManager.default.removeItem(atPath: path) }
+        defer { _ = runtime.stop() }
         try runtime.setScopes([scope, other]); let gen = try generation(path, scope), otherGen = try generation(path, other)
         _ = try send(runtime, scope: scope, generation: gen, kind: "hello")
         XCTAssertTrue(runtime.acknowledge(scope))

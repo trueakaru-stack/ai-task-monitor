@@ -32,11 +32,11 @@ final class RestartAcknowledgementIndependentTests: XCTestCase {
     }
 
     func testOtherProfilePendingReplyDoesNotRejectOrBlockRestartAction() throws {
-        let path = "/private/tmp/aitm-provider-ack-" + UUID().uuidString
+        let path = try SyntheticSocketFixture.makeDirectory()
         let first = ExternalProviderV2Scope(provider: "deepseek", scope: a)
         let other = ExternalProviderV2Scope(provider: "deepseek", scope: b)
         let runtime = try ExternalProviderV2Runtime(directory: path)
-        defer { _ = runtime.stop(); try? FileManager.default.removeItem(atPath: path) }
+        defer { _ = runtime.stop() }
         try runtime.setScopes([first, other])
         let ga = try generation(path, first), gb = try generation(path, other)
         _ = send(runtime, try frame(first, ga, "hello"))
@@ -75,11 +75,11 @@ final class RestartAcknowledgementIndependentTests: XCTestCase {
     }
 
     func testPendingOldReplyCannotPromoteOldFrameOrAffectNeighbour() throws {
-        let path = "/private/tmp/aitm-provider-ack-" + UUID().uuidString
+        let path = try SyntheticSocketFixture.makeDirectory()
         let first = ExternalProviderV2Scope(provider: "deepseek", scope: a)
         let other = ExternalProviderV2Scope(provider: "deepseek", scope: b)
         let runtime = try ExternalProviderV2Runtime(directory: path)
-        defer { _ = runtime.stop(); try? FileManager.default.removeItem(atPath: path) }
+        defer { _ = runtime.stop() }
         try runtime.setScopes([first, other])
         let ga = try generation(path, first), gb = try generation(path, other)
         _ = send(runtime, try frame(first, ga, "hello"))
