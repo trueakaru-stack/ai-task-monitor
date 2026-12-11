@@ -43,9 +43,7 @@ final class DeepSeekNeutralBoundaryTests: XCTestCase {
     }
 
     func testUnownedThenClaimedSameSessionCannotBecomeConfirmedOrClose() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-neutral-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: directory.path))
         defer { runtime.stop() }
         let shared = a + "_shared", healthy = b + "_healthy"
@@ -83,9 +81,7 @@ final class DeepSeekNeutralBoundaryTests: XCTestCase {
     }
 
     func testAmbiguousFormerCardAndLaterEventsNeverExposePlan() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-neutral-ambiguous-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: directory.path))
         defer { runtime.stop() }
         let session = a + "_same", neighbour = b + "_neighbour"
@@ -108,9 +104,7 @@ final class DeepSeekNeutralBoundaryTests: XCTestCase {
     }
 
     func testNewSessionInPreviouslyUnassignedScopeAlsoStaysNeutral() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-neutral-scope-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: directory.path))
         defer { runtime.stop() }
         _ = runtime.snapshot(allowed: [.deepseek], profileScopes: [.deepseek: [b]])
@@ -123,9 +117,7 @@ final class DeepSeekNeutralBoundaryTests: XCTestCase {
     }
 
     func testOpenCodeReconnectDropsOldAndLatePlanWithoutAffectingNeighbour() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-neutral-open-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: directory.path))
         defer { runtime.stop() }
         _ = runtime.snapshot(allowed: [.deepseek, .opencode], profileScopes: [.deepseek: [b]])
@@ -173,9 +165,7 @@ final class DeepSeekNeutralBoundaryTests: XCTestCase {
 
     @MainActor
     func testOtherProviderPartialDoesNotHideFirstNeutralDeepSeekCard() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-neutral-neighbour-gap-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: directory.path))
         defer { runtime.stop() }
         let store = TaskStore(codexReader: CodexTaskReader(codexHome: directory.appendingPathComponent("codex")),

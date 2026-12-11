@@ -241,8 +241,7 @@ final class V1IsolationFixTests: XCTestCase {
 
     @MainActor
     func testTaskStoreDetectsStoppedRuntimeAndReturnsUnconfirmedFallback() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent("aitm-v1-store-stop-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let channel = try ExternalProviderChannel(directory: directory.path)
         let runtime = ExternalProviderRuntime(channel: channel)
         XCTAssertTrue(channel.stop())
@@ -273,8 +272,7 @@ final class V1IsolationFixTests: XCTestCase {
     }
 
     func testStoppedChannelFailsClosedAndMarksParkedStateUnconfirmed() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent("aitm-v1-stop-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let channel = try ExternalProviderChannel(directory: directory.path)
         let store = ExternalProviderStateStore()
         store.retainProviders(["opencode"])
@@ -289,8 +287,7 @@ final class V1IsolationFixTests: XCTestCase {
 
     #if DEBUG
     func testStopBetweenDrainAndReductionDiscardsBatchAndMarksGap() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent("aitm-v1-stop-race-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let channel = try ExternalProviderChannel(directory: directory.path)
         let store = ExternalProviderStateStore()
         store.retainProviders(["opencode"])

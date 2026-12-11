@@ -43,17 +43,10 @@ private final class HermesInspectionFixture {
 final class HermesTaskStoreTests: XCTestCase {
     @MainActor
     func testOnlyPreparedProfilesCanSupplyEventsAndScanFailureIsUnconfirmed() throws {
-        let manager = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-hermes-store-" + UUID().uuidString, isDirectory: true)
-        let socketDirectory = "/private/tmp/aitm-hermes-channel-\(UUID().uuidString)"
-        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-hermes-store-")
+        let socketDirectory = try SyntheticSocketFixture.makeDirectory()
         var runtime: ExternalProviderRuntime?
-        defer {
-            runtime?.stop()
-            try? manager.removeItem(at: URL(fileURLWithPath: socketDirectory))
-            try? manager.removeItem(at: root)
-        }
+        defer { runtime?.stop() }
         let rootScope = String(repeating: "a", count: 32), workScope = String(repeating: "b", count: 32)
         let absentRoot = HermesProfile(id: "root", name: "default", state: "absent", scope: nil, error: nil)
         let disabledRoot = HermesProfile(id: "root", name: "default", state: "prepared", scope: rootScope, error: nil, enabled: false)
@@ -153,17 +146,10 @@ final class HermesTaskStoreTests: XCTestCase {
 
     @MainActor
     func testRejectedDuplicateRosterStaysClosedAfterValidRescan() throws {
-        let manager = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-hermes-invalid-" + UUID().uuidString, isDirectory: true)
-        let socketDirectory = "/private/tmp/aitm-hermes-invalid-sock-\(UUID().uuidString)"
-        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-hermes-invalid-")
+        let socketDirectory = try SyntheticSocketFixture.makeDirectory()
         var runtime: ExternalProviderRuntime?
-        defer {
-            runtime?.stop()
-            try? manager.removeItem(at: URL(fileURLWithPath: socketDirectory))
-            try? manager.removeItem(at: root)
-        }
+        defer { runtime?.stop() }
         let a = String(repeating: "a", count: 32), b = String(repeating: "b", count: 32)
         let rootProfile = HermesProfile(id: "root", name: "default", state: "prepared", scope: a, error: nil, enabled: true)
         let work = HermesProfile(id: "profile:work", name: "work", state: "prepared", scope: b, error: nil, enabled: true)

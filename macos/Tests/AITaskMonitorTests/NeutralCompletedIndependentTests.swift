@@ -30,9 +30,7 @@ final class NeutralCompletedIndependentTests: XCTestCase {
 
     func testConflictDoesNotRevivePreviouslyCompletedTask() throws {
         for terminal in ["idle", "completed", "failed", "interrupted"] {
-            let dir = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-                .appendingPathComponent("aitm-neutral-ended-" + UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: dir) }
+            let dir = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
             let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: dir.path))
             defer { runtime.stop() }
             let ended = a + "_ended", neighbor = b + "_neighbor"
@@ -51,9 +49,7 @@ final class NeutralCompletedIndependentTests: XCTestCase {
     }
 
     func testLateTerminalForAnotherUnownedSessionCannotReviveCompletedTask() throws {
-        let dir = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-neutral-late-terminal-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let dir = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: dir.path))
         defer { runtime.stop() }
         let ended = a + "_ended", neighbor = b + "_neighbor"
@@ -73,9 +69,7 @@ final class NeutralCompletedIndependentTests: XCTestCase {
     }
 
     func testOverflowNeutralizesExistingNeighborAndSignalsCapacity() throws {
-        let dir = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-neutral-overflow-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: dir) }
+        let dir = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let runtime = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: dir.path))
         defer { runtime.stop() }
         let neighbor = b + "_neighbor"

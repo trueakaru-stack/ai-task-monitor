@@ -23,8 +23,7 @@ final class V1RuntimeProtectionTests: XCTestCase {
     }
 
     func testParkedStorePreservesUnconfirmedCardAfterReceiverRestart() throws {
-        let directory = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent("aitm-v1-synthetic-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let first = ExternalProviderRuntime(channel: try ExternalProviderChannel(directory: directory.path))
         _ = first.snapshot(allowed: [.opencode])
         try send(#"{"version":1,"provider":"opencode","session":"one","kind":"active"}"#, directory: directory.path)
