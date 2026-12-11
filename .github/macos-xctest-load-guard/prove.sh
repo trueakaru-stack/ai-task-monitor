@@ -31,18 +31,32 @@ test "$task_native" != / && test -d "$task_native" && test ! -L "$task_native"
 task_suffix="aitm-ci-$(/usr/bin/uuidgen)"
 test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
 
-# Build only the synthetic XCTest target with the test-only object.  The real
-# release configuration and Package.swift stay unchanged.
+# Build a test-only manifest variant derived from the pinned manifest.  The
+# linker object belongs to the test target only; Package.swift is unchanged.
 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_clang" \
-  -fobjc-arc -isysroot "$task_sdk" -c "$task_guard" -o "$task_object"
+  -fobjc-arc -mmacosx-version-min=13.0 -isysroot "$task_sdk" -c "$task_guard" -o "$task_object"
 test -s "$task_object" && test ! -L "$task_object"
 cd "$task_root/source/macos"
+task_manifest="$task_root/source/macos/Package@swift-5.10.swift"
+test ! -e "$task_manifest" && test ! -L "$task_manifest"
+case "$task_object" in /Users/runner/work/_temp/aitm-card-tests.*/temp/xctest-preflight.o) ;; *) exit 1;; esac
+/usr/bin/awk -v object="$task_object" '
+  $0 == "            path: \"Tests/AITaskMonitorTests\"" {
+    print "            path: \"Tests/AITaskMonitorTests\","
+    print "            linkerSettings: [.unsafeFlags([\"-Xlinker\", \"" object "\"]) ]"
+    changed += 1; next
+  }
+  { print }
+  END { if (changed != 1) exit 1 }
+' Package.swift > "$task_manifest"
+task_manifest_digest="$(/usr/bin/shasum -a 256 "$task_manifest")"
+task_manifest_digest="${task_manifest_digest%% *}"
 task_swift_flags=(--cache-path "$task_root/swift-cache" --config-path "$task_root/swift-config" --security-path "$task_root/swift-security")
 # macOS refuses SwiftPM's nested sandbox; the already-verified outer offline
 # sandbox remains in force for this build and all of its subprocesses.
 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
   "$task_swift" build --disable-sandbox --build-tests \
-  "${task_swift_flags[@]}" -Xlinker "$task_object"
+  "${task_swift_flags[@]}"
 task_bin="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
   "$task_swift" build --disable-sandbox --show-bin-path "${task_swift_flags[@]}")"
 task_built_bundle="$task_bin/AITaskMonitorPackageTests.xctest"
@@ -116,15 +130,15 @@ verify_test_executable() {
   has_preflight_symbol "$1"
 }
 verify_test_executable "$task_test_exec"
-if test -f "$task_bin/AITaskMonitor" && has_preflight_symbol "$task_bin/AITaskMonitor"; then
-  echo 'The synthetic app binary also contains the guard; it must not be treated as a release artifact.'
-else
-  echo 'The synthetic app binary does not expose the guard symbol.'
+test -f "$task_bin/AITaskMonitor" && test ! -L "$task_bin/AITaskMonitor"
+/usr/bin/nm -g "$task_bin/AITaskMonitor" > "$task_root/temp/app-symbols.txt"
+if /usr/bin/grep -Eq '[[:space:]]_aitm_xctest_preflight$' "$task_root/temp/app-symbols.txt"; then
+  echo 'The test-only constructor leaked into the app binary.' >&2; exit 1
 fi
-/bin/cp /usr/bin/true "$task_root/temp/no-guard-exec"
-task_no_guard_digest="$(/usr/bin/shasum -a 256 "$task_root/temp/no-guard-exec")"
+echo 'Verified the app binary has no test-only constructor symbol.'
+task_no_guard_digest="$(/usr/bin/shasum -a 256 "$task_bin/AITaskMonitor")"
 task_no_guard_digest="${task_no_guard_digest%% *}"
-if verify_test_executable "$task_root/temp/no-guard-exec" "$task_no_guard_digest"; then
+if verify_test_executable "$task_bin/AITaskMonitor" "$task_no_guard_digest"; then
   echo 'Missing-constructor check failed.' >&2; exit 1
 fi
 /bin/cp "$task_test_exec" "$task_root/temp/tampered-test-exec"
@@ -137,6 +151,9 @@ task_selector='AITaskMonitorTests.DeepSeekIntegrationTests/testScopeValidation'
 assert_boundary() {
   (cd "$task_control" && /usr/bin/shasum -a 256 -c controls.sha256 >/dev/null)
   test "$(git -C "$task_root/source" hash-object macos/Package.swift)" = 144202dfc5f413e896867b219af2e0c3dc621897
+  local current_manifest_digest
+  current_manifest_digest="$(/usr/bin/shasum -a 256 "$task_manifest")"
+  test "${current_manifest_digest%% *}" = "$task_manifest_digest"
   AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$AITM_TEST_PYTHON_BIN" -I -S -B -c '
 import errno, os
 assert "HOME" not in os.environ and "CODEX_HOME" not in os.environ
