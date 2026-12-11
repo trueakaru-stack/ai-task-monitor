@@ -171,7 +171,10 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
             process.waitUntilExit()
             XCTAssertEqual(process.terminationStatus, 0)
             XCTAssertTrue(output.fileHandleForReading.readDataToEndOfFile().isEmpty)
-            XCTAssertTrue(errors.fileHandleForReading.readDataToEndOfFile().isEmpty)
+            let diagnostics = errors.fileHandleForReading.readDataToEndOfFile()
+            let excerpt = String(decoding: diagnostics.prefix(1024), as: UTF8.self)
+                .replacingOccurrences(of: directory.path, with: "<synthetic-fixture>")
+            XCTAssertTrue(diagnostics.isEmpty, "Synthetic hook stderr: \(excerpt)")
         }
 
         let since = Date().addingTimeInterval(-1)
