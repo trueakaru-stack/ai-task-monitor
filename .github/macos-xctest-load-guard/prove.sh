@@ -20,6 +20,8 @@ cd "$task_root/source"
 git diff --quiet HEAD -- .github/macos-xctest-load-guard macos
 test -z "$(git ls-files --others --exclude-standard -- .github/macos-xctest-load-guard macos)"
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+test "$(git rev-parse HEAD:macos/Package.swift)" = 144202dfc5f413e896867b219af2e0c3dc621897
+test "$(git hash-object macos/Package.swift)" = 144202dfc5f413e896867b219af2e0c3dc621897
 test -f "$task_guard" && test ! -L "$task_guard"
 task_marker_stat="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/stat -f '%u:%Lp:%l' "$AITM_TEST_DENIED_FILE")"
 test "$task_marker_stat" = "$(/usr/bin/id -u):600:1"
@@ -31,9 +33,11 @@ AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_clang" \
 test -s "$task_object" && test ! -L "$task_object"
 cd "$task_root/source/macos"
 task_swift_flags=(--cache-path "$task_root/swift-cache" --config-path "$task_root/swift-config" --security-path "$task_root/swift-security")
-AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swift" build --build-tests \
+# macOS refuses SwiftPM's nested sandbox; the already-verified outer offline
+# sandbox remains in force for this build and all of its subprocesses.
+AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swift" build --disable-sandbox --build-tests \
   "${task_swift_flags[@]}" -Xlinker "$task_object"
-task_bin="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swift" build --show-bin-path "${task_swift_flags[@]}")"
+task_bin="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swift" build --disable-sandbox --show-bin-path "${task_swift_flags[@]}")"
 task_built_bundle="$task_bin/AITaskMonitorPackageTests.xctest"
 test -d "$task_built_bundle" && test ! -L "$task_built_bundle"
 
@@ -122,9 +126,27 @@ task_suffix="aitm-ci-$(/usr/bin/uuidgen)"
 test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
 task_selector='AITaskMonitorTests.DeepSeekIntegrationTests/testScopeValidation'
 
+assert_boundary() {
+  (cd "$task_control" && /usr/bin/shasum -a 256 -c controls.sha256 >/dev/null)
+  test "$(git -C "$task_root/source" hash-object macos/Package.swift)" = 144202dfc5f413e896867b219af2e0c3dc621897
+  AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$AITM_TEST_PYTHON_BIN" -I -S -B -c '
+import errno, os
+assert "HOME" not in os.environ and "CODEX_HOME" not in os.environ
+for access in (os.O_RDONLY, os.O_WRONLY):
+    try:
+        descriptor = os.open(os.environ["AITM_CI_DENIED_FILE"], access | os.O_NOFOLLOW)
+    except OSError as error:
+        assert error.errno in (errno.EACCES, errno.EPERM), error.errno
+    else:
+        os.close(descriptor)
+        raise SystemExit("Sandbox failed to deny profile marker access")
+'
+}
+
 expect_refusal() {
   local task_log="$1"; shift
   local task_exit=0
+  assert_boundary
   verify_test_executable "$task_test_exec"
   AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "$@" "$task_xctest" \
     -XCTest "$task_selector" "$task_bundle" > "$task_log" 2>&1 || task_exit=$?
@@ -152,6 +174,7 @@ test "${#selectors[@]}" = 2
 for task_selector in "${selectors[@]}"; do
   task_hash="$(printf '%s' "$task_selector" | /usr/bin/shasum | cut -c 1-12)"
   task_log="$task_root/temp/preflight-$task_hash.log"
+  assert_boundary
   verify_test_executable "$task_test_exec"
   AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
     "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" "$task_xctest" \
