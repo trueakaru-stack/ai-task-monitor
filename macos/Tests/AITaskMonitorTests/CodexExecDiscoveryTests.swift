@@ -2132,10 +2132,81 @@ final class CodexExecDiscoveryTests: XCTestCase {
         let groups = retention.observe(tasks: snapshot.tasks, identities: snapshot.verifiedAgentIdentities)
         let projection = CodexTaskGrouping.makeRetainedProjection(snapshot.tasks, groups: groups.groups, titles: [:])
         let task = try XCTUnwrap(projection.tasks.first { $0.id == first })
+        print("AITM_LONG_DEBUG childProof=\(snapshot.verifiedAgentIdentities[second] != nil) rootProof=\(snapshot.verifiedAgentIdentities[first] != nil) groups=\(groups.groups.count) missingRoot=\(groups.missingIdentityIDs.contains(first)) sourcePartial=\(snapshot.agentIdentityPartial) childMatchesFile=\(snapshot.tasks.first(where: { $0.id == second })?.lastActivityFileIdentity == snapshot.verifiedAgentIdentities[second]?.file)")
         XCTAssertEqual(projection.tasks.count, 1)
         XCTAssertEqual(task.title, "Parent task")
         XCTAssertEqual(task.codexAgents?.first?.title, "Sparrow")
         XCTAssertEqual(task.codexAgents?.first?.activity, "Synthetic detail")
+    }
+
+    @MainActor
+    func testLongUnindexedAssistantTaskStoreDuringDelayedProof() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gate = ChildMetadataGate()
+        let childID = second
+        let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { candidate in
+            gate.pause(candidate, target: childID)
+        })
+        defer {
+            gate.release.signal()
+            reader.waitForAmbiguousObservationForTests()
+        }
+        let store = TaskStore(codexReader: reader,
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("unused")),
+                              previewTasks: [])
+        Thread.sleep(forTimeInterval: 0.02)
+        try indexRows(root, [(first, "Parent task"), (revision, "Independent chat")])
+        _ = try rollout(root, fileID: first, source: "cli")
+        _ = try rollout(root, fileID: revision, source: "cli")
+        try subagentRollout(root, id: second, parent: first)
+        let child = root.appendingPathComponent("sessions/2026/11/16").appendingPathComponent(rolloutName(second))
+        try appendLongTurnFiller(to: child, lines: 6)
+        try append("agent_reasoning", to: child)
+        store.refresh()
+        waitForCodexRead(store)
+        XCTAssertEqual(gate.entered.wait(timeout: .now() + 5), .success)
+        XCTAssertTrue(gate.isWaiting)
+        XCTAssertFalse(gate.didTimeOut)
+        var early = try reader.readSnapshot(observedSince: Date().addingTimeInterval(-60))
+        for _ in 0..<8 where early.verifiedAgentIdentities[second] == nil || !early.tasks.contains(where: { $0.id == second }) {
+            early = try reader.readSnapshot(observedSince: Date().addingTimeInterval(-60))
+        }
+        XCTAssertEqual(early.verifiedAgentIdentities[second]?.parentID, first)
+        XCTAssertNil(early.verifiedAgentIdentities[first], "The root proof must still be delayed")
+        XCTAssertTrue(early.tasks.contains { $0.id == second }, "The long child must be present in the source snapshot")
+        store.refresh()
+        waitForCodexRead(store)
+        XCTAssertEqual(store.tasks.filter { $0.id == first }.count, 1)
+        XCTAssertTrue(store.tasks.contains { $0.id == revision })
+        XCTAssertFalse(store.tasks.contains { $0.id == second }, "A verified child must not be shown as another task")
+        XCTAssertFalse(store.compactTasks.contains { $0.id == second })
+        XCTAssertTrue(gate.isWaiting)
+        XCTAssertFalse(gate.didTimeOut)
+        gate.release.signal()
+        reader.waitForAmbiguousObservationForTests()
+        var grouped = false
+        for _ in 0..<24 {
+            store.refresh()
+            waitForCodexRead(store)
+            reader.waitForAmbiguousObservationForTests()
+            if let parent = store.tasks.first(where: { $0.id == first }),
+               parent.codexAgentCount == 1,
+               parent.codexAgents?.first(where: { $0.id == second })?.activity == "Synthetic detail" {
+                grouped = true
+                break
+            }
+        }
+        XCTAssertTrue(grouped, "The complete chain must attach the long child and its current action")
+        XCTAssertFalse(gate.didTimeOut)
+        XCTAssertEqual(store.tasks.count, 2)
+        XCTAssertTrue(store.tasks.contains { $0.id == revision })
+        XCTAssertFalse(store.tasks.contains { $0.id == second })
+        XCTAssertFalse(store.compactTasks.contains { $0.id == second })
+        let parent = try XCTUnwrap(store.tasks.first { $0.id == first })
+        XCTAssertEqual(parent.title, "Parent task")
+        XCTAssertEqual(parent.codexAgents?.first(where: { $0.id == second })?.title, "Sparrow")
+        XCTAssertEqual(parent.codexAgents?.first(where: { $0.id == second })?.activity, "Synthetic detail")
     }
 
     func testLongUnindexedHistoryWithoutVisibleStartDoesNotEndPreviousTask() throws {
