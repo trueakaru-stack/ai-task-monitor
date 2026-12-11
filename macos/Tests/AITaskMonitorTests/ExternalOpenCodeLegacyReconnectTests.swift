@@ -8,8 +8,7 @@ final class ExternalOpenCodeLegacyReconnectTests: XCTestCase {
 
     func testLegacyOwnedBundleCanBeReconnectedWithoutChangingNeighbour() throws {
         let manager = FileManager.default
-        let home = manager.temporaryDirectory.appendingPathComponent("aitm-opencode-v2-" + UUID().uuidString, isDirectory: true)
-        defer { try? manager.removeItem(at: home) }
+        let home = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let source = home.appendingPathComponent(".config/opencode", isDirectory: true)
         let plugins = source.appendingPathComponent("plugins", isDirectory: true)
         let folder = source.appendingPathComponent("ai-task-monitor-data", isDirectory: true)

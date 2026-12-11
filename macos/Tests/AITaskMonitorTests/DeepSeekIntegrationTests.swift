@@ -22,9 +22,9 @@ final class DeepSeekIntegrationTests: XCTestCase {
 
     func testDiscoversOnlyAnExistingLocalPackageAndAbsoluteHome() throws {
         let manager = FileManager.default
-        let root = manager.temporaryDirectory.appendingPathComponent("aitm-discovery-" + UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(at: root, withIntermediateDirectories: false)
-        defer { try? manager.removeItem(at: root) }
+        let root = try codexSyntheticDirectory(prefix: "aitm-discovery-")
+        // The disposable runner owns cleanup; do not recursively remove a path
+        // whose identity could have changed while the fixture was in use.
         let bin = root.appendingPathComponent("bin", isDirectory: true)
         let assets = root.appendingPathComponent("assets", isDirectory: true)
         let dsh = root.appendingPathComponent("node_modules/@deepseek-ai/dsh/lib", isDirectory: true)
