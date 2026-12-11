@@ -278,6 +278,8 @@ jobs:
           try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
           defer { try? FileManager.default.removeItem(at: dir) }
           let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+          try Data(temp.utf8).write(to: base.appendingPathComponent("atomic-foundation-temp-path"))
+          print("probe-pid=\(getpid())")
           print("foundation-temp-in-root=\(temp == base.path || temp.hasPrefix(base.path + "/"))")
           let initial = Data("{\"value\":1}\n".utf8)
           let replacement = Data("{\"value\":2}\n".utf8)
@@ -288,6 +290,7 @@ jobs:
           for existing in [false, true] {
               let target = dir.appendingPathComponent(existing ? "existing.json" : "new.json")
               if existing { try initial.write(to: target) }
+              print("atomic-start-\(existing)-epoch-ms=\(Int64(Date().timeIntervalSince1970 * 1_000))")
               do {
                   try replacement.write(to: target, options: .atomic)
                   guard try Data(contentsOf: target) == replacement else { exit(15) }
@@ -298,6 +301,7 @@ jobs:
                   print("foundation-atomic-existing-\(existing)=error domain=\(e.domain) code=\(e.code) underlying=\(underlying?.domain ?? "none"):\(underlying?.code ?? 0)")
                   if existing { guard try Data(contentsOf: target) == initial else { exit(16) } }
               }
+              print("atomic-end-\(existing)-epoch-ms=\(Int64(Date().timeIntervalSince1970 * 1_000))")
           }
           let stage = dir.appendingPathComponent(".atomic-stage-" + UUID().uuidString)
           let fd = stage.path.withCString { open($0, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600)) }
@@ -311,8 +315,34 @@ jobs:
           }
           try runProbe()
           SWIFT
+          task_output="$AITM_TEST_TASK_ROOT/temp/atomic-probe-output"
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
-            "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" "$task_script"
+            "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" "$task_script" | /usr/bin/tee "$task_output"
+          task_pid="$(/usr/bin/sed -n 's/^probe-pid=\([0-9][0-9]*\)$/\1/p' "$task_output")"
+          case "$task_pid" in ''|*[!0-9]*) echo 'Synthetic process ID unavailable.' >&2; exit 1;; esac
+          task_logs="$AITM_TEST_TASK_ROOT/temp/atomic-probe-sandbox-log"
+          task_log_errors="$AITM_TEST_TASK_ROOT/temp/atomic-probe-log-errors"
+          task_predicate="eventMessage CONTAINS \"($task_pid)\" AND eventMessage CONTAINS \"deny\""
+          if /usr/bin/log show --last 5m --style compact --info --debug --predicate "$task_predicate" >"$task_logs" 2>"$task_log_errors"; then
+            TASK_PROBE_PID="$task_pid" TASK_PROBE_ROOT="$AITM_TEST_TASK_ROOT" \
+              TASK_FOUNDATION_TEMP="$(/bin/cat "$AITM_TEST_TASK_ROOT/temp/atomic-foundation-temp-path")" \
+              /usr/bin/perl -ne '
+                next unless index($_, "($ENV{TASK_PROBE_PID})") >= 0;
+                next unless /\bdeny\([0-9]+\)\s+([a-zA-Z0-9_.-]+)/;
+                my $op = $1;
+                my ($when) = /^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)/;
+                $when //= "unknown";
+                my $place = index($_, $ENV{TASK_PROBE_ROOT}) >= 0 ? "synthetic-root"
+                  : index($_, $ENV{TASK_FOUNDATION_TEMP}) >= 0 ? "foundation-temp"
+                  : /com\.apple\.bsd\.dirhelper/ ? "dirhelper"
+                  : m{/(?:private/)?var/folders/} ? "system-temporary"
+                  : /<private>/ ? "private"
+                  : "other-or-redacted";
+                print "sandbox-denial time=$when operation=$op location=$place\n";
+              ' "$task_logs"
+          else
+            echo 'sandbox-denial-log=unavailable'
+          fi
       - name: Verify control files after the job
         if: ${{ always() && !cancelled() }}
         shell: bash
