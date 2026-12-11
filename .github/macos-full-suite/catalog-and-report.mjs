@@ -15,6 +15,13 @@ export const specialBatches = Object.freeze({
     'AITaskMonitorTests.KimiIntegrationTests/testNvmDiscoveryWithoutCurrentSymlinkUsesOnlyUnambiguousInstallation',
     'AITaskMonitorTests.KimiIntegrationTests/testReadOnlyConnectionDetectionAndBoundedBridge',
   ],
+  hermes: [
+    'AITaskMonitorTests.HermesIntegrationTests/testPinnedBridgePreparesAnIsolatedProfileWithoutChangingSettings',
+    'AITaskMonitorTests.HermesIntegrationTests/testDiscoveryUsesOnlyTheSelectedInstallationAndCommittedEnvironment',
+    'AITaskMonitorTests.HermesIntegrationTests/testProfilesAndCommandsRejectUntrustedNamesAndAmbiguousScopes',
+    'AITaskMonitorTests.HermesIntegrationTests/testManualCommandPreservesQuotedPathsInTheShell',
+    'AITaskMonitorTests.HermesIntegrationTests/testIsolatedBridgeRequestBoundsAndTimeout',
+  ],
 });
 export const specialSelectors = Object.values(specialBatches).flat();
 

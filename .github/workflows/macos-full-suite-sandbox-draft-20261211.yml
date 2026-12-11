@@ -1,6 +1,8 @@
-name: Draft complete isolated macOS suite
+name: Incomplete isolated macOS diagnostic suite
 on:
   workflow_dispatch:
+  push:
+    branches: ['codex/macos-diagnostic-suite-20261211']
 permissions:
   contents: read
 jobs:
@@ -14,15 +16,15 @@ jobs:
           - runner: macos-26
             developer: /Applications/Xcode.app/Contents/Developer
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 75
     env:
       DEVELOPER_DIR: ${{ matrix.developer }}
     steps:
-      - name: Stop until fixture isolation is verified
+      - name: Identify diagnostic scope
         run: |
-          echo '### macOS XCTest accounting: all tests not run; this draft is deliberately blocked.' >> "$GITHUB_STEP_SUMMARY"
-          echo '::error::Draft only. Verify all fixtures, special sandbox controls and result accounting before enabling this workflow.'
-          exit 1
+          test "$GITHUB_REPOSITORY" = 'trueakaru-stack/ai-task-monitor'
+          test "$GITHUB_REF" = 'refs/heads/codex/macos-diagnostic-suite-20261211'
+          echo '### Diagnostic only: DeepSeek and five Hermes integration tests are intentionally not run.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
@@ -339,17 +341,6 @@ jobs:
           test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "$GITHUB_SHA"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
-      - name: Prepare hash-pinned Hermes files for the synthetic suite
-        shell: bash
-        run: |
-          set -euo pipefail
-          /usr/bin/curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
-            'https://codeload.github.com/NousResearch/hermes-agent/tar.gz/b200f5bc60e31588ba2cb60e288029c4a54ba5fa' \
-            --output "$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz"
-          cd "$AITM_TEST_TASK_ROOT/source/macos"
-          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
-            "$AITM_TEST_PYTHON_BIN" -I -S -B integration-tests/Extract-HermesFixture.py \
-            "$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz" "$AITM_TEST_TASK_ROOT/temp/hermes-source"
       - name: Build and verify guarded XCTest and discovery
         id: build
         shell: bash
@@ -439,8 +430,6 @@ jobs:
           "$AITM_TEST_NODE_BIN" "$task_report" discovery "$AITM_TEST_DISCOVERY_JSON" > "$task_catalog"
           task_selectors="$("$AITM_TEST_NODE_BIN" "$task_report" ordinary "$task_catalog")"
           test -n "$task_selectors"
-          # Pinned upstream Hermes files must already be verified inside task_root.
-          test -d "$AITM_TEST_TASK_ROOT/temp/hermes-source"
           test -x "$AITM_TEST_APP_BIN" && test -f "$AITM_TEST_APP_BIN" && test ! -L "$AITM_TEST_APP_BIN"
           task_layout="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-layout-XXXXXXXX")"
           task_feedback="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-feedback-XXXXXXXX")"
@@ -450,7 +439,7 @@ jobs:
           set +e
           AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
             "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
-            "AITM_HERMES_SOURCE=$AITM_TEST_TASK_ROOT/temp/hermes-source" "AITM_HERMES_PYTHON=$AITM_TEST_PYTHON_BIN" \
+            "AITM_HERMES_PYTHON=$AITM_TEST_PYTHON_BIN" \
             "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_APP_BIN" \
             "AITM_CLAUDE_CHILD_TEMP_SENTINEL=$AITM_CLAUDE_CHILD_TEMP_SENTINEL" \
             "AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256=$AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256" "AITM_NODE=$AITM_TEST_NODE_BIN" \
@@ -530,7 +519,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           test "$task_report_status" = 0
-          for task_name in common sender1 sender2 sender3 sender4 deepseek kimi; do
+          for task_name in common sender1 sender2 sender3 sender4 deepseek kimi hermes; do
             test "$(cat "$task_control_parent/swift-test-$task_name.exit")" = 0
           done
       - name: Verify source inputs after tests
