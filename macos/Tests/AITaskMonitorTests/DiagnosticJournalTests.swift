@@ -141,8 +141,8 @@ final class DiagnosticJournalTests: XCTestCase {
     }
 
     private func withJournal(_ body: (DiagnosticJournal, URL) throws -> Void) throws {
-        let root = try codexSyntheticDirectory(prefix: "aitm-journal-")
-        defer { try? FileManager.default.removeItem(at: root) }
+        // The disposable runner owns cleanup; leave any replaced paths alone.
+        let root = URL(fileURLWithPath: try SyntheticSocketFixture.makeDirectory(), isDirectory: true)
         let directory = root.appendingPathComponent("diagnostics", isDirectory: true)
         try body(DiagnosticJournal(directory: directory), directory)
     }

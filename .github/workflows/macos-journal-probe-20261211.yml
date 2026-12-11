@@ -296,7 +296,7 @@ jobs:
           for selector in "${selectors[@]}"; do
             task_hash="$(printf '%s' "$selector" | /usr/bin/shasum | cut -c 1-12)"
             log="$AITM_TEST_TASK_ROOT/fixture-$task_hash.log"
-            if ! AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" \
+            if ! AITM_TEST_SOCKET=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" \
                  "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$selector" \
                  "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"; then
               echo "Selected socket fixture test failed: $selector" >&2; exit 1
