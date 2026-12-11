@@ -60,8 +60,7 @@ final class ExternalProviderV2ChannelTests: XCTestCase {
         let node = try XCTUnwrap(environment["AITM_TEST_NODE"], "Set an absolute path to test-only Node.")
         let script = try XCTUnwrap(environment["AITM_V2_SENDER_FIXTURE"], "Set the absolute test fixture path.")
         XCTAssertTrue(node.hasPrefix("/")); XCTAssertTrue(script.hasPrefix("/"))
-        let path = directory(), broker = ExternalProviderV2Broker()
-        defer { try? FileManager.default.removeItem(atPath: path) }
+        let path = try HostedProductionSocketFixture.verifiedDirectory(), broker = ExternalProviderV2Broker()
         XCTAssertTrue(broker.configure(scope, generation: generation))
         let channel = try ExternalProviderV2Channel(directory: path, broker: broker)
         defer { _ = channel.stop() }

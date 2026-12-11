@@ -55,11 +55,8 @@ final class ClaudeProviderCombinedIsolationTests: XCTestCase {
     func testClaudeLossAndProviderReconnectRemainIsolatedWithV2Enabled() throws {
         let previousHandler = signal(SIGPIPE, SIG_IGN)
         defer { _ = signal(SIGPIPE, previousHandler) }
-        let manager = FileManager.default
-        let root = manager.temporaryDirectory.appendingPathComponent("aitm-combined-providers-" + UUID().uuidString, isDirectory: true)
-        // This shape is accepted by the unmodified sender, but never targets the UID directory.
-        let channelDirectory = "/private/tmp/aitm-provider-" + UUID().uuidString
-        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-combined-providers-")
+        let channelDirectory = try HostedProductionSocketFixture.verifiedDirectory()
         let file = root.appendingPathComponent("claude-events-v2.jsonl")
         let time = Date().addingTimeInterval(1)
         let first = record(["session_id": "case", "hook_event_name": "UserPromptSubmit"], time: time)
@@ -118,8 +115,6 @@ final class ClaudeProviderCombinedIsolationTests: XCTestCase {
             store = nil
             activeRuntime?.stop()
             activeV2?.stop()
-            try? manager.removeItem(at: URL(fileURLWithPath: channelDirectory))
-            try? manager.removeItem(at: root)
         }
         let monitor = try XCTUnwrap(store)
         waitForClaudeRead(monitor)
