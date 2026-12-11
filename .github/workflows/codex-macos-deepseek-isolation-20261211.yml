@@ -97,7 +97,7 @@ jobs:
           "$task_run" /bin/mkdir "$AITM_TEST_TASK_ROOT/dsh"
           "$task_run" /bin/cp integration-tests/fixtures/deepseek-upstream/package.json "$AITM_TEST_TASK_ROOT/dsh/package.json"
           "$task_run" /bin/cp integration-tests/fixtures/deepseek-upstream/package-lock.json "$AITM_TEST_TASK_ROOT/dsh/package-lock.json"
-          "$task_run" npm ci --prefix "$AITM_TEST_TASK_ROOT/dsh" --ignore-scripts --omit=optional --no-audit --no-fund
+          "$task_run" npm ci --prefix "$AITM_TEST_TASK_ROOT/dsh" --ignore-scripts --no-audit --no-fund
       - name: Verify DeepSeek integration guard rejects unsafe environments
         shell: bash
         run: |
