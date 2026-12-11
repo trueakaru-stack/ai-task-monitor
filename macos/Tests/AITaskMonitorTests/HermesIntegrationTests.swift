@@ -14,7 +14,8 @@ final class HermesIntegrationTests: XCTestCase {
         }
         let manager = FileManager.default
         let root = try codexSyntheticDirectory(prefix: "aitm-hermes-pinned-")
-        defer { try? manager.removeItem(at: root) }
+        // Leave recursive cleanup to the disposable runner; the path identity
+        // can change while a fixture is in use.
         let home = root.appendingPathComponent("home", isDirectory: true)
         let project = root.appendingPathComponent("project", isDirectory: true)
         let assets = root.appendingPathComponent("assets", isDirectory: true)
@@ -67,7 +68,6 @@ final class HermesIntegrationTests: XCTestCase {
     func testDiscoveryUsesOnlyTheSelectedInstallationAndCommittedEnvironment() throws {
         let manager = FileManager.default
         let root = try codexSyntheticDirectory(prefix: "aitm-hermes-discover-")
-        defer { try? manager.removeItem(at: root) }
         let home = root.appendingPathComponent("home", isDirectory: true)
         let hermes = home.appendingPathComponent(".hermes", isDirectory: true)
         let project = hermes.appendingPathComponent("hermes-agent", isDirectory: true)
@@ -136,7 +136,6 @@ final class HermesIntegrationTests: XCTestCase {
     func testManualCommandPreservesQuotedPathsInTheShell() throws {
         let manager = FileManager.default
         let container = try codexSyntheticDirectory(prefix: "aitm-hermes-quote-")
-        defer { try? manager.removeItem(at: container) }
         let root = container.appendingPathComponent("O'Brien $(echo nope)", isDirectory: true)
         let assets = root.appendingPathComponent("monitor's files", isDirectory: true)
         try manager.createDirectory(at: assets, withIntermediateDirectories: true)
@@ -171,7 +170,6 @@ final class HermesIntegrationTests: XCTestCase {
         guard FileManager.default.isExecutableFile(atPath: python.path) else { throw XCTSkip("Python fixture is unavailable") }
         let manager = FileManager.default
         let root = try codexSyntheticDirectory(prefix: "aitm-hermes-bridge-")
-        defer { try? manager.removeItem(at: root) }
         let home = root.appendingPathComponent("home", isDirectory: true)
         let project = root.appendingPathComponent("project", isDirectory: true)
         let assets = root.appendingPathComponent("assets", isDirectory: true)
