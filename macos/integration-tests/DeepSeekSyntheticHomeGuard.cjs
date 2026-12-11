@@ -21,7 +21,7 @@ if (process.platform !== 'darwin' || env.CI !== 'true' || env.GITHUB_ACTIONS !==
 }
 const taskRoot = path.dirname(testRoot);
 if (path.basename(testRoot) !== 'temp' ||
-    !/^aitm-macos-tests\.[A-Za-z0-9]{8}$/.test(path.basename(taskRoot)) ||
+    !/^aitm-(macos|card)-tests\.[A-Za-z0-9]{8}$/.test(path.basename(taskRoot)) ||
     !/^aitm-profile-deny\.[A-Za-z0-9]{8}$/.test(path.basename(marker)) ||
     path.dirname(marker) !== path.dirname(taskRoot) ||
     !/^aitm-swift-dsh-[0-9a-f-]{36}$/i.test(path.basename(root)) ||
