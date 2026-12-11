@@ -56,8 +56,7 @@ final class CodexCloudReaderTests: XCTestCase {
     }
 
     private func temporaryDirectory() throws -> URL {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-cloud-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        let path = try codexSyntheticDirectory(prefix: "aitm-cloud-")
         return path
     }
 

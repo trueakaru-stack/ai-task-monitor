@@ -7,8 +7,7 @@ final class ClaudeIntegrationPreservationIndependentTests: XCTestCase {
     private let executable = "/tmp/aitm-synthetic-executable"
 
     private func withSettings(_ data: Data, _ body: (URL) throws -> Void) throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-settings-preserve-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-settings-preserve-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("settings.json")
         try data.write(to: url)

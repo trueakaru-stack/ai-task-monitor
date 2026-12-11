@@ -236,8 +236,7 @@ final class ClaudePhaseIntegrationTests: XCTestCase {
     }
 
     func testPartialFinalRecordIsRepairedAndHistoryMarkedUncertain() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-partial-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-partial-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-events-v2.jsonl")
         try Data("{\"session_id\":\"synthetic\"".utf8).write(to: file)
@@ -254,8 +253,7 @@ final class ClaudePhaseIntegrationTests: XCTestCase {
     }
 
     func testDamagedLastRecordFollowedByBlankLinesIsRepaired() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-blank-tail-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try codexSyntheticDirectory(prefix: "aitm-blank-tail-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("claude-events-v2.jsonl")
         try Data("{\"session_id\":\"synthetic\"\n\n".utf8).write(to: file)
@@ -272,8 +270,7 @@ final class ClaudePhaseIntegrationTests: XCTestCase {
     }
 
     func testProcessWritesMinimalRecordsThatReaderConsumes() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-process-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-process-")
         defer { try? FileManager.default.removeItem(at: root) }
         let inputs: [[String: Any]] = [
             ["session_id": "synthetic", "hook_event_name": "UserPromptSubmit", "prompt": "synthetic-prompt"],
@@ -427,8 +424,7 @@ final class ClaudePhaseIntegrationTests: XCTestCase {
 
     func testRealProcessStopVariantsReachReader() throws {
         for kind in ["unknown", "clear", "failure"] {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-stop-" + UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dir = try codexSyntheticDirectory(prefix: "aitm-stop-")
             defer { try? FileManager.default.removeItem(at: dir) }
             let start: [String: Any] = ["session_id": "synthetic", "hook_event_name": "UserPromptSubmit"]
             var stop: [String: Any] = ["session_id": "synthetic", "hook_event_name": kind == "failure" ? "StopFailure" : "Stop"]
