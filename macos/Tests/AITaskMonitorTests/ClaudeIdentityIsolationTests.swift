@@ -55,19 +55,9 @@ final class ClaudeIdentityIsolationTests: XCTestCase {
     }
 
     func testUnsupportedIdentifiersDoNotOpenSocketOrSetGlobalGap() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-identity-channel-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try claudeSyntheticDirectory(prefix: "aitm-identity-channel-", requiresSocket: true)
         let channel = try ClaudeLoopChannel(profile: dir)
-        let socketDirectory = try ClaudeLoopSocket.directory(profile: dir, create: false)
-        defer {
-            _ = channel.stop()
-            if let names = try? FileManager.default.contentsOfDirectory(atPath: socketDirectory),
-               socketDirectory.hasPrefix("/private/tmp/aitm-loop-"), Set(names).isSubset(of: ["owner.lock"]) {
-                _ = (socketDirectory + "/owner.lock").withCString { unlink($0) }
-                _ = socketDirectory.withCString { rmdir($0) }
-            }
-            try? FileManager.default.removeItem(at: dir)
-        }
+        defer { _ = channel.stop() }
         for (session, tool) in [("é", "call"), (String(repeating: "s", count: 129), "call"),
                                 ("neighbor", String(repeating: "t", count: 129))] {
             let input: [String: Any] = ["session_id": session, "hook_event_name": "PreToolUse",

@@ -12,8 +12,7 @@ final class ExternalProviderQueueRaceTests: XCTestCase {
     }
 
     func testQueuedOldConnectionCannotAcquireNewPermissionGeneration() throws {
-        let directory = "/private/tmp/aitm-provider-queue-\(UUID().uuidString)"
-        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let directory = try SyntheticSocketFixture.makeDirectory()
         let atCheckpoint = DispatchSemaphore(value: 0)
         let proceed = DispatchSemaphore(value: 0)
         var first = true // Used only on the serial channel worker.
@@ -54,8 +53,7 @@ final class ExternalProviderQueueRaceTests: XCTestCase {
     }
 
     private func verifySeveralQueuedClients(capacity: Int) throws {
-        let directory = "/private/tmp/aitm-provider-queue-many-\(UUID().uuidString)"
-        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let directory = try SyntheticSocketFixture.makeDirectory()
         let checkpoint = DispatchSemaphore(value: 0), proceed = DispatchSemaphore(value: 0)
         var first = true
         let channel = try ExternalProviderChannel(directory: directory, testBeforeAccept: {
@@ -109,8 +107,7 @@ final class ExternalProviderQueueRaceTests: XCTestCase {
     }
 
     func testConnectionQueuedWhileDisabledIsNotAdmittedOnEnable() throws {
-        let directory = "/private/tmp/aitm-provider-disabled-\(UUID().uuidString)"
-        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let directory = try SyntheticSocketFixture.makeDirectory()
         let checkpoint = DispatchSemaphore(value: 0), proceed = DispatchSemaphore(value: 0)
         var first = true
         let channel = try ExternalProviderChannel(directory: directory, testBeforeAccept: {

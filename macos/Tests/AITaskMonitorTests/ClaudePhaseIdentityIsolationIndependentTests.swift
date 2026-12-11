@@ -36,19 +36,9 @@ final class ClaudePhaseIdentityIsolationIndependentTests: XCTestCase {
     }
 
     func testUnsupportedSessionMustNotPoisonNeighborChannel() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-id-gap-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try claudeSyntheticDirectory(prefix: "aitm-id-gap-", requiresSocket: true)
         let channel = try ClaudeLoopChannel(profile: dir)
-        let socketDirectory = try ClaudeLoopSocket.directory(profile: dir, create: false)
-        defer {
-            _ = channel.stop()
-            if let names = try? FileManager.default.contentsOfDirectory(atPath: socketDirectory),
-               socketDirectory.hasPrefix("/private/tmp/aitm-loop-"), Set(names).isSubset(of: ["owner.lock"]) {
-                _ = (socketDirectory + "/owner.lock").withCString { unlink($0) }
-                _ = socketDirectory.withCString { rmdir($0) }
-            }
-            try? FileManager.default.removeItem(at: dir)
-        }
+        defer { _ = channel.stop() }
         let ordinary = "019127f4-35ae-7c73-9e72-a10123456789"
         XCTAssertEqual(ClaudeHook.process(input(ordinary), directory: dir, retentionPolicy: { nil }), 0)
         var observedOrdinary = false

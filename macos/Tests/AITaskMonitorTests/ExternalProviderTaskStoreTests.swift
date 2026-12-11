@@ -24,15 +24,10 @@ final class ExternalProviderTaskStoreTests: XCTestCase {
 
     @MainActor
     func testKimiManualConnectionPreservesOnlyUnconfirmedTasks() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-kimi-store-" + UUID().uuidString, isDirectory: true)
-        let directory = "/private/tmp/aitm-kimi-store-\(UUID().uuidString)"
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-kimi-store-")
+        let directory = try SyntheticSocketFixture.makeDirectory()
         var activeRuntime: ExternalProviderRuntime?
-        defer {
-            activeRuntime?.stop()
-            try? FileManager.default.removeItem(at: URL(fileURLWithPath: directory))
-            try? FileManager.default.removeItem(at: root)
-        }
+        defer { activeRuntime?.stop() }
         let scope = String(repeating: "a", count: 32)
         let fixture = KimiInspectionFixture(.success(KimiConnection(state: "connected", scope: scope)))
         let store = TaskStore(codexReader: CodexTaskReader(codexHome: root.appendingPathComponent("codex")),
@@ -78,15 +73,10 @@ final class ExternalProviderTaskStoreTests: XCTestCase {
 
     @MainActor
     func testOpenCodeConnectionAndFailureDoNotMisrepresentTasks() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-store-" + UUID().uuidString, isDirectory: true)
-        let directory = "/private/tmp/aitm-provider-store-\(UUID().uuidString)"
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-store-")
+        let directory = try SyntheticSocketFixture.makeDirectory()
         var activeRuntime: ExternalProviderRuntime?
-        defer {
-            activeRuntime?.stop()
-            try? FileManager.default.removeItem(at: URL(fileURLWithPath: directory))
-            try? FileManager.default.removeItem(at: root)
-        }
+        defer { activeRuntime?.stop() }
         var connection = OpenCodeIntegration.State.disconnected
         let store = TaskStore(codexReader: CodexTaskReader(codexHome: root.appendingPathComponent("codex")),
                               claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("claude.jsonl")),
@@ -135,15 +125,10 @@ final class ExternalProviderTaskStoreTests: XCTestCase {
 
     @MainActor
     func testInjectedProviderWithoutScopeIsHiddenAndDoesNotStopOtherSource() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-store-multi-" + UUID().uuidString, isDirectory: true)
-        let directory = "/private/tmp/aitm-provider-multi-\(UUID().uuidString)"
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-store-multi-")
+        let directory = try SyntheticSocketFixture.makeDirectory()
         var activeRuntime: ExternalProviderRuntime?
-        defer {
-            activeRuntime?.stop()
-            try? FileManager.default.removeItem(at: URL(fileURLWithPath: directory))
-            try? FileManager.default.removeItem(at: root)
-        }
+        defer { activeRuntime?.stop() }
         var openCode = ExternalProviderConnectionState.connected
         var hermes = ExternalProviderConnectionState.connected
         let store = TaskStore(codexReader: CodexTaskReader(codexHome: root.appendingPathComponent("codex")),
