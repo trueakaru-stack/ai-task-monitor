@@ -1,3 +1,5 @@
+import CryptoKit
+import Darwin
 import Foundation
 import XCTest
 @testable import AITaskMonitor
@@ -42,6 +44,64 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
         try ClaudeIntegration.setConnected(true, settingsURL: settings, executable: copiedBinary.path)
         let hooks = try XCTUnwrap(try readObject(settings)["hooks"] as? [String: Any])
 
+        var childEnvironment = ["CFFIXED_USER_HOME": directory.path, "PATH": "/usr/bin:/bin",
+                                "AI_TASK_MONITOR_SUPPORT_DIR": support.path, "AI_TASK_MONITOR_AUDIT": "1"]
+        let parentEnvironment = ProcessInfo.processInfo.environment
+        if parentEnvironment["AITM_MACOS_TEST_SANDBOX"] == "1" {
+            let temp = try XCTUnwrap(parentEnvironment["AITM_SYNTHETIC_TEST_ROOT"])
+            let suffix = try XCTUnwrap(parentEnvironment["DIRHELPER_USER_DIR_SUFFIX"])
+            let root = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+            guard parentEnvironment["TMPDIR"] == temp,
+                  parentEnvironment["AITM_CLAUDE_SOCKET_TEST_ROOT"] == temp,
+                  parentEnvironment["GITHUB_ACTIONS"] == "true",
+                  parentEnvironment["RUNNER_ENVIRONMENT"] == "github-hosted",
+                  parentEnvironment["RUNNER_OS"] == "macOS",
+                  directory.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent() == root,
+                  suffix.range(of: #"^aitm-ci-[A-Fa-f0-9-]{36}$"#, options: .regularExpression) != nil else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            childEnvironment["TMPDIR"] = temp
+            childEnvironment["DIRHELPER_USER_DIR_SUFFIX"] = suffix
+            for key in ["AITM_MACOS_TEST_SANDBOX", "AITM_SYNTHETIC_TEST_ROOT", "AITM_CLAUDE_SOCKET_TEST_ROOT",
+                        "AITM_CI_DENIED_FILE", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "RUNNER_OS"] {
+                childEnvironment[key] = try XCTUnwrap(parentEnvironment[key])
+            }
+
+            // Verify a separate executable with precisely the hook environment
+            // before launching any generated command.
+            let sentinelPath = try XCTUnwrap(parentEnvironment["AITM_CLAUDE_CHILD_TEMP_SENTINEL"])
+            let expectedDigest = try XCTUnwrap(parentEnvironment["AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256"])
+            let sentinel = URL(fileURLWithPath: sentinelPath).standardizedFileURL
+            var before = stat(), after = stat()
+            guard sentinel.path == sentinelPath, sentinel.deletingLastPathComponent() == root,
+                  sentinel.resolvingSymlinksInPath().standardizedFileURL == sentinel,
+                  sentinel.path.withCString({ lstat($0, &before) }) == 0,
+                  (before.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+                  before.st_uid == geteuid(), before.st_nlink == 1,
+                  (before.st_mode & mode_t(0o022)) == 0,
+                  expectedDigest.range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let digest = SHA256.hash(data: try Data(contentsOf: sentinel)).map { String(format: "%02x", $0) }.joined()
+            guard digest == expectedDigest, sentinel.path.withCString({ lstat($0, &after) }) == 0,
+                  before.st_dev == after.st_dev, before.st_ino == after.st_ino else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let probe = Process()
+            probe.executableURL = sentinel
+            probe.environment = childEnvironment
+            probe.standardOutput = FileHandle.nullDevice
+            probe.standardError = FileHandle.nullDevice
+            let ended = DispatchSemaphore(value: 0)
+            probe.terminationHandler = { _ in ended.signal() }
+            try probe.run()
+            guard ended.wait(timeout: .now() + 20) == .success else {
+                if probe.isRunning { probe.terminate() }
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            guard probe.terminationStatus == 0 else { throw CocoaError(.fileWriteNoPermission) }
+        }
+
         func invoke(_ event: String, clearBackground: Bool = false) throws {
             let groups = try XCTUnwrap(hooks[event] as? [[String: Any]])
             let commands = try XCTUnwrap(groups.first?["hooks"] as? [[String: Any]])
@@ -49,29 +109,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", command]
-            var childEnvironment = ["CFFIXED_USER_HOME": directory.path, "PATH": "/usr/bin:/bin",
-                                    "AI_TASK_MONITOR_SUPPORT_DIR": support.path, "AI_TASK_MONITOR_AUDIT": "1"]
-            let parentEnvironment = ProcessInfo.processInfo.environment
-            if parentEnvironment["AITM_MACOS_TEST_SANDBOX"] == "1" {
-                let temp = try XCTUnwrap(parentEnvironment["AITM_SYNTHETIC_TEST_ROOT"])
-                let suffix = try XCTUnwrap(parentEnvironment["DIRHELPER_USER_DIR_SUFFIX"])
-                let root = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
-                guard parentEnvironment["TMPDIR"] == temp,
-                      parentEnvironment["AITM_CLAUDE_SOCKET_TEST_ROOT"] == temp,
-                      parentEnvironment["GITHUB_ACTIONS"] == "true",
-                      parentEnvironment["RUNNER_ENVIRONMENT"] == "github-hosted",
-                      parentEnvironment["RUNNER_OS"] == "macOS",
-                      directory.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent() == root,
-                      suffix.range(of: #"^aitm-ci-[A-Fa-f0-9-]{36}$"#, options: .regularExpression) != nil else {
-                    throw CocoaError(.fileWriteNoPermission)
-                }
-                childEnvironment["TMPDIR"] = temp
-                childEnvironment["DIRHELPER_USER_DIR_SUFFIX"] = suffix
-                for key in ["AITM_MACOS_TEST_SANDBOX", "AITM_SYNTHETIC_TEST_ROOT", "AITM_CLAUDE_SOCKET_TEST_ROOT",
-                            "AITM_CI_DENIED_FILE", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "RUNNER_OS"] {
-                    childEnvironment[key] = try XCTUnwrap(parentEnvironment[key])
-                }
-            }
             process.environment = childEnvironment
             let input = Pipe(), output = Pipe(), errors = Pipe()
             process.standardInput = input

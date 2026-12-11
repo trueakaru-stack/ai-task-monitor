@@ -303,6 +303,17 @@ jobs:
           grep -q 'NSPOSIXErrorDomain Code=1' "$task_log"
           grep -Eq 'Test Case .*testHighPrecisionForeignNumberSurvivesConnectAndDisconnect.* failed' "$task_log"
           echo 'Verified baseline production atomic write is denied by the unchanged sandbox.'
+          task_source="$AITM_TEST_TASK_ROOT/source/.github/claude-safety-ci/ChildTempSentinel.swift"
+          task_sentinel="$AITM_TEST_TASK_ROOT/temp/aitm-claude-child-sentinel"
+          git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- .github/claude-safety-ci
+          test -f "$task_source" && test ! -L "$task_source"
+          test ! -e "$task_sentinel" && test ! -L "$task_sentinel"
+          AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
+            "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc" \
+            "$task_source" -o "$task_sentinel"
+          test -f "$task_sentinel" && test ! -L "$task_sentinel" && test -x "$task_sentinel"
+          task_digest="$(/usr/bin/shasum -a 256 "$task_sentinel" | /usr/bin/awk '{print $1}')"
+          [[ "$task_digest" =~ ^[a-f0-9]{64}$ ]]
           selectors=(
             'AITaskMonitorTests.FoundationSyntheticTempProofTests/testXCTestUsesSyntheticFoundationTempAndAtomicWrites'
             'AITaskMonitorTests.ClaudeIntegrationSafetyTests/testProfileAloneDoesNotProveClaudeInstallation'
@@ -327,7 +338,8 @@ jobs:
           task_suffix_log="$AITM_TEST_TASK_ROOT/temp/claude-suffix.log"
           test -x "$AITM_TEST_BIN/AITaskMonitor"
           AITM_TEST_SOCKET=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb" "$task_run" /usr/bin/env \
-            "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_BIN/AITaskMonitor" "$DEVELOPER_DIR/usr/bin/xctest" \
+            "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_BIN/AITaskMonitor" \
+            "AITM_CLAUDE_CHILD_TEMP_SENTINEL=$task_sentinel" "AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256=$task_digest" "$DEVELOPER_DIR/usr/bin/xctest" \
             -XCTest "$task_joined" "$task_binary" 2>&1 | tee "$task_suffix_log"
           if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$task_suffix_log"; then
             echo 'The Foundation or Claude proof was skipped.' >&2; exit 1
