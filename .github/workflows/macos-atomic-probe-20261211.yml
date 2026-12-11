@@ -359,6 +359,55 @@ jobs:
           else
             echo 'sandbox-denial-log=unavailable'
           fi
+          # The host creates one exclusive synthetic alias; the existing
+          # sandbox still authorizes only the resolved fixture-root target.
+          "$AITM_TEST_PYTHON_BIN" -I -S -B - "$AITM_TEST_TASK_ROOT" "$AITM_TEST_CONTROL_ROOT" \
+            "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" "$task_script" <<'PY'
+          import os, secrets, stat, subprocess, sys
+          root, control, runner, swift, script = sys.argv[1:]
+          native_file = os.path.join(root, 'temp', 'atomic-foundation-temp-path')
+          with open(native_file, encoding='utf-8') as stream:
+              base = stream.read()
+          target = os.path.join(root, 'temp')
+          if (not base.startswith('/private/var/folders/') or os.path.basename(base) != 'T'
+                  or os.path.realpath(base) != base or os.path.realpath(target) != target
+                  or not root.startswith('/Users/runner/work/_temp/aitm-card-tests.')
+                  or os.path.dirname(target) != root):
+              raise SystemExit('Synthetic alias paths are not verified')
+          base_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+          try:
+              base_state = os.fstat(base_fd)
+              if base_state.st_uid != os.getuid() or not stat.S_ISDIR(base_state.st_mode):
+                  raise SystemExit('Native temporary-directory owner is invalid')
+              suffix = 'aitm-probe-' + secrets.token_hex(12)
+              os.symlink(target, suffix, dir_fd=base_fd)
+              created = os.stat(suffix, dir_fd=base_fd, follow_symlinks=False)
+              if not stat.S_ISLNK(created.st_mode) or created.st_uid != os.getuid():
+                  raise SystemExit('The synthetic alias identity is invalid')
+              try:
+                  if os.readlink(suffix, dir_fd=base_fd) != target:
+                      raise SystemExit('The synthetic alias target changed')
+                  env = dict(os.environ, AITM_TEST_SANDBOX_POLICY=os.path.join(control, 'profile-offline.sb'))
+                  result = subprocess.run([runner, '/usr/bin/env', 'DIRHELPER_USER_DIR_SUFFIX=' + suffix,
+                                           swift, script], env=env, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True, check=False)
+                  if result.returncode != 0:
+                      raise SystemExit('The isolated alias probe failed')
+                  for line in result.stdout.splitlines():
+                      if line.startswith(('foundation-temp-in-root=', 'foundation-atomic-existing-', 'same-directory-posix-rename=')):
+                          print('suffix-variant-alias ' + line)
+              finally:
+                  current_base = os.stat(base, follow_symlinks=False)
+                  current = os.stat(suffix, dir_fd=base_fd, follow_symlinks=False)
+                  if ((current_base.st_dev, current_base.st_ino) != (base_state.st_dev, base_state.st_ino)
+                          or (current.st_dev, current.st_ino, current.st_uid) != (created.st_dev, created.st_ino, created.st_uid)
+                          or not stat.S_ISLNK(current.st_mode) or os.readlink(suffix, dir_fd=base_fd) != target):
+                      raise SystemExit('The synthetic alias changed; it was not removed')
+                  os.unlink(suffix, dir_fd=base_fd)
+          finally:
+              os.close(base_fd)
+          print('Verified exclusive alias identity before and after the isolated probe.')
+          PY
           task_valid_suffix="aitm-probe-$(/usr/bin/uuidgen)"
           task_long_suffix="$(/usr/bin/printf '%01024d' 0 | /usr/bin/tr '0' 'x')"
           for task_variant in valid long; do
