@@ -141,8 +141,7 @@ final class DiagnosticJournalTests: XCTestCase {
     }
 
     private func withJournal(_ body: (DiagnosticJournal, URL) throws -> Void) throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-journal-")
         defer { try? FileManager.default.removeItem(at: root) }
         let directory = root.appendingPathComponent("diagnostics", isDirectory: true)
         try body(DiagnosticJournal(directory: directory), directory)

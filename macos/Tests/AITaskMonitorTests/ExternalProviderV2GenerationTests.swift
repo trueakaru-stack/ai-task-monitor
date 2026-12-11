@@ -4,9 +4,8 @@ import XCTest
 
 final class ExternalProviderV2GenerationTests: XCTestCase {
     private func directory() throws -> URL {
-        let url = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-generation-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let url = try codexSyntheticDirectory(prefix: "aitm-generation-")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         return url
     }
 
