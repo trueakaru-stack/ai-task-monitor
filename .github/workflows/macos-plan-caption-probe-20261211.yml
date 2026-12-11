@@ -283,7 +283,7 @@ jobs:
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
           task_helper="$task_root/source/.github/macos-image-fallback-20261123/create-hybrid-ci.sh"
           task_app="$task_root/source/macos/dist/AI Task Monitor.app"
-          task_output="$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.18.dmg"
+          task_output="$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.19.dmg"
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /bin/bash -n "$task_helper"
           if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "AITM_RELEASE_ROOT=$task_root" \
             /bin/bash "$task_helper" "$task_app" >"$task_root/temp/image-guard-count.log" 2>&1; then
