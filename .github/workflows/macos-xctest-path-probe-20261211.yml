@@ -1,0 +1,34 @@
+name: Inspect hosted XCTest executable
+on:
+  push:
+    branches: ['codex/macos-xctest-path-probe-20261211']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            developer: /Applications/Xcode_16.1.app/Contents/Developer
+          - runner: macos-26
+            developer: /Applications/Xcode.app/Contents/Developer
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    env:
+      DEVELOPER_DIR: ${{ matrix.developer }}
+    steps:
+      - name: Inspect only the system XCTest executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          task_tool="$DEVELOPER_DIR/usr/bin/xctest"
+          /usr/bin/stat -f 'input uid=%u mode=%Lp path=%N link=%Y' "$task_tool"
+          task_target="$(/usr/bin/perl -MCwd=realpath -e 'my $p=realpath($ARGV[0]); defined($p) or exit 1; print $p' "$task_tool")"
+          task_developer="$(/usr/bin/perl -MCwd=realpath -e 'my $p=realpath($ARGV[0]); defined($p) or exit 1; print $p' "$DEVELOPER_DIR")"
+          printf 'real developer=%s\nreal executable=%s\n' "$task_developer" "$task_target"
+          /usr/bin/stat -f 'target uid=%u mode=%Lp path=%N' "$task_target"
