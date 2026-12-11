@@ -150,14 +150,15 @@ jobs:
               -f "$task_policy" "$@"
           SCRIPT
           chmod 700 "$task_stage/run-isolated"
-          git -C "$task_root/source" diff --quiet HEAD -- .github/macos-full-suite .github/socket-production-probe
+          git -C "$task_root/source" diff --quiet HEAD -- .github/macos-full-suite .github/socket-production-probe .github/deepseek-fullsuite
           /usr/bin/install -m 0400 "$task_root/source/.github/macos-full-suite/catalog-and-report.mjs" "$task_stage/catalog-and-report.mjs"
           /usr/bin/install -m 0400 "$task_root/source/.github/macos-full-suite/run-shard.cjs" "$task_stage/run-shard.cjs"
           /usr/bin/install -m 0400 "$task_root/source/.github/macos-full-suite/host-results.cjs" "$task_stage/host-results.cjs"
+          /usr/bin/install -m 0400 "$task_root/source/.github/deepseek-fullsuite/offline-controller.cjs" "$task_stage/deepseek-controller.cjs"
           /usr/bin/install -m 0400 "$task_root/source/.github/socket-production-probe/controller.cjs" "$task_stage/v2-controller.cjs"
           /usr/bin/install -m 0400 "$task_root/source/.github/socket-production-probe/negative.cjs" "$task_stage/v2-negative.cjs"
           printf 'synthetic-control-probe\n' > "$task_stage/synthetic-control-probe"
-          (cd "$task_stage" && /usr/bin/shasum -a 256 profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs v2-controller.cjs v2-negative.cjs > controls.sha256)
+          (cd "$task_stage" && /usr/bin/shasum -a 256 profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs deepseek-controller.cjs v2-controller.cjs v2-negative.cjs > controls.sha256)
           task_image="$task_control_parent/controls.dmg"
           /usr/bin/hdiutil makehybrid -hfs -hfs-volume-name 'AITM CI Control' -o "$task_image" "$task_stage"
           test -f "$task_image" && test ! -L "$task_image"
@@ -201,7 +202,7 @@ jobs:
           fi
           grep -Eiq 'read-only file system' "$task_control_parent/readonly.log"
           test ! -e "$task_control/.readonly-probe"
-          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
+          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs deepseek-controller.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
             test -f "$task_stage/$task_file" && test ! -L "$task_stage/$task_file"
             test "$(/usr/bin/stat -f %l "$task_stage/$task_file")" = 1
             test -f "$task_control/$task_file" && test ! -L "$task_control/$task_file"
@@ -229,7 +230,7 @@ jobs:
             print "Verified the same read-only descriptor has zero links after unlink.\n";
           ' "$task_image"
           test ! -e "$task_image" && test ! -L "$task_image"
-          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
+          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs deepseek-controller.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
             /bin/rm "$task_stage/$task_file"
           done
           /bin/rmdir "$task_stage"
@@ -368,17 +369,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          task_wheel="$AITM_TEST_TASK_ROOT/source/macos/integrations/ruamel.yaml-0.18.16-py3-none-any.whl"
+          task_source="$AITM_TEST_TASK_ROOT/source"
+          task_wheel="$task_source/macos/integrations/ruamel.yaml-0.18.16-py3-none-any.whl"
+          task_checker="$task_source/.github/hermes-xctest-probe/verify-python-wheel.py"
+          task_archive="$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz"
+          task_fixture="$AITM_TEST_TASK_ROOT/temp/hermes-source"
+          git -C "$task_source" diff --quiet HEAD -- macos .github/hermes-xctest-probe
           test -f "$task_wheel" && test ! -L "$task_wheel"
+          test -f "$task_checker" && test ! -L "$task_checker"
+          test ! -e "$task_archive" && test ! -L "$task_archive"
+          test ! -e "$task_fixture" && test ! -L "$task_fixture"
           task_wheel_digest="$(/usr/bin/shasum -a 256 "$task_wheel")"
           test "${task_wheel_digest%% *}" = 048f26d64245bae57a4f9ef6feb5b552a386830ef7a826f235ffb804c59efbba
-          /usr/bin/curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+          /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 2 --max-time 180 --max-filesize 134217728 \
             'https://codeload.github.com/NousResearch/hermes-agent/tar.gz/b200f5bc60e31588ba2cb60e288029c4a54ba5fa' \
-            --output "$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz"
-          cd "$AITM_TEST_TASK_ROOT/source/macos"
+            --output "$task_archive"
+          test -f "$task_archive" && test ! -L "$task_archive"
+          cd "$task_source/macos"
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
-            "$AITM_TEST_PYTHON_BIN" -I -S -B integration-tests/Extract-HermesFixture.py \
-            "$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz" "$AITM_TEST_TASK_ROOT/temp/hermes-source"
+            "$AITM_TEST_PYTHON_BIN" -I -S -B integration-tests/Extract-HermesFixture.py "$task_archive" "$task_fixture"
+          test -d "$task_fixture" && test ! -L "$task_fixture"
+          task_python="$AITM_TEST_PYTHON_BIN"
+          task_identity="$(/usr/bin/stat -f '%d:%i:%u:%Lp:%z' "$task_python")"
+          task_digest="$(/usr/bin/shasum -a 256 "$task_python" | /usr/bin/awk '{print $1}')"
+          [[ "$task_digest" =~ ^[a-f0-9]{64}$ ]]
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
+            /usr/bin/env -i PATH=/usr/bin:/bin "$task_python" -I -S -B "$task_checker" "$AITM_TEST_DENIED_FILE" "$task_wheel" "$task_python"
+          test "$(/usr/bin/stat -f '%d:%i:%u:%Lp:%z' "$task_python")" = "$task_identity"
+          test "$(/usr/bin/shasum -a 256 "$task_python" | /usr/bin/awk '{print $1}')" = "$task_digest"
       - name: Build and verify guarded XCTest and discovery
         id: build
         shell: bash
@@ -550,10 +568,57 @@ jobs:
           (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
           test "$task_result" = 0
       - name: Run the DeepSeek bridge selector in its separately verified sandbox
-        if: ${{ success() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AITM_ORDINARY_ABORT == '0' }}
+        shell: bash
         run: |
-          echo '::error::Not enabled: the DeepSeek bridge requires a separately verified aitm-macos-tests root and locked upstream fixture.'
-          exit 1
+          set -euo pipefail
+          umask 077
+          task_source="$AITM_TEST_TASK_ROOT/source"
+          task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
+          task_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
+          task_guard="$task_source/macos/integration-tests/DeepSeekSyntheticHomeGuard.cjs"
+          task_log="$task_parent/swift-test-deepseek.log"
+          task_exit="$task_parent/swift-test-deepseek.exit"
+          test ! -e "$task_log" && test ! -L "$task_log"
+          test ! -e "$task_exit" && test ! -L "$task_exit"
+          git -C "$task_source" diff --quiet HEAD -- .github/deepseek-fullsuite macos/Tests/AITaskMonitorTests/DeepSeekIntegrationTests.swift macos/integration-tests macos/integrations
+          (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
+          cd "$task_source/macos"
+          test ! -e "$AITM_TEST_TASK_ROOT/dsh" && test ! -L "$AITM_TEST_TASK_ROOT/dsh"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile.sb" "$task_run" /bin/mkdir "$AITM_TEST_TASK_ROOT/dsh"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile.sb" "$task_run" /bin/cp integration-tests/fixtures/deepseek-upstream/package.json "$AITM_TEST_TASK_ROOT/dsh/package.json"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile.sb" "$task_run" /bin/cp integration-tests/fixtures/deepseek-upstream/package-lock.json "$AITM_TEST_TASK_ROOT/dsh/package-lock.json"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile.sb" "$task_run" npm ci --prefix "$AITM_TEST_TASK_ROOT/dsh" --ignore-scripts --omit=optional --no-audit --no-fund
+          "$AITM_TEST_NODE_BIN" "$AITM_TEST_CONTROL_ROOT/deepseek-controller.cjs"
+          task_probe="$AITM_TEST_TASK_ROOT/temp/aitm-swift-dsh-$(/usr/bin/uuidgen)"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /bin/mkdir "$task_probe"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env "AITM_FIXTURE_ROOT=$task_probe" "NODE_OPTIONS=--require=$task_guard" \
+            "$AITM_TEST_NODE_BIN" -e 'const assert = require("node:assert/strict"); assert.equal(require("node:os").homedir(), process.env.AITM_FIXTURE_ROOT); assert.ok(!("HOME" in process.env) && !("CODEX_HOME" in process.env)); const child = require("node:child_process"); const env = { ...process.env }; delete env.NODE_OPTIONS; assert.throws(() => child.spawn(process.execPath, ["-e", ""], { env }), /profile guard/);'
+          if AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env "AITM_FIXTURE_ROOT=$AITM_TEST_PROFILE" "NODE_OPTIONS=--require=$task_guard" \
+              "$AITM_TEST_NODE_BIN" -e 'process.exit(0)' >"$AITM_TEST_TASK_ROOT/out" 2>"$AITM_TEST_TASK_ROOT/err"; then
+            echo 'DeepSeek guard accepted a fixture outside the synthetic root.' >&2; exit 1
+          fi
+          if AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/touch "$task_parent/forbidden-deepseek-log" >/dev/null 2>&1; then
+            echo 'The sandbox can write host-owned results.' >&2; exit 1
+          fi
+          test ! -e "$task_parent/forbidden-deepseek-log"
+          set +e
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" \
+            "$AITM_TEST_NODE_BIN" "$AITM_TEST_CONTROL_ROOT/run-shard.cjs" 120000 "$task_run" /usr/bin/env \
+            "DIRHELPER_USER_DIR_SUFFIX=$AITM_FOUNDATION_SUFFIX" \
+            "AITM_DSH_ANCHOR=$AITM_TEST_TASK_ROOT/dsh/node_modules/@deepseek-ai/dsh/package.json" \
+            "AITM_PNPM_SCRIPT=$AITM_TEST_TASK_ROOT/dsh/node_modules/pnpm/bin/pnpm.mjs" \
+            "AITM_NODE=$AITM_TEST_NODE_BIN" "AITM_TEST_NODE_ROOT=$AITM_TEST_NODE_ROOT" \
+            "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.DeepSeekIntegrationTests/testIsolatedUpstreamConnectionBridge \
+            "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$task_log"
+          task_pipeline=("${PIPESTATUS[@]}")
+          set -e
+          task_result=${task_pipeline[0]}
+          if test "${task_pipeline[1]}" != 0; then task_result=1; fi
+          git -C "$task_source" diff --quiet HEAD -- .github/deepseek-fullsuite macos/Tests/AITaskMonitorTests/DeepSeekIntegrationTests.swift macos/integration-tests macos/integrations
+          (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
+          printf '%s\n' "$task_result" > "$task_exit"
+          test "$task_result" = 0
       - name: Report every result and omission
         if: ${{ always() && !cancelled() }}
         shell: bash
