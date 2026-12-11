@@ -2148,7 +2148,6 @@ final class CodexExecDiscoveryTests: XCTestCase {
     @MainActor
     func testLongUnindexedAssistantTaskStoreDuringDelayedProof() throws {
         let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
         let gate = ChildMetadataGate()
         let childID = second
         let reader = CodexTaskReader(codexHome: root, beforeSubagentMetadataLoadForTests: { candidate in
