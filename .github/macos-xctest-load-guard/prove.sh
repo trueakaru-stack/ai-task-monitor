@@ -189,6 +189,49 @@ for access in (os.O_RDONLY, os.O_WRONLY):
 '
 }
 
+# SwiftPM's Darwin discovery helper loads the bundle without running test
+# methods. Probe that distinct process against the same read-only image.
+task_helper="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/libexec/swift/pm/swiftpm-xctest-helper"
+task_frameworks="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/Library/Frameworks:$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/Library/PrivateFrameworks"
+test -f "$task_helper" && test -x "$task_helper"
+assert_boundary
+verify_test_executable "$task_test_exec"
+task_discovery_exit=0
+AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DYLD_FRAMEWORK_PATH=$task_frameworks" \
+  "$task_helper" "$task_bundle" "$task_root/temp/discovery-refused.json" \
+  > "$task_root/temp/discovery-refused.log" 2>&1 || task_discovery_exit=$?
+test "$task_discovery_exit" = 73
+/usr/bin/grep -q '^AITM_XCTEST_PREFLIGHT_REFUSED$' "$task_root/temp/discovery-refused.log"
+test ! -s "$task_root/temp/discovery-refused.json"
+if /usr/bin/grep -Eq 'Test Case .* started|AITM_XCTEST_PREFLIGHT_OK' "$task_root/temp/discovery-refused.log"; then
+  echo 'Rejected discovery reached a test or claimed an accepted preflight.' >&2; exit 1
+fi
+assert_boundary
+verify_test_executable "$task_test_exec"
+AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
+  "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" "DYLD_FRAMEWORK_PATH=$task_frameworks" \
+  "$task_helper" "$task_bundle" "$task_root/temp/discovery.json" > "$task_root/temp/discovery.log" 2>&1
+test "$(/usr/bin/grep -c '^AITM_XCTEST_PREFLIGHT_OK$' "$task_root/temp/discovery.log")" = 1
+if /usr/bin/grep -Eq 'Test Case .* started|AITM_XCTEST_PREFLIGHT_REFUSED' "$task_root/temp/discovery.log"; then
+  echo 'Discovery unexpectedly ran a test or rejected its own preflight.' >&2; exit 1
+fi
+"$AITM_TEST_NODE_BIN" - "$task_root/temp/discovery.json" <<'NODE'
+const fs = require('node:fs');
+const raw = fs.readFileSync(process.argv[2], 'utf8');
+const parsed = JSON.parse(raw);
+if (!raw.includes('testScopeValidation') || !raw.includes('testHighPrecisionForeignNumberSurvivesConnectAndDisconnect')) {
+  throw new Error('The discovery result omitted known synthetic selectors');
+}
+const shape = (value, depth) => depth === 0 ? typeof value : Array.isArray(value)
+  ? [value.length, value.length ? shape(value[0], depth - 1) : null]
+  : value && typeof value === 'object'
+    ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, shape(item, depth - 1)]))
+    : typeof value;
+console.log(`Discovery JSON structure: ${JSON.stringify(shape(parsed, 6))}`);
+NODE
+verify_test_executable "$task_test_exec"
+echo 'Discovery refused invalid environment and listed known tests in a separate guarded process.'
+
 expect_refusal() {
   local task_log="$1"; shift
   local task_exit=0
