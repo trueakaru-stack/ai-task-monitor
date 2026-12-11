@@ -1,4 +1,4 @@
-name: Cancel obsolete failed Claude run
+name: Cancel superseded Mac capacity check
 on:
   push:
     branches: ['codex/cancel-obsolete-failed-macos-ci-20261211']
@@ -6,11 +6,11 @@ permissions:
   contents: read
   actions: write
 jobs:
-  cancel-obsolete-run:
+  cancel-superseded:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify identity and prior failure before cancellation
+      - name: Verify exact identities and cancel obsolete run
         env:
           GH_ACTION_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -21,19 +21,19 @@ jobs:
           trap 'rm -f -- "$task_header" "$task_response"' EXIT
           chmod 600 "$task_header" "$task_response"
           printf 'Authorization: Bearer %s\nAccept: application/vnd.github+json\n' "$GH_ACTION_TOKEN" > "$task_header"
-          task_id=48692306803
-          task_url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$task_id"
+          task_api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+          curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_api/branches/macos" --output "$task_response"
+          jq -e '.commit.sha == "efe69efa3c12d43f6a9436befdbebabae0110b9d"' "$task_response" >/dev/null
+          task_id=48694145218
+          task_url="$task_api/actions/runs/$task_id"
           curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_url" --output "$task_response"
           jq -e --arg repo "$GITHUB_REPOSITORY" \
-            '.head_repository.full_name == $repo and .head_sha == "a55d72ee9b14ab801ed239723c8fe2172e3df7fc" and .head_branch == "codex/macos-claude-safety-ci-20261211" and .event == "push"' \
-            "$task_response" >/dev/null
+            '.head_repository.full_name == $repo and .head_sha == "8f45c2826b226f70951bfb73c266c8d8ba8203d7" and .head_branch == "macos" and .event == "push"' "$task_response" >/dev/null
           task_status="$(jq -r '.status' "$task_response")"
-          if [[ "$task_status" != in_progress ]]; then
-            printf 'Run %s is %s; left unchanged.\n' "$task_id" "$task_status"
+          if [[ "$task_status" == completed ]]; then
+            printf 'Run %s already completed; left unchanged.\n' "$task_id"
             exit 0
           fi
-          curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_url/jobs?per_page=100" --output "$task_response"
-          jq -e '[.jobs[].steps[]? | select(.name == "Compare baseline and redirected Foundation inside the unchanged sandbox" and .conclusion == "failure")] | length > 0' \
-            "$task_response" >/dev/null
+          [[ "$task_status" == in_progress || "$task_status" == queued ]]
           curl --fail --silent --show-error --max-time 30 --request POST --header "@$task_header" "$task_url/cancel" --output /dev/null
-          printf 'Cancellation accepted for obsolete failed run %s.\n' "$task_id"
+          printf 'Cancellation accepted for superseded run %s.\n' "$task_id"
