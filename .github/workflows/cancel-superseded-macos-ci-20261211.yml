@@ -37,5 +37,5 @@ jobs:
             curl --fail --silent --show-error --max-time 30 --request POST --header "@$task_header" "$task_url/cancel" --output /dev/null
             printf 'Cancellation accepted for superseded queued run %s.\n' "$task_id"
           done <<'RUNS'
-          48686588717 300691729c38428c57fc28519008a7e849b96e54 codex/macos-opencode-ci-20261211
+          48691327370 f7242d52d0a82aa3eee369effd17ebe1ff89ca7c codex/macos-claude-safety-ci-20261211
           RUNS
