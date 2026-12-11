@@ -10,14 +10,34 @@ export const specialBatches = Object.freeze({
   sender3: 'AITaskMonitorTests.ExternalProviderV2SyntheticIPCTests/testTwoSyntheticProfilesUseRealLocalChannel',
   sender4: 'AITaskMonitorTests.HostedProductionSocketFixtureTests/testChangedMarkerAndSymlinkRootAreRejected',
   deepseek: 'AITaskMonitorTests.DeepSeekIntegrationTests/testIsolatedUpstreamConnectionBridge',
-  kimi1: 'AITaskMonitorTests.KimiIntegrationTests/testHostedFixtureRejectsInvalidIdentityAndExistingDirectory',
-  kimi2: 'AITaskMonitorTests.KimiIntegrationTests/testNvmDiscoveryWithoutCurrentSymlinkUsesOnlyUnambiguousInstallation',
-  kimi3: 'AITaskMonitorTests.KimiIntegrationTests/testReadOnlyConnectionDetectionAndBoundedBridge',
+  kimi: [
+    'AITaskMonitorTests.KimiIntegrationTests/testHostedFixtureRejectsInvalidIdentityAndExistingDirectory',
+    'AITaskMonitorTests.KimiIntegrationTests/testNvmDiscoveryWithoutCurrentSymlinkUsesOnlyUnambiguousInstallation',
+    'AITaskMonitorTests.KimiIntegrationTests/testReadOnlyConnectionDetectionAndBoundedBridge',
+  ],
 });
-export const specialSelectors = Object.values(specialBatches);
+export const specialSelectors = Object.values(specialBatches).flat();
 
 const selectorPattern = /^AITaskMonitorTests\.[A-Za-z_][A-Za-z0-9_]*\/test[A-Za-z0-9_]+$/;
-const resultPattern = /Test Case '-\[(AITaskMonitorTests\.[A-Za-z_][A-Za-z0-9_]*) (test[A-Za-z0-9_]+)\]' (passed|failed|skipped)\b/g;
+const testCaseLine = /Test Case\b/;
+const parsedResultLine = /Test Case '-\[([^\s\]]+) ([^\s\]]+)\]' (passed|failed|skipped)\b/;
+const startedLine = /Test Case '-\[([^\s\]]+) ([^\s\]]+)\]' started\b/;
+
+function parseResults(content) {
+  const matches = [], started = [], unparsed = [];
+  for (const line of content.split(/\r?\n/)) {
+    if (!testCaseLine.test(line)) continue;
+    if ((line.match(/Test Case\b/g) || []).length !== 1) { unparsed.push(line); continue; }
+    const match = line.match(parsedResultLine);
+    if (match) matches.push({ selector: `${match[1]}/${match[2]}`, status: match[3] });
+    else {
+      const start = line.match(startedLine);
+      if (start) started.push(`${start[1]}/${start[2]}`);
+      else unparsed.push(line);
+    }
+  }
+  return { matches, started, unparsed };
+}
 
 export function parseCatalog(text) {
   const selectors = [];
@@ -40,6 +60,30 @@ export function parseCatalog(text) {
   return selectors;
 }
 
+export function parseDiscovery(text) {
+  const root = JSON.parse(text);
+  if (!root || typeof root.name !== 'string' || !Array.isArray(root.tests) || root.tests.length !== 1) {
+    throw new Error('Unexpected XCTest discovery root.');
+  }
+  const bundle = root.tests[0];
+  if (!bundle || typeof bundle.name !== 'string' || !Array.isArray(bundle.tests) || bundle.tests.length === 0) {
+    throw new Error('Unexpected XCTest discovery bundle.');
+  }
+  const selectors = [];
+  for (const suite of bundle.tests) {
+    if (!suite || typeof suite.name !== 'string' || !Array.isArray(suite.tests) || suite.tests.length === 0) {
+      throw new Error('Unexpected XCTest discovery suite.');
+    }
+    for (const test of suite.tests) {
+      if (!test || typeof test.name !== 'string' || 'tests' in test) {
+        throw new Error('Unexpected XCTest discovery case.');
+      }
+      selectors.push(`${suite.name}/${test.name}`);
+    }
+  }
+  return parseCatalog(selectors.join('\n'));
+}
+
 export function partition(selectors) {
   const separate = new Set(specialSelectors);
   const ordinary = selectors.filter((name) => !separate.has(name));
@@ -54,17 +98,20 @@ export function partition(selectors) {
 export function summarize(selectors, logs) {
   const expected = new Set(selectors);
   const observations = new Map();
-  const unexpected = [];
+  const unexpected = new Set();
   const duplicates = [];
+  const unparsed = [];
   for (const content of logs) {
-    for (const match of content.matchAll(resultPattern)) {
-      const selector = `${match[1]}/${match[2]}`;
+    const parsed = parseResults(content);
+    unparsed.push(...parsed.unparsed);
+    for (const selector of parsed.started) if (!expected.has(selector)) unexpected.add(selector);
+    for (const { selector, status } of parsed.matches) {
       if (!expected.has(selector)) {
-        unexpected.push(selector);
+        unexpected.add(selector);
       } else if (observations.has(selector)) {
         duplicates.push(selector);
       } else {
-        observations.set(selector, match[3]);
+        observations.set(selector, status);
       }
     }
   }
@@ -74,17 +121,20 @@ export function summarize(selectors, logs) {
   return {
     discovered: selectors.length,
     passed: selectors.filter((name) => observations.get(name) === 'passed').length,
-    failed, skipped, missing, unexpected, duplicates,
+    failed, skipped, missing, unexpected: [...unexpected], duplicates, unparsed,
     complete: failed.length === 0 && skipped.length === 0 && missing.length === 0 &&
-      unexpected.length === 0 && duplicates.length === 0,
+      unexpected.size === 0 && duplicates.length === 0 && unparsed.length === 0,
   };
 }
 
 export function summarizeBatches(selectors, batches, controllerExit) {
   const names = ['common', ...Object.keys(specialBatches)];
   const expected = new Map(partition(selectors).ordinary.map((selector) => [selector, 'common']));
-  for (const [name, selector] of Object.entries(specialBatches)) expected.set(selector, name);
+  for (const [name, selectors] of Object.entries(specialBatches)) {
+    for (const selector of [selectors].flat()) expected.set(selector, name);
+  }
   const missingBatches = [], failedBatches = [], misplaced = [], preflightFailures = [];
+  const misplacedKeys = new Set();
   const extraBatches = Object.keys(batches).filter((name) => !names.includes(name));
   const logs = [];
   for (const name of names) {
@@ -99,10 +149,14 @@ export function summarizeBatches(selectors, batches, controllerExit) {
     const markers = [...batch.log.matchAll(/^AITM_XCTEST_PREFLIGHT_OK\r?$/gm)];
     const firstTest = batch.log.search(/Test Case .* started\b/);
     if (markers.length !== 1 || firstTest < 0 || markers[0].index > firstTest) preflightFailures.push(name);
-    for (const match of batch.log.matchAll(resultPattern)) {
-      const selector = `${match[1]}/${match[2]}`;
+    const parsed = parseResults(batch.log);
+    for (const selector of [...parsed.started, ...parsed.matches.map((item) => item.selector)]) {
       if (expected.has(selector) && expected.get(selector) !== name) {
-        misplaced.push({ selector, expected: expected.get(selector), actual: name });
+        const key = `${name}\0${selector}`;
+        if (!misplacedKeys.has(key)) {
+          misplacedKeys.add(key);
+          misplaced.push({ selector, expected: expected.get(selector), actual: name });
+        }
       }
     }
   }
@@ -138,8 +192,13 @@ function readHostResult(path) {
 
 function main(args) {
   const [mode, catalogPath, ...logPaths] = args;
-  if (!catalogPath || !['ordinary', 'report'].includes(mode)) {
-    throw new Error('Usage: node catalog-and-report.mjs ordinary CATALOG | report CATALOG RESULTS_DIR');
+  if (!catalogPath || !['discovery', 'ordinary', 'report'].includes(mode)) {
+    throw new Error('Usage: node catalog-and-report.mjs discovery JSON | ordinary CATALOG | report CATALOG RESULTS_DIR');
+  }
+  if (mode === 'discovery') {
+    if (logPaths.length !== 0) throw new Error('Unexpected discovery arguments.');
+    process.stdout.write(`${parseDiscovery(readFileSync(catalogPath, 'utf8')).join('\n')}\n`);
+    return;
   }
   const catalog = parseCatalog(readFileSync(catalogPath, 'utf8'));
   if (mode === 'ordinary') {

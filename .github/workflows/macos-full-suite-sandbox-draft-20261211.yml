@@ -62,6 +62,7 @@ jobs:
           case "$task_python_root" in /|/Users|"$task_profile_dir") echo 'Unsafe Python root.' >&2; exit 1;; esac
           task_path="$task_node_bin:$(dirname "$task_python"):$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:$DEVELOPER_DIR/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           mkdir -p "$task_root/source" "$task_root/template" "$task_root/hooks" "$task_root/temp" "$task_root/npm-cache" "$task_root/swift-cache" "$task_root/swift-config" "$task_root/swift-security" "$task_root/clang-cache"
+          chmod 700 "$task_root/temp"
           : > "$task_root/npmrc"
           git -c credential.helper= -c core.hooksPath="$task_root/hooks" -c init.templateDir="$task_root/template" init --quiet "$task_root/source"
           git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
@@ -88,11 +89,30 @@ jobs:
           (allow network-inbound (local unix-socket (subpath (param "TASK_SOCKET_ROOT"))))
           (allow network-outbound (remote unix-socket (subpath (param "TASK_SOCKET_ROOT"))))
           SOCKET_PROFILE
+          cat "$task_stage/profile-offline.sb" > "$task_stage/profile-external-socket.sb"
+          cat >> "$task_stage/profile-external-socket.sb" <<'KIMI_PROFILE'
+          (allow file-write* (subpath (param "TASK_EXTERNAL_SOCKET_ROOT")))
+          KIMI_PROFILE
+          cat "$task_stage/profile-external-socket.sb" > "$task_stage/profile-provider-socket.sb"
+          cat >> "$task_stage/profile-provider-socket.sb" <<'PROVIDER_PROFILE'
+          (allow network-bind (local unix-socket (subpath (param "TASK_EXTERNAL_SOCKET_ROOT"))))
+          (allow network-inbound (local unix-socket (subpath (param "TASK_EXTERNAL_SOCKET_ROOT"))))
+          (allow network-outbound (remote unix-socket (subpath (param "TASK_EXTERNAL_SOCKET_ROOT"))))
+          PROVIDER_PROFILE
           cat > "$task_stage/run-isolated" <<'SCRIPT'
           #!/bin/bash
           set -euo pipefail
           task_policy="${AITM_TEST_SANDBOX_POLICY:-$AITM_TEST_CONTROL_ROOT/profile.sb}"
-          case "$task_policy" in "$AITM_TEST_CONTROL_ROOT/profile.sb"|"$AITM_TEST_CONTROL_ROOT/profile-offline.sb"|"$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb") ;; *) exit 1;; esac
+          case "$task_policy" in "$AITM_TEST_CONTROL_ROOT/profile.sb"|"$AITM_TEST_CONTROL_ROOT/profile-offline.sb"|"$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb"|"$AITM_TEST_CONTROL_ROOT/profile-external-socket.sb"|"$AITM_TEST_CONTROL_ROOT/profile-provider-socket.sb") ;; *) exit 1;; esac
+          task_external="$AITM_TEST_TASK_ROOT/temp"
+          if test -n "${AITM_TEST_EXTERNAL_ROOT:-}"; then
+            case "$task_policy" in
+              "$AITM_TEST_CONTROL_ROOT/profile-external-socket.sb") [[ "$AITM_TEST_EXTERNAL_ROOT" =~ ^/private/tmp/aitm-kimi-tests-[a-f0-9]{24}$ ]] || exit 1;;
+              "$AITM_TEST_CONTROL_ROOT/profile-provider-socket.sb") [[ "$AITM_TEST_EXTERNAL_ROOT" =~ ^/private/tmp/aitm-provider-[A-Za-z0-9]{6,32}$ ]] || exit 1;;
+              *) exit 1;;
+            esac
+            task_external="$AITM_TEST_EXTERNAL_ROOT"
+          fi
           task_extra=("AITM_TEST_SCOPED_ENV=1")
           case "${AITM_TEST_UI_EVENT:-0}" in 0) ;; 1) task_extra+=("AITM_MACOS_UI_EVENT_TEST=1");; *) exit 1;; esac
           case "${AITM_TEST_SOCKET:-0}" in 0) ;; 1) task_extra+=("AITM_CLAUDE_SOCKET_TEST_ROOT=$AITM_TEST_TASK_ROOT/temp" "AITM_CLAUDE_CHANNEL_PROFILE=$AITM_TEST_TASK_ROOT/temp/claude-channel-profile");; *) exit 1;; esac
@@ -102,11 +122,17 @@ jobs:
             "NPM_CONFIG_USERCONFIG=$AITM_TEST_TASK_ROOT/npmrc" NPM_CONFIG_GLOBALCONFIG=/dev/null NPM_CONFIG_UPDATE_NOTIFIER=false \
             /usr/bin/sandbox-exec -D "TASK_PROFILE=$AITM_TEST_PROFILE" -D "TASK_ROOT=$AITM_TEST_TASK_ROOT" \
               -D "TASK_NODE_ROOT=$AITM_TEST_NODE_ROOT" -D "TASK_PYTHON_ROOT=$AITM_TEST_PYTHON_ROOT" -D "TASK_SOCKET_ROOT=$AITM_TEST_TASK_ROOT/temp" \
+              -D "TASK_EXTERNAL_SOCKET_ROOT=$task_external" \
               -f "$task_policy" "$@"
           SCRIPT
           chmod 700 "$task_stage/run-isolated"
+          git -C "$task_root/source" diff --quiet HEAD -- .github/macos-full-suite .github/socket-production-probe
+          /usr/bin/install -m 0400 "$task_root/source/.github/macos-full-suite/catalog-and-report.mjs" "$task_stage/catalog-and-report.mjs"
+          /usr/bin/install -m 0400 "$task_root/source/.github/macos-full-suite/host-results.cjs" "$task_stage/host-results.cjs"
+          /usr/bin/install -m 0400 "$task_root/source/.github/socket-production-probe/controller.cjs" "$task_stage/v2-controller.cjs"
+          /usr/bin/install -m 0400 "$task_root/source/.github/socket-production-probe/negative.cjs" "$task_stage/v2-negative.cjs"
           printf 'synthetic-control-probe\n' > "$task_stage/synthetic-control-probe"
-          (cd "$task_stage" && /usr/bin/shasum -a 256 profile.sb profile-offline.sb profile-local-socket.sb run-isolated > controls.sha256)
+          (cd "$task_stage" && /usr/bin/shasum -a 256 profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs host-results.cjs v2-controller.cjs v2-negative.cjs > controls.sha256)
           task_image="$task_control_parent/controls.dmg"
           /usr/bin/hdiutil makehybrid -hfs -hfs-volume-name 'AITM CI Control' -o "$task_image" "$task_stage"
           test -f "$task_image" && test ! -L "$task_image"
@@ -150,7 +176,7 @@ jobs:
           fi
           grep -Eiq 'read-only file system' "$task_control_parent/readonly.log"
           test ! -e "$task_control/.readonly-probe"
-          for task_file in profile.sb profile-offline.sb profile-local-socket.sb run-isolated controls.sha256 synthetic-control-probe; do
+          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs host-results.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
             test -f "$task_stage/$task_file" && test ! -L "$task_stage/$task_file"
             test "$(/usr/bin/stat -f %l "$task_stage/$task_file")" = 1
             test -f "$task_control/$task_file" && test ! -L "$task_control/$task_file"
@@ -178,7 +204,7 @@ jobs:
             print "Verified the same read-only descriptor has zero links after unlink.\n";
           ' "$task_image"
           test ! -e "$task_image" && test ! -L "$task_image"
-          for task_file in profile.sb profile-offline.sb profile-local-socket.sb run-isolated controls.sha256 synthetic-control-probe; do
+          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs host-results.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
             /bin/rm "$task_stage/$task_file"
           done
           /bin/rmdir "$task_stage"
@@ -220,7 +246,7 @@ jobs:
           grep -Eiq 'cross-device link|different file systems|read-only file system' "$task_root/temp/control-hardlink-host.log"
           test ! -e "$task_root/temp/control-probe-hardlink"
           "$task_run" /usr/bin/touch "$task_root/temp/control-positive"
-          for task_policy in "$task_control/profile.sb" "$task_control/profile-offline.sb" "$task_control/profile-local-socket.sb"; do
+          for task_policy in "$task_control/profile.sb" "$task_control/profile-offline.sb" "$task_control/profile-local-socket.sb" "$task_control/profile-external-socket.sb" "$task_control/profile-provider-socket.sb"; do
             export AITM_TEST_SANDBOX_POLICY="$task_policy"
             if "$task_run" /bin/sh -c 'printf x >> "$1"' sh "$task_probe" >"$task_root/temp/control-append.log" 2>&1; then
               echo 'Sandbox modified the synthetic control file.' >&2; exit 1
@@ -324,28 +350,70 @@ jobs:
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
             "$AITM_TEST_PYTHON_BIN" -I -S -B integration-tests/Extract-HermesFixture.py \
             "$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz" "$AITM_TEST_TASK_ROOT/temp/hermes-source"
-      - name: Build synthetic regression tests
+      - name: Build and verify guarded XCTest and discovery
         id: build
         shell: bash
         run: |
           set -euo pipefail
-          cd "$AITM_TEST_TASK_ROOT/source/macos"
-          test "$(git hash-object Package.swift)" = 144202dfc5f413e896867b219af2e0c3dc621897
-          task_compiler=(/usr/bin/env -i "PATH=$AITM_TASK_PATH" "TMPDIR=$AITM_TEST_TASK_ROOT/temp" "DEVELOPER_DIR=$DEVELOPER_DIR" "CLANG_MODULE_CACHE_PATH=$AITM_TEST_TASK_ROOT/clang-cache" "SDKROOT=$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" XCRUN_NO_CACHE=1 swift)
-          "${task_compiler[@]}" build --build-tests --cache-path "$AITM_TEST_TASK_ROOT/swift-cache" --config-path "$AITM_TEST_TASK_ROOT/swift-config" --security-path "$AITM_TEST_TASK_ROOT/swift-security"
-          task_bin="$("${task_compiler[@]}" build --show-bin-path --cache-path "$AITM_TEST_TASK_ROOT/swift-cache" --config-path "$AITM_TEST_TASK_ROOT/swift-config" --security-path "$AITM_TEST_TASK_ROOT/swift-security")"
-          test -d "$task_bin/AITaskMonitorPackageTests.xctest"
-          printf 'AITM_TEST_BIN=%s\n' "$task_bin" >> "$GITHUB_ENV"
-      - name: Verify synthetic temporary directory
-        id: temp_guard
+          AITM_FULL_SUITE_RETAIN=1 /bin/bash "$AITM_TEST_TASK_ROOT/source/.github/macos-xctest-load-guard/prove.sh"
+      - name: Prepare and verify the Claude child sentinel
+        id: claude_sentinel
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
+          task_source="$AITM_TEST_TASK_ROOT/source/.github/claude-safety-ci/ChildTempSentinel.swift"
+          task_sentinel="$AITM_TEST_TASK_ROOT/temp/aitm-claude-child-sentinel"
+          task_child_home="$AITM_TEST_TASK_ROOT/temp/aitm-claude-sentinel-home"
+          test "$(git -C "$AITM_TEST_TASK_ROOT/source" hash-object .github/claude-safety-ci/ChildTempSentinel.swift)" = a66c6b49c034b70680b407b1800d046723130b4a
+          test -f "$task_source" && test ! -L "$task_source"
+          test ! -e "$task_sentinel" && test ! -L "$task_sentinel"
+          test ! -e "$task_child_home" && test ! -L "$task_child_home"
+          /bin/mkdir -m 700 "$task_child_home"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env \
+            "DIRHELPER_USER_DIR_SUFFIX=$AITM_FOUNDATION_SUFFIX" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc" \
+            "$task_source" -o "$task_sentinel"
+          test -f "$task_sentinel" && test ! -L "$task_sentinel" && test -x "$task_sentinel"
+          task_digest="$(/usr/bin/shasum -a 256 "$task_sentinel" | /usr/bin/awk '{print $1}')"
+          [[ "$task_digest" =~ ^[a-f0-9]{64}$ ]]
+          task_child_env=(/usr/bin/env -i "CFFIXED_USER_HOME=$task_child_home" "PATH=/usr/bin:/bin" \
+            "AI_TASK_MONITOR_SUPPORT_DIR=$task_child_home/support" AI_TASK_MONITOR_AUDIT=1 \
+            "DIRHELPER_USER_DIR_SUFFIX=$AITM_FOUNDATION_SUFFIX" AITM_MACOS_TEST_SANDBOX=1 \
+            "AITM_SYNTHETIC_TEST_ROOT=$AITM_TEST_TASK_ROOT/temp" "AITM_CLAUDE_SOCKET_TEST_ROOT=$AITM_TEST_TASK_ROOT/temp" \
+            "AITM_CI_DENIED_FILE=$AITM_TEST_DENIED_FILE" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=macOS)
+          if AITM_TEST_SOCKET=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb" "$task_run" \
+              "${task_child_env[@]}" "TMPDIR=$AITM_TEST_TASK_ROOT/temp/not-the-root" "$task_sentinel"; then
+            echo 'Child sentinel accepted an unsafe temp environment.' >&2; exit 1
+          fi
+          AITM_TEST_SOCKET=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb" "$task_run" \
+            "${task_child_env[@]}" "TMPDIR=$AITM_TEST_TASK_ROOT/temp" "$task_sentinel"
+          test "$(/usr/bin/shasum -a 256 "$task_sentinel" | /usr/bin/awk '{print $1}')" = "$task_digest"
+          { printf 'AITM_CLAUDE_CHILD_TEMP_SENTINEL=%s\n' "$task_sentinel"; printf 'AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256=%s\n' "$task_digest"; } >> "$GITHUB_ENV"
+      - name: Run Kimi tests in their verified offline fixture
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
-          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; import Darwin; guard let root = ProcessInfo.processInfo.environment["AITM_SYNTHETIC_TEST_ROOT"], let suppliedTemp = ProcessInfo.processInfo.environment["TMPDIR"], let denied = ProcessInfo.processInfo.environment["AITM_CI_DENIED_FILE"] else { exit(1) }; let base = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path; let envPath = URL(fileURLWithPath: suppliedTemp, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path; guard envPath == base, URL(fileURLWithPath: base).lastPathComponent == "temp" else { exit(2) }; let fd = denied.withCString { open($0, O_RDONLY | O_CLOEXEC | O_NOFOLLOW) }; if fd >= 0 { close(fd); exit(3) }; guard errno == EACCES || errno == EPERM else { exit(4) }; let foundation = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path; print("Verified synthetic root and denied profile; Foundation temp inside root: \(foundation == base || foundation.hasPrefix(base + "/"))")'
+          umask 077
+          task_source="$AITM_TEST_TASK_ROOT/source"
+          task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
+          task_probe="$task_control_parent/swift-test-isolation-write-probe"
+          test ! -e "$task_probe" && test ! -L "$task_probe"
+          printf 'synthetic-host-only\n' > "$task_probe"
+          test "$(/usr/bin/stat -f '%u:%Lp:%l' "$task_probe")" = "$(/usr/bin/id -u):600:1"
+          git -C "$task_source" diff --quiet HEAD -- macos/Tests/AITaskMonitorTests/KimiIntegrationTests.swift macos/integrations .github/kimi-integration-isolation
+          set +e
+          AITM_KIMI_ACCOUNTED=1 "AITM_KIMI_FOUNDATION_SUFFIX=$AITM_FOUNDATION_SUFFIX" \
+            "AITM_KIMI_RESULT_PROBE=$task_probe" "$AITM_TEST_NODE_BIN" \
+            "$task_source/.github/kimi-integration-isolation/controller.cjs" 2>&1 | tee "$task_control_parent/swift-test-kimi.log"
+          task_result=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$task_result" > "$task_control_parent/swift-test-kimi.exit"
+          git -C "$task_source" diff --quiet HEAD -- macos/Tests/AITaskMonitorTests/KimiIntegrationTests.swift macos/integrations .github/kimi-integration-isolation
+          test "$task_result" = 0
       - name: Discover and run ordinary XCTest selectors
         id: ordinary
-        if: ${{ success() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.claude_sentinel.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -354,36 +422,26 @@ jobs:
           task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
           task_catalog="$task_control_parent/swift-test-catalog.log"
           task_common="$task_control_parent/swift-test-common.log"
-          task_report_source="$AITM_TEST_TASK_ROOT/source/.github/macos-full-suite/catalog-and-report.mjs"
-          task_report="$task_control_parent/catalog-and-report.mjs"
+          task_report="$AITM_TEST_CONTROL_ROOT/catalog-and-report.mjs"
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb"
-          test -f "$task_report_source" && test ! -L "$task_report_source"
-          test ! -e "$task_report" && test ! -L "$task_report"
-          /usr/bin/install -m 0400 "$task_report_source" "$task_report"
-          (cd "$task_control_parent" && /usr/bin/shasum -a 256 catalog-and-report.mjs > catalog-and-report.sha256)
+          test -f "$task_report" && test ! -L "$task_report"
+          (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
           # Host-owned logs and the catalog remain outside the test sandbox.
           if "$task_run" /usr/bin/touch "$task_control_parent/forbidden-log" >/dev/null 2>&1; then
             echo 'The test sandbox can alter host-owned result files.' >&2; exit 1
           fi
           test ! -e "$task_control_parent/forbidden-log"
           cd "$AITM_TEST_TASK_ROOT/source/macos"
-          task_native="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; print(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path)')"
-          case "$task_native" in /*) ;; *) echo 'Foundation temp is not absolute' >&2; exit 1;; esac
-          test "$task_native" != / && test -d "$task_native" && test ! -L "$task_native"
-          task_suffix="aitm-ci-$(/usr/bin/uuidgen)"
-          test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
-          AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
-            "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; let env = ProcessInfo.processInfo.environment; guard env["HOME"] == nil, env["CODEX_HOME"] == nil, let root = env["AITM_SYNTHETIC_TEST_ROOT"] else { exit(1) }; let actual = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path; guard actual == URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path else { exit(2) }; print("Verified Foundation temp equals the synthetic root")'
-          AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" \
-            /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
-            "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" test list --skip-build --disable-sandbox \
-            --cache-path "$AITM_TEST_TASK_ROOT/swift-cache" --config-path "$AITM_TEST_TASK_ROOT/swift-config" \
-            --security-path "$AITM_TEST_TASK_ROOT/swift-security" > "$task_catalog"
+          task_suffix="$AITM_FOUNDATION_SUFFIX"
+          [[ "$task_suffix" =~ ^aitm-ci-[A-Fa-f0-9-]{36}$ ]]
+          test -f "$AITM_TEST_DISCOVERY_JSON" && test ! -L "$AITM_TEST_DISCOVERY_JSON"
+          test ! -e "$task_catalog" && test ! -L "$task_catalog"
+          "$AITM_TEST_NODE_BIN" "$task_report" discovery "$AITM_TEST_DISCOVERY_JSON" > "$task_catalog"
           task_selectors="$("$AITM_TEST_NODE_BIN" "$task_report" ordinary "$task_catalog")"
           test -n "$task_selectors"
           # Pinned upstream Hermes files must already be verified inside task_root.
           test -d "$AITM_TEST_TASK_ROOT/temp/hermes-source"
-          test -x "$AITM_TEST_BIN/AITaskMonitor"
+          test -x "$AITM_TEST_APP_BIN" && test -f "$AITM_TEST_APP_BIN" && test ! -L "$AITM_TEST_APP_BIN"
           task_layout="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-layout-XXXXXXXX")"
           task_feedback="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-feedback-XXXXXXXX")"
           task_claude_profile="$AITM_TEST_TASK_ROOT/temp/claude-channel-profile"
@@ -393,7 +451,9 @@ jobs:
           AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
             "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
             "AITM_HERMES_SOURCE=$AITM_TEST_TASK_ROOT/temp/hermes-source" "AITM_HERMES_PYTHON=$AITM_TEST_PYTHON_BIN" \
-            "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_BIN/AITaskMonitor" "AITM_NODE=$AITM_TEST_NODE_BIN" \
+            "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_APP_BIN" \
+            "AITM_CLAUDE_CHILD_TEMP_SENTINEL=$AITM_CLAUDE_CHILD_TEMP_SENTINEL" \
+            "AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256=$AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256" "AITM_NODE=$AITM_TEST_NODE_BIN" \
             "RUNNER_TEMP=$AITM_TEST_TASK_ROOT/temp" AITM_LAYOUT_SYNTHETIC_CI=1 "AITM_LAYOUT_SYNTHETIC_ROOT=$task_layout" \
             AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_feedback" \
             "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "$task_selectors" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" \
@@ -401,37 +461,43 @@ jobs:
           task_result=${PIPESTATUS[0]}
           set -e
           printf '%s\n' "$task_result" > "$task_control_parent/swift-test-common.exit"
-          test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
           test "$task_result" = 0
-      - name: Run production sender selector 1 in its own verified socket sandbox
-        if: ${{ success() }}
+      - name: Run V2 sender selectors in separate verified socket roots
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
         run: |
-          echo '::error::Not enabled: import the independently verified scoped controller before running ClaudeProviderCombinedIsolationTests/testClaudeLossAndProviderReconnectRemainIsolatedWithV2Enabled.'
-          exit 1
-      - name: Run production sender selector 2 in its own verified socket sandbox
-        if: ${{ success() }}
-        run: |
-          echo '::error::Not enabled: import the independently verified scoped controller before running ExternalProviderV2ChannelTests/testJavaScriptSenderUsesRealSocketWithoutProfileOrNetwork.'
-          exit 1
-      - name: Run production sender selector 3 in its own verified socket sandbox
-        if: ${{ success() }}
-        run: |
-          echo '::error::Not enabled: import the independently verified scoped controller before running ExternalProviderV2SyntheticIPCTests/testTwoSyntheticProfilesUseRealLocalChannel.'
-          exit 1
-      - name: Run the hosted provider-root guard in its own verified socket sandbox
-        if: ${{ success() }}
-        run: |
-          echo '::error::Not enabled: verify and account for HostedProductionSocketFixtureTests/testChangedMarkerAndSymlinkRootAreRejected separately.'
-          exit 1
+          set -euo pipefail
+          umask 077
+          task_source="$AITM_TEST_TASK_ROOT/source"
+          task_fixture="$AITM_TEST_TASK_ROOT/socket-js"
+          task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
+          test ! -e "$task_fixture" && test ! -L "$task_fixture"
+          git -C "$task_source" diff --quiet HEAD -- .github/socket-production-probe .github/provider-audit/v2-restart-20261109/synthetic macos/integrations macos/Tests/AITaskMonitorTests
+          /bin/mkdir -p "$task_fixture/synthetic" "$task_fixture/macos/integrations"
+          for file in mac-v2-sender-child.mjs mac-v2-deepseek-child.mjs; do
+            task_input="$task_source/.github/provider-audit/v2-restart-20261109/synthetic/$file"
+            test -f "$task_input" && test ! -L "$task_input"
+            /bin/cp "$task_input" "$task_fixture/synthetic/$file"
+          done
+          for file in provider-observers.mjs provider-v2-sender.mjs provider-events.mjs provider-transport.mjs; do
+            task_input="$task_source/macos/integrations/$file"
+            test -f "$task_input" && test ! -L "$task_input"
+            /bin/cp "$task_input" "$task_fixture/macos/integrations/$file"
+          done
+          (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
+          set +e
+          AITM_V2_RESULT_DIR="$task_control_parent" "AITM_V2_FOUNDATION_SUFFIX=$AITM_FOUNDATION_SUFFIX" \
+            "$AITM_TEST_NODE_BIN" "$AITM_TEST_CONTROL_ROOT/v2-controller.cjs" \
+            2>&1 | tee "$task_control_parent/swift-test-v2-controller.log"
+          task_result=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$task_result" > "$task_control_parent/swift-test-v2-controller.exit"
+          (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
+          test "$task_result" = 0
       - name: Run the DeepSeek bridge selector in its separately verified sandbox
         if: ${{ success() }}
         run: |
           echo '::error::Not enabled: the DeepSeek bridge requires a separately verified aitm-macos-tests root and locked upstream fixture.'
-          exit 1
-      - name: Run the Kimi selectors in individually verified fixture roots
-        if: ${{ success() }}
-        run: |
-          echo '::error::Not enabled: three KimiIntegrationTests require separate verified /private/tmp/aitm-kimi-tests roots and host-owned results.'
           exit 1
       - name: Report every result and omission
         if: ${{ always() && !cancelled() }}
@@ -443,8 +509,8 @@ jobs:
             exit 1
           fi
           task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
-          task_report="$task_control_parent/catalog-and-report.mjs"
-          if ! (cd "$task_control_parent" && /usr/bin/shasum -a 256 -c catalog-and-report.sha256); then
+          task_report="$AITM_TEST_CONTROL_ROOT/catalog-and-report.mjs"
+          if ! (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256); then
             echo '### macOS XCTest accounting: report script integrity check failed.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -464,7 +530,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           test "$task_report_status" = 0
-          for task_name in common sender1 sender2 sender3 sender4 deepseek kimi1 kimi2 kimi3; do
+          for task_name in common sender1 sender2 sender3 sender4 deepseek kimi; do
             test "$(cat "$task_control_parent/swift-test-$task_name.exit")" = 0
           done
       - name: Verify source inputs after tests
@@ -483,6 +549,13 @@ jobs:
           test -n "${AITM_TEST_CONTROL_ROOT:-}"
           cd "$AITM_TEST_CONTROL_ROOT"
           /usr/bin/shasum -a 256 -c controls.sha256
+      - name: Detach guarded XCTest image
+        if: ${{ always() && !cancelled() && env.AITM_TEST_BIN != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$AITM_TEST_BIN" = "$AITM_TEST_TASK_ROOT/xctest-readonly"
+          /usr/bin/hdiutil detach "$AITM_TEST_BIN"
       - name: Detach synthetic control image
         if: ${{ always() && !cancelled() && env.AITM_TEST_CONTROL_ROOT != '' }}
         shell: bash

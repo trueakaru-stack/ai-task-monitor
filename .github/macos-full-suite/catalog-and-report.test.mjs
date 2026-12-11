@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCatalog, partition, specialBatches, specialSelectors, summarize, summarizeBatches } from './catalog-and-report.mjs';
+import { parseCatalog, parseDiscovery, partition, specialBatches, specialSelectors, summarize, summarizeBatches } from './catalog-and-report.mjs';
 import hostResults from './host-results.cjs';
 
 const ordinary = 'AITaskMonitorTests.SampleTests/testWorks';
@@ -17,6 +17,25 @@ test('requires a unique catalog with every separate selector', () => {
   assert.throws(() => parseCatalog([ordinary, ...specialSelectors.slice(1)].join('\n')), /absent/);
   assert.throws(() => parseCatalog(catalogText + '\nAITaskMonitorTests.invalid selector'), /Unrecognized/);
   assert.throws(() => parseCatalog(catalogText + '\nOtherModule.ExtraTests/testLost'), /Unrecognized test module/);
+});
+
+test('extracts the full strict selector catalog from XCTest helper JSON', () => {
+  const groups = new Map();
+  for (const selector of [ordinary, ...specialSelectors]) {
+    const [name, method] = selector.split('/');
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push({ name: method });
+  }
+  const suites = [...groups].map(([name, tests]) => ({ name, tests }));
+  const json = JSON.stringify({ name: 'All tests', tests: [{ name: 'Synthetic.xctest', tests: suites }] });
+  assert.deepEqual(new Set(parseDiscovery(json)), new Set([ordinary, ...specialSelectors]));
+  assert.throws(() => parseDiscovery('{"name":"All tests","tests":[]}'), /root/);
+  const bad = JSON.parse(json);
+  bad.tests[0].tests[0].tests.push({ name: 'testWorks' });
+  assert.throws(() => parseDiscovery(JSON.stringify(bad)), /duplicate/);
+  const foreign = JSON.parse(json);
+  foreign.tests[0].tests[0].name = 'ForeignModule.ExtraTests';
+  assert.throws(() => parseDiscovery(JSON.stringify(foreign)), /Unrecognized/);
 });
 
 test('treats an empty log collection as every test unrun', () => {
@@ -46,10 +65,27 @@ test('reports missing, skipped, failed, unexpected and duplicate results', () =>
   assert.deepEqual(result.unexpected, ['AITaskMonitorTests.OtherTests/testUnlisted']);
 });
 
+test('rejects results or starts from other modules and malformed XCTest lines', () => {
+  const catalog = parseCatalog(catalogText);
+  const malformed = 'Test Case malformed identifier passed (0.01 seconds).';
+  const log = [line(ordinary), ...specialSelectors.map((name) => line(name)),
+    line('ForeignModule.ForeignTests/testUnexpected'),
+    line('AITaskMonitorTests.SampleTests/unexpectedMethod'),
+    "Test Case '-[AnotherModule.ExtraTests testStartedOnly]' started.", malformed].join('\n');
+  const result = summarize(catalog, [log]);
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.unexpected, ['AnotherModule.ExtraTests/testStartedOnly',
+    'ForeignModule.ForeignTests/testUnexpected', 'AITaskMonitorTests.SampleTests/unexpectedMethod']);
+  assert.deepEqual(result.unparsed, [malformed]);
+});
+
 function completeBatches() {
-  const batchLog = (selector) => {
-    const [type, method] = selector.split('/');
-    return `AITM_XCTEST_PREFLIGHT_OK\nTest Case '-[${type} ${method}]' started.\n${line(selector)}`;
+  const batchLog = (selectors) => {
+    const results = [selectors].flat().map((selector) => {
+      const [type, method] = selector.split('/');
+      return `Test Case '-[${type} ${method}]' started.\n${line(selector)}`;
+    });
+    return `AITM_XCTEST_PREFLIGHT_OK\n${results.join('\n')}`;
   };
   return Object.fromEntries([
     ['common', { log: batchLog(ordinary), exit: '0\n' }],
@@ -80,6 +116,16 @@ test('rejects a selector reported by the wrong isolated process', () => {
   assert.equal(result.complete, false);
   assert.deepEqual(result.misplaced, [{ selector: specialBatches.sender4, expected: 'sender4', actual: 'common' }]);
   assert.deepEqual(result.missing, []);
+});
+
+test('requires all three Kimi results in their single isolated batch', () => {
+  const catalog = parseCatalog(catalogText);
+  const batches = completeBatches();
+  const missingSelector = specialBatches.kimi[2];
+  batches.kimi.log = batches.kimi.log.split('\n').filter((text) => !text.includes('testReadOnlyConnectionDetectionAndBoundedBridge')).join('\n');
+  const result = summarizeBatches(catalog, batches, '0\n');
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.missing, [missingSelector]);
 });
 
 test('rejects duplicate, skipped and unrecognized batch results', () => {

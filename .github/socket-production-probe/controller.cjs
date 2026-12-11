@@ -28,10 +28,10 @@ assert.equal(fs.realpathSync('/private/tmp'), '/private/tmp');
 for (const flag of ['O_DIRECTORY', 'O_NOFOLLOW', 'O_EXCL']) assert.ok(fs.constants[flag], `Missing ${flag}`);
 
 const run = path.join(env.AITM_TEST_CONTROL_ROOT, 'run-isolated');
-const policy = path.join(env.AITM_TEST_CONTROL_ROOT, 'profile-external-socket.sb');
+const accounted = Boolean(env.AITM_V2_RESULT_DIR);
+const policy = path.join(env.AITM_TEST_CONTROL_ROOT, accounted ? 'profile-provider-socket.sb' : 'profile-external-socket.sb');
 const offline = path.join(env.AITM_TEST_CONTROL_ROOT, 'profile-offline.sb');
 const source = path.join(env.AITM_TEST_TASK_ROOT, 'source');
-const accounted = Boolean(env.AITM_V2_RESULT_DIR);
 const negative = accounted ? path.join(env.AITM_TEST_CONTROL_ROOT, 'v2-negative.cjs')
   : path.join(source, '.github/socket-production-probe/negative.cjs');
 const hostModule = path.join(env.AITM_TEST_CONTROL_ROOT, 'host-results.cjs');

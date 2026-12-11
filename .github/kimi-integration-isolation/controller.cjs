@@ -11,6 +11,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 
 const env = process.env;
+const accounted = env.AITM_KIMI_ACCOUNTED === '1';
 for (const name of ['AITM_TEST_TASK_ROOT', 'AITM_TEST_CONTROL_ROOT', 'AITM_TEST_DENIED_FILE',
   'AITM_TEST_NODE_BIN', 'AITM_TEST_NODE_ROOT', 'AITM_TEST_PYTHON_BIN', 'AITM_TEST_BIN', 'DEVELOPER_DIR']) assert.ok(env[name], `Missing ${name}`);
 assert.equal(env.GITHUB_ACTIONS, 'true');
@@ -41,7 +42,14 @@ for (const file of [run, policy, offline, negative, allocator, testSource]) {
   const info = fs.lstatSync(file);
   assert.ok(info.isFile() && !info.isSymbolicLink(), `Unsafe probe input: ${file}`);
 }
-assert.ok(fs.realpathSync(bundle).startsWith(source + '/macos/.build/'));
+if (accounted) {
+  assert.equal(env.AITM_TEST_BIN, path.join(env.AITM_TEST_TASK_ROOT, 'xctest-readonly'));
+  assert.equal(fs.realpathSync(bundle), bundle);
+  assert.match(env.AITM_KIMI_FOUNDATION_SUFFIX || '', /^aitm-ci-[A-Fa-f0-9-]{36}$/);
+  assert.match(env.AITM_KIMI_RESULT_PROBE || '', /^\/Users\/runner\/work\/_temp\/aitm-card-control\.[A-Za-z0-9]{8}\/swift-test-isolation-write-probe$/);
+} else {
+  assert.ok(fs.realpathSync(bundle).startsWith(source + '/macos/.build/'));
+}
 const sameIdentity = (a, b) => a.dev === b.dev && a.ino === b.ino;
 const developer = fs.realpathSync(env.DEVELOPER_DIR);
 const realXCTest = fs.realpathSync(xctest);
@@ -78,6 +86,13 @@ function sealFile(file) {
 const sealedXCTest = sealFile(realXCTest);
 const testBinary = path.join(bundle, 'Contents/MacOS/AITaskMonitorPackageTests');
 const sealedBundle = sealFile(testBinary);
+if (accounted) {
+  try { const fd = fs.openSync(testBinary, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW); fs.closeSync(fd); assert.fail('XCTest bundle is writable.'); }
+  catch (error) { if (error.code !== 'EROFS') throw error; }
+  const symbols = spawnSync('/usr/bin/nm', ['-g', testBinary], { encoding: 'utf8', timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(symbols.status, 0);
+  assert.match(symbols.stdout, /\s_aitm_xctest_preflight$/m);
+}
 const realNode = fs.realpathSync(env.AITM_TEST_NODE_BIN);
 const nodeRoot = fs.realpathSync(env.AITM_TEST_NODE_ROOT);
 assert.ok(nodeRoot.startsWith('/Users/runner/hostedtoolcache/node/') && realNode === path.join(nodeRoot, 'bin/node'));
@@ -178,8 +193,12 @@ verifySibling();
 function isolated(program, args, extra = {}, rootOverride = root, expectSuccess = true) {
   const childEnv = { ...env, AITM_TEST_EXTERNAL_ROOT: rootOverride, AITM_TEST_SANDBOX_POLICY: policy };
   const vars = Object.entries(extra).map(([key, value]) => `${key}=${value}`);
+  if (accounted) vars.push(`DIRHELPER_USER_DIR_SUFFIX=${env.AITM_KIMI_FOUNDATION_SUFFIX}`);
   return new Promise((resolve, reject) => {
-    const child = spawn(run, ['/usr/bin/env', ...vars, program, ...args], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const command = accounted ? '/bin/sh' : run;
+    const commandArgs = accounted ? ['-c', 'exec "$@" 2>&1', 'aitm-host', run, '/usr/bin/env', ...vars, program, ...args]
+      : ['/usr/bin/env', ...vars, program, ...args];
+    const child = spawn(command, commandArgs, { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '', timedOut = false;
     const collect = chunk => { output += chunk.toString('utf8'); if (output.length > 1024 * 1024) child.kill(); };
     child.stdout.on('data', collect); child.stderr.on('data', collect);
@@ -215,6 +234,7 @@ async function main() {
       AITM_PROBE_XCTEST: realXCTest, AITM_PROBE_NODE: realNode,
       AITM_PROBE_BIND_PATH: bindPath, AITM_PROBE_TCP_PORT: String(tcp.address().port),
       AITM_PROBE_TCP6_PORT: String(tcp6.address().port),
+      ...(accounted ? { AITM_PROBE_RESULT_PATH: env.AITM_KIMI_RESULT_PROBE, AITM_PROBE_BUNDLE_EXECUTABLE: testBinary } : {}),
     });
     assert.match(result, /External socket sandbox denied profile/);
     verifyExecutables();
@@ -234,6 +254,7 @@ async function main() {
   verifyExecutables();
   verify();
   verifySibling();
+  if (accounted) process.stdout.write(output);
   console.log('Verified 3 Kimi integration tests and the genuine system /tmp link inside the scoped sandbox.');
 }
 
