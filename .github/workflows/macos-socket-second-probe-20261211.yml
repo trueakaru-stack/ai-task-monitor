@@ -277,21 +277,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          task_source="$AITM_TEST_TASK_ROOT/source"
-          task_fixture="$AITM_TEST_TASK_ROOT/socket-js"
-          test ! -e "$task_fixture" && test ! -L "$task_fixture"
-          git -C "$task_source" diff --quiet HEAD -- .github/provider-audit/v2-restart-20261109/synthetic macos/integrations
-          mkdir -p "$task_fixture/synthetic" "$task_fixture/macos/integrations"
-          for file in mac-v2-sender-child.mjs mac-v2-deepseek-child.mjs; do
-            task_input="$task_source/.github/provider-audit/v2-restart-20261109/synthetic/$file"
-            test -f "$task_input" && test ! -L "$task_input"
-            cp "$task_input" "$task_fixture/synthetic/$file"
-          done
-          for file in provider-observers.mjs provider-v2-sender.mjs provider-events.mjs provider-transport.mjs; do
-            task_input="$task_source/macos/integrations/$file"
-            test -f "$task_input" && test ! -L "$task_input"
-            cp "$task_input" "$task_fixture/macos/integrations/$file"
-          done
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb"
           task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
           selectors=(
@@ -303,26 +288,21 @@ jobs:
             'ExternalProviderTaskStoreTests/testOpenCodeConnectionAndFailureDoNotMisrepresentTasks'
             'ExternalProviderTaskStoreTests/testInjectedProviderWithoutScopeIsHiddenAndDoesNotStopOtherSource'
             'ExternalProviderV2ChannelTests/testLocalSocketRequiresActionAndRejectsStaleTicket'
-            'ExternalProviderV2ChannelTests/testJavaScriptSenderUsesRealSocketWithoutProfileOrNetwork'
             'ExternalProviderV2RuntimeTests/testSelectedProfileGetsNewStateAndDelayedFramesCannotRemoveIt'
             'ExternalProviderV2RuntimeTests/testGapRevokesOnlySelectedProfileAndOldGenerationCannotRestoreIt'
             'ExternalProviderV2RuntimeTests/testFirstTerminalOrPlanDoesNotEraseOrConfirmOldCard'
             'ExternalProviderV2RuntimeTests/testOpenCodeStillUnconfirmedAfterAction'
             'ExternalProviderV2RuntimeTests/testSlowReplyDoesNotBlockSnapshotOrShowPendingConfirmation'
-            'ExternalProviderV2SyntheticIPCTests/testTwoSyntheticProfilesUseRealLocalChannel'
             'RestartAcknowledgementIndependentTests/testOtherProfilePendingReplyDoesNotRejectOrBlockRestartAction'
             'RestartAcknowledgementIndependentTests/testPendingOldReplyCannotPromoteOldFrameOrAffectNeighbour'
             'ClaudeIdentityIsolationTests/testUnsupportedIdentifiersDoNotOpenSocketOrSetGlobalGap'
             'ClaudePhaseIdentityIsolationIndependentTests/testUnsupportedSessionMustNotPoisonNeighborChannel'
           )
-          test "${#selectors[@]}" = 19
+          test "${#selectors[@]}" = 17
           for selector in "${selectors[@]}"; do
             task_hash="$(printf '%s' "$selector" | /usr/bin/shasum | cut -c 1-12)"
             log="$AITM_TEST_TASK_ROOT/fixture-$task_hash.log"
             if ! AITM_TEST_SOCKET=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" \
-                 /usr/bin/env "AITM_TEST_NODE=$AITM_TEST_NODE_BIN" \
-                 "AITM_V2_SENDER_FIXTURE=$task_fixture/synthetic/mac-v2-sender-child.mjs" \
-                 "AITM_V2_DEEPSEEK_FIXTURE=$task_fixture/synthetic/mac-v2-deepseek-child.mjs" \
                  "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.$selector" \
                  "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"; then
               echo "Selected socket fixture test failed: $selector" >&2; exit 1

@@ -22,7 +22,7 @@ final class ExternalProviderV2SyntheticIPCTests: XCTestCase {
         let node = try XCTUnwrap(environment["AITM_TEST_NODE"])
         let script = try XCTUnwrap(environment["AITM_V2_DEEPSEEK_FIXTURE"])
         XCTAssertTrue(node.hasPrefix("/")); XCTAssertTrue(script.hasPrefix("/"))
-        let path = try SyntheticSocketFixture.makeDirectory()
+        let path = "/private/tmp/aitm-provider-\(UUID().uuidString)"
         let a = String(repeating: "a", count: 32), b = String(repeating: "b", count: 32)
         let first = ExternalProviderV2Scope(provider: "deepseek", scope: a)
         let other = ExternalProviderV2Scope(provider: "deepseek", scope: b)
@@ -31,7 +31,7 @@ final class ExternalProviderV2SyntheticIPCTests: XCTestCase {
         defer {
             for input in inputs { try? input.fileHandleForWriting.close() }
             for child in children { if child.isRunning { child.terminate(); child.waitUntilExit() } }
-            _ = runtime.stop()
+            _ = runtime.stop(); try? FileManager.default.removeItem(atPath: path)
         }
         try runtime.setScopes([first, other])
         for scope in [a, b] {
