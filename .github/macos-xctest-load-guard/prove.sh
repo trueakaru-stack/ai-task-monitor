@@ -37,7 +37,7 @@ AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_clang" \
   -fobjc-arc -mmacosx-version-min=13.0 -isysroot "$task_sdk" -c "$task_guard" -o "$task_object"
 test -s "$task_object" && test ! -L "$task_object"
 cd "$task_root/source/macos"
-task_manifest="$task_root/source/macos/Package@swift-5.10.swift"
+task_manifest="$task_root/source/macos/Package@swift-6.swift"
 test ! -e "$task_manifest" && test ! -L "$task_manifest"
 case "$task_object" in /Users/runner/work/_temp/aitm-card-tests.*/temp/xctest-preflight.o) ;; *) exit 1;; esac
 /usr/bin/awk -v object="$task_object" '
