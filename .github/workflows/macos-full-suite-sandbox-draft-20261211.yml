@@ -353,9 +353,13 @@ jobs:
           task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
           task_catalog="$task_control_parent/swift-test-catalog.log"
           task_common="$task_control_parent/swift-test-common.log"
-          task_report="$AITM_TEST_TASK_ROOT/source/.github/macos-full-suite/catalog-and-report.mjs"
+          task_report_source="$AITM_TEST_TASK_ROOT/source/.github/macos-full-suite/catalog-and-report.mjs"
+          task_report="$task_control_parent/catalog-and-report.mjs"
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb"
-          test -f "$task_report" && test ! -L "$task_report"
+          test -f "$task_report_source" && test ! -L "$task_report_source"
+          test ! -e "$task_report" && test ! -L "$task_report"
+          /usr/bin/install -m 0400 "$task_report_source" "$task_report"
+          (cd "$task_control_parent" && /usr/bin/shasum -a 256 catalog-and-report.mjs > catalog-and-report.sha256)
           # Host-owned logs and the catalog remain outside the test sandbox.
           if "$task_run" /usr/bin/touch "$task_control_parent/forbidden-log" >/dev/null 2>&1; then
             echo 'The test sandbox can alter host-owned result files.' >&2; exit 1
@@ -411,7 +415,11 @@ jobs:
             exit 1
           fi
           task_control_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
-          task_report="$AITM_TEST_TASK_ROOT/source/.github/macos-full-suite/catalog-and-report.mjs"
+          task_report="$task_control_parent/catalog-and-report.mjs"
+          if ! (cd "$task_control_parent" && /usr/bin/shasum -a 256 -c catalog-and-report.sha256); then
+            echo '### macOS XCTest accounting: report script integrity check failed.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           if ! test -f "$task_control_parent/swift-test-catalog.log"; then
             echo '### macOS XCTest accounting: discovery failed; every test remains unrun.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -436,6 +444,14 @@ jobs:
           for task_name in common sender1 sender2 sender3 deepseek; do
             test "$(cat "$task_control_parent/swift-test-$task_name.exit")" = 0
           done
+      - name: Verify source inputs after tests
+        if: ${{ always() && !cancelled() && env.AITM_TEST_TASK_ROOT != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "$GITHUB_SHA"
+          git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-full-suite .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
+          test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-full-suite .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
       - name: Verify control files after the job
         if: ${{ always() && !cancelled() && env.AITM_TEST_CONTROL_ROOT != '' }}
         shell: bash
