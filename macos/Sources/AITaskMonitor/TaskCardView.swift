@@ -203,7 +203,7 @@ struct TaskCardView: View {
                 .padding(.top, 16)
                 Text("\(task.planStatusNote ?? tr("План задачи", "Task plan")) · \(task.stepCountLabel)")
                     .font(.system(size: 11))
-                    .foregroundStyle(task.planStatusNote == nil ? MonitorTheme.muted :
+                    .foregroundStyle(task.planStatusNote == nil ? MonitorTheme.secondary :
                                      (colorScheme == .light ? MonitorTheme.primary : MonitorTheme.secondary))
                     .padding(.top, 14)
             }
