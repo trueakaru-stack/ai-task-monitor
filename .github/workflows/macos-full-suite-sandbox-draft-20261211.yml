@@ -54,12 +54,36 @@ jobs:
           task_python=''
           for name in python3 python3.14 python3.13 python3.12 python3.11; do
             candidate="$(command -v "$name" || true)"
-            if [[ "$candidate" == /* && -x "$candidate" ]] && "$candidate" -I -S -B -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 15)' 2>/dev/null; then task_python="$candidate"; break; fi
+            [[ "$candidate" == /opt/homebrew/bin/python3.* && -x "$candidate" ]] || continue
+            candidate_real="$(/usr/bin/perl -MCwd=realpath -e 'my $p=realpath($ARGV[0]); defined $p or exit 1; print $p' "$candidate" || true)"
+            [[ "$candidate_real" =~ ^/opt/homebrew/Cellar/python@[0-9]+[.][0-9]+/[0-9]+[.][0-9]+[.][0-9]+/ ]] || continue
+            test -f "$candidate_real" && test ! -L "$candidate_real" || continue
+            candidate_uid="$(/usr/bin/stat -f %u "$candidate_real")"
+            case "$candidate_uid" in 0|"$(id -u)") ;; *) continue;; esac
+            candidate_mode="$(/usr/bin/stat -f %Lp "$candidate_real")"
+            [[ "$candidate_mode" =~ ^[0-7]{3,4}$ ]] || continue
+            (( (8#$candidate_mode & 022) == 0 )) || continue
+            if "$candidate_real" -I -S -B -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 15)' 2>/dev/null; then task_python="$candidate_real"; break; fi
           done
           test -n "$task_python"
           task_python_root="$("$task_python" -I -S -B -c 'import os,sys; print(os.path.realpath(sys.base_prefix))')"
-          case "$task_node_root" in /|/Users|"$task_profile_dir") echo 'Unsafe Node root.' >&2; exit 1;; esac
-          case "$task_python_root" in /|/Users|"$task_profile_dir") echo 'Unsafe Python root.' >&2; exit 1;; esac
+          [[ "$task_node_root" =~ ^/Users/runner/hostedtoolcache/node/24[.][0-9]+[.][0-9]+/(arm64|x64)$ ]]
+          [[ "$task_python_root" =~ ^/opt/homebrew/Cellar/python@[0-9]+[.][0-9]+/[0-9]+[.][0-9]+[.][0-9]+/Frameworks/Python[.]framework/Versions/[0-9]+[.][0-9]+$ ]]
+          test "$task_node_real" = "$task_node_root/bin/node"
+          test -f "$task_node_real" && test ! -L "$task_node_real"
+          for task_tool_root in "$task_node_root" "$task_python_root" "$task_node_real"; do
+            test ! -L "$task_tool_root"
+            task_tool_uid="$(/usr/bin/stat -f %u "$task_tool_root")"
+            case "$task_tool_uid" in 0|"$(id -u)") ;; *) echo 'Unexpected toolchain owner.' >&2; exit 1;; esac
+            task_tool_mode="$(/usr/bin/stat -f %Lp "$task_tool_root")"
+            [[ "$task_tool_mode" =~ ^[0-7]{3,4}$ ]]
+            (( (8#$task_tool_mode & 022) == 0 ))
+          done
+          for task_tool_root in "$task_node_root" "$task_python_root"; do
+            test -d "$task_tool_root" && test "$(cd -P "$task_tool_root" && pwd -P)" = "$task_tool_root"
+          done
+          task_node="$task_node_real"
+          task_node_bin="$(dirname "$task_node_real")"
           task_path="$task_node_bin:$(dirname "$task_python"):$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:$DEVELOPER_DIR/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
           mkdir -p "$task_root/source" "$task_root/template" "$task_root/hooks" "$task_root/temp" "$task_root/npm-cache" "$task_root/swift-cache" "$task_root/swift-config" "$task_root/swift-security" "$task_root/clang-cache"
           chmod 700 "$task_root/temp"
@@ -403,11 +427,13 @@ jobs:
           test "$(/usr/bin/stat -f '%u:%Lp:%l' "$task_probe")" = "$(/usr/bin/id -u):600:1"
           git -C "$task_source" diff --quiet HEAD -- macos/Tests/AITaskMonitorTests/KimiIntegrationTests.swift macos/integrations .github/kimi-integration-isolation
           set +e
-          AITM_KIMI_ACCOUNTED=1 "AITM_KIMI_FOUNDATION_SUFFIX=$AITM_FOUNDATION_SUFFIX" \
-            "AITM_KIMI_RESULT_PROBE=$task_probe" "$AITM_TEST_NODE_BIN" \
+          AITM_KIMI_ACCOUNTED=1 AITM_KIMI_FOUNDATION_SUFFIX="$AITM_FOUNDATION_SUFFIX" \
+            AITM_KIMI_RESULT_PROBE="$task_probe" "$AITM_TEST_NODE_BIN" \
             "$task_source/.github/kimi-integration-isolation/controller.cjs" 2>&1 | tee "$task_control_parent/swift-test-kimi.log"
-          task_result=${PIPESTATUS[0]}
+          task_pipeline=("${PIPESTATUS[@]}")
           set -e
+          task_result=${task_pipeline[0]}
+          if test "${task_pipeline[1]}" != 0; then task_result=1; fi
           printf '%s\n' "$task_result" > "$task_control_parent/swift-test-kimi.exit"
           git -C "$task_source" diff --quiet HEAD -- macos/Tests/AITaskMonitorTests/KimiIntegrationTests.swift macos/integrations .github/kimi-integration-isolation
           test "$task_result" = 0
@@ -458,8 +484,10 @@ jobs:
             AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_feedback" \
             "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "$task_selectors" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" \
             2>&1 | tee "$task_common"
-          task_result=${PIPESTATUS[0]}
+          task_pipeline=("${PIPESTATUS[@]}")
           set -e
+          task_result=${task_pipeline[0]}
+          if test "${task_pipeline[1]}" != 0; then task_result=1; fi
           printf '%s\n' "$task_result" > "$task_control_parent/swift-test-common.exit"
           test "$task_result" = 0
       - name: Run V2 sender selectors in separate verified socket roots
@@ -486,11 +514,13 @@ jobs:
           done
           (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
           set +e
-          AITM_V2_RESULT_DIR="$task_control_parent" "AITM_V2_FOUNDATION_SUFFIX=$AITM_FOUNDATION_SUFFIX" \
+          AITM_V2_RESULT_DIR="$task_control_parent" AITM_V2_FOUNDATION_SUFFIX="$AITM_FOUNDATION_SUFFIX" \
             "$AITM_TEST_NODE_BIN" "$AITM_TEST_CONTROL_ROOT/v2-controller.cjs" \
             2>&1 | tee "$task_control_parent/swift-test-v2-controller.log"
-          task_result=${PIPESTATUS[0]}
+          task_pipeline=("${PIPESTATUS[@]}")
           set -e
+          task_result=${task_pipeline[0]}
+          if test "${task_pipeline[1]}" != 0; then task_result=1; fi
           printf '%s\n' "$task_result" > "$task_control_parent/swift-test-v2-controller.exit"
           (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
           test "$task_result" = 0
@@ -521,8 +551,10 @@ jobs:
           set +e
           "$AITM_TEST_NODE_BIN" "$task_report" report "$task_control_parent/swift-test-catalog.log" "$task_control_parent" \
             | tee "$task_control_parent/swift-test-report.json"
-          task_report_status=${PIPESTATUS[0]}
+          task_pipeline=("${PIPESTATUS[@]}")
           set -e
+          task_report_status=${task_pipeline[0]}
+          if test "${task_pipeline[1]}" != 0; then task_report_status=1; fi
           {
             echo '### macOS XCTest accounting'
             echo '```json'
