@@ -1,0 +1,39 @@
+name: Cancel obsolete failed Mac run
+on:
+  push:
+    branches: ['codex/cancel-obsolete-failed-macos-ci-20261211']
+permissions:
+  contents: read
+  actions: write
+jobs:
+  cancel-obsolete-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify identity and prior failure before cancellation
+        env:
+          GH_ACTION_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_header="$(mktemp "$RUNNER_TEMP/aitm-gh-header.XXXXXXXX")"
+          task_response="$(mktemp "$RUNNER_TEMP/aitm-gh-response.XXXXXXXX")"
+          trap 'rm -f -- "$task_header" "$task_response"' EXIT
+          chmod 600 "$task_header" "$task_response"
+          printf 'Authorization: Bearer %s\nAccept: application/vnd.github+json\n' "$GH_ACTION_TOKEN" > "$task_header"
+          task_id=48682492171
+          task_url="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$task_id"
+          curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_url" --output "$task_response"
+          jq -e --arg repo "$GITHUB_REPOSITORY" \
+            '.head_repository.full_name == $repo and .head_sha == "30ef95cd0496835c092a829b1f4432bdaca11a0f" and .head_branch == "macos" and .event == "push"' \
+            "$task_response" >/dev/null
+          task_status="$(jq -r '.status' "$task_response")"
+          if [[ "$task_status" != in_progress ]]; then
+            printf 'Run %s is %s; left unchanged.\n' "$task_id" "$task_status"
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_url/jobs?per_page=100" --output "$task_response"
+          jq -e '[.jobs[].steps[]? | select(.name == "Verify offline Codex discovery" and .conclusion == "failure")] | length > 0' \
+            "$task_response" >/dev/null
+          curl --fail --silent --show-error --max-time 30 --request POST --header "@$task_header" "$task_url/cancel" --output /dev/null
+          printf 'Cancellation accepted for obsolete run %s after its discovery test failed.\n' "$task_id"
