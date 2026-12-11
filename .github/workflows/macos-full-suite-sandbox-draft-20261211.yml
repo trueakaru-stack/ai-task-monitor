@@ -385,6 +385,9 @@ jobs:
           test -x "$AITM_TEST_BIN/AITaskMonitor"
           task_layout="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-layout-XXXXXXXX")"
           task_feedback="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-feedback-XXXXXXXX")"
+          task_claude_profile="$AITM_TEST_TASK_ROOT/temp/claude-channel-profile"
+          test ! -e "$task_claude_profile" && test ! -L "$task_claude_profile"
+          /bin/mkdir -m 700 "$task_claude_profile"
           set +e
           AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
             "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
