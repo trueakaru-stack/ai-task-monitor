@@ -9,7 +9,7 @@ final class CodexColdCompressedIndependentTests: XCTestCase {
     private let revision = "019127f4-35ae-7c73-9e72-a10987654321"
 
     private func withRoot(_ body: (URL) throws -> Void) throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-cold-" + UUID().uuidString, isDirectory: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-cold-")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("sessions"), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try body(root)
@@ -41,7 +41,7 @@ final class CodexColdCompressedIndependentTests: XCTestCase {
         let event: [String: Any] = ["timestamp": stamp, "type": "event_msg", "payload": ["type": "task_started", "turn_id": "synthetic"]]
         var bytes = try JSONSerialization.data(withJSONObject: event)
         bytes.append(0x0a)
-        try bytes.write(to: url, options: .atomic)
+        try codexAtomicFixtureWrite(bytes, to: url)
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(2)], ofItemAtPath: url.path)
     }
 
