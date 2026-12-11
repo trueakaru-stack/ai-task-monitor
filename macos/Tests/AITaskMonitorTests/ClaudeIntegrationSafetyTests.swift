@@ -6,9 +6,7 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
     private let executable = "/tmp/AI user's $(sample)/AI Task Monitor"
 
     func testProfileAloneDoesNotProveClaudeInstallation() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-install-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try codexSyntheticDirectory(prefix: "aitm-install-")
         XCTAssertEqual(ClaudeIntegration.installationState(home: home, searchPath: "", includeStandardPaths: false, desktopAppDetected: false), .notFound)
         XCTAssertEqual(ClaudeIntegration.installationState(home: home, searchPath: "", includeStandardPaths: false, desktopAppDetected: true), .unconfirmed)
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
@@ -35,7 +33,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
             throw XCTSkip("Set AITM_CLAUDE_TEST_EXECUTABLE to the built monitor executable for the end-to-end fixture")
         }
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let binaryDirectory = directory.appendingPathComponent("AI user's $(synthetic)", isDirectory: true)
         try FileManager.default.createDirectory(at: binaryDirectory, withIntermediateDirectories: true)
         let copiedBinary = binaryDirectory.appendingPathComponent("AI Task Monitor")
@@ -52,8 +49,30 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", command]
-            process.environment = ["CFFIXED_USER_HOME": directory.path, "PATH": "/usr/bin:/bin",
-                                   "AI_TASK_MONITOR_SUPPORT_DIR": support.path, "AI_TASK_MONITOR_AUDIT": "1"]
+            var childEnvironment = ["CFFIXED_USER_HOME": directory.path, "PATH": "/usr/bin:/bin",
+                                    "AI_TASK_MONITOR_SUPPORT_DIR": support.path, "AI_TASK_MONITOR_AUDIT": "1"]
+            let parentEnvironment = ProcessInfo.processInfo.environment
+            if parentEnvironment["AITM_MACOS_TEST_SANDBOX"] == "1" {
+                let temp = try XCTUnwrap(parentEnvironment["AITM_SYNTHETIC_TEST_ROOT"])
+                let suffix = try XCTUnwrap(parentEnvironment["DIRHELPER_USER_DIR_SUFFIX"])
+                let root = URL(fileURLWithPath: temp, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+                guard parentEnvironment["TMPDIR"] == temp,
+                      parentEnvironment["AITM_CLAUDE_SOCKET_TEST_ROOT"] == temp,
+                      parentEnvironment["GITHUB_ACTIONS"] == "true",
+                      parentEnvironment["RUNNER_ENVIRONMENT"] == "github-hosted",
+                      parentEnvironment["RUNNER_OS"] == "macOS",
+                      directory.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent() == root,
+                      suffix.range(of: #"^aitm-ci-[A-Fa-f0-9-]{36}$"#, options: .regularExpression) != nil else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+                childEnvironment["TMPDIR"] = temp
+                childEnvironment["DIRHELPER_USER_DIR_SUFFIX"] = suffix
+                for key in ["AITM_MACOS_TEST_SANDBOX", "AITM_SYNTHETIC_TEST_ROOT", "AITM_CLAUDE_SOCKET_TEST_ROOT",
+                            "AITM_CI_DENIED_FILE", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "RUNNER_OS"] {
+                    childEnvironment[key] = try XCTUnwrap(parentEnvironment[key])
+                }
+            }
+            process.environment = childEnvironment
             let input = Pipe(), output = Pipe(), errors = Pipe()
             process.standardInput = input
             process.standardOutput = output
@@ -101,7 +120,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testOldTenEventsArePartialUntilStopFailureAndSessionStartAreAdded() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
         try ClaudeIntegration.setConnected(true, settingsURL: settings, executable: executable)
@@ -142,7 +160,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testExistingElevenEventsBecomeCompleteAfterSessionStartIsAdded() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
         try ClaudeIntegration.setConnected(true, settingsURL: settings, executable: executable)
@@ -165,7 +182,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testConnectAndDisconnectPreserveUnrelatedSettingsAndPermissions() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let other: [String: Any] = ["type": "command", "command": "/usr/bin/other-tool"]
         let root: [String: Any] = [
@@ -217,7 +233,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testUnsupportedHooksAreNotOverwritten() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let cases: [[String: Any]] = [
             ["hooks": "unexpected"],
@@ -237,7 +252,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testRemovingLastOwnedCommandNeverDiscardsGroupMetadata() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let executable = "/synthetic/AI Task Monitor"
         let owned: [String: Any] = ["type": "command", "command": "\"\(executable)\" --claude-hook", "timeout": 10]
@@ -257,7 +271,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testRemovingOwnedCommandFromSharedGroupPreservesOtherFieldsAndHooks() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let executable = "/synthetic/AI Task Monitor"
         let owned: [String: Any] = ["type": "command", "command": "\"\(executable)\" --claude-hook", "timeout": 10]
@@ -277,7 +290,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testPrecisionOutsideHooksAndEscapedHooksKeyArePreservedExactly() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let number = "0.12345678901234567890123456789"
         let original = Data("{\"unrelated\":{\"threshold\":\(number)},\"\\u0068ooks\":{}}".utf8)
@@ -294,7 +306,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testUncertainNumberInsideForeignHooksIsRejectedWithoutWrite() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let original = Data("{\"hooks\":{\"Notification\":[{\"precision\":0.12345678901234567890123456789,\"hooks\":[{\"type\":\"command\",\"command\":\"/synthetic/v1.2\"}]}]}}".utf8)
         try original.write(to: settings)
@@ -305,7 +316,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testConcurrentSettingsChangeIsNotOverwritten() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let settings = directory.appendingPathComponent("settings.json")
         let original = Data("{\"example\":\"before\"}".utf8)
         let concurrent = Data("{\"example\":\"changed elsewhere\"}".utf8)
@@ -319,7 +329,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testSettingsSymbolicLinksAndBackupContentsArePreserved() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         for kind in ["absolute", "relative", "chain"] {
             let profile = directory.appendingPathComponent(kind, isDirectory: true)
             try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
@@ -363,7 +372,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testRetargetedSettingsLinkIsNotOverwrittenEvenWhenBytesMatch() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let first = directory.appendingPathComponent("first.json")
         let second = directory.appendingPathComponent("second.json")
         let settings = directory.appendingPathComponent("settings.json")
@@ -383,7 +391,6 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testBrokenAndCyclicSettingsLinksAreLeftUnchanged() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         for kind in ["dangling", "cycle"] {
             let profile = directory.appendingPathComponent(kind, isDirectory: true)
             try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
@@ -404,16 +411,14 @@ final class ClaudeIntegrationSafetyTests: XCTestCase {
 
     func testDisconnectMissingSettingsDoesNotCreateDirectory() throws {
         let directory = try temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let missing = directory.appendingPathComponent("not-created", isDirectory: true)
         try ClaudeIntegration.setConnected(false, settingsURL: missing.appendingPathComponent("settings.json"), executable: executable)
         XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
     }
 
     private func temporaryDirectory() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
+        // The disposable runner owns cleanup; fixture paths can be replaced.
+        try codexSyntheticDirectory(prefix: "aitm-claude-safety-")
     }
 
     private func readObject(_ url: URL) throws -> [String: Any] {
