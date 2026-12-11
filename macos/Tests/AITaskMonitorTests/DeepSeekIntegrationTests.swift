@@ -68,7 +68,7 @@ final class DeepSeekIntegrationTests: XCTestCase {
         let taskRoot = temp.deletingLastPathComponent()
         let rootName = taskRoot.lastPathComponent
         guard temp.lastPathComponent == "temp",
-              rootName.range(of: #"^aitm-macos-tests\.[A-Za-z0-9]{8}$"#, options: .regularExpression) != nil,
+              rootName.range(of: #"^aitm-(macos|card)-tests\.[A-Za-z0-9]{8}$"#, options: .regularExpression) != nil,
               marker.lastPathComponent.range(of: #"^aitm-profile-deny\.[A-Za-z0-9]{8}$"#, options: .regularExpression) != nil,
               marker.deletingLastPathComponent().path == taskRoot.deletingLastPathComponent().path,
               temp.resolvingSymlinksInPath().path == temp.path,
