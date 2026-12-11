@@ -397,6 +397,7 @@ jobs:
           task_result=${PIPESTATUS[0]}
           set -e
           printf '%s\n' "$task_result" > "$task_control_parent/swift-test-common.exit"
+          test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
           test "$task_result" = 0
       - name: Run production sender selector 1 in its own verified socket sandbox
         if: ${{ success() }}
