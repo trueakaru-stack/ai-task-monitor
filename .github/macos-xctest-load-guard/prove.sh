@@ -25,6 +25,11 @@ test "$(git hash-object macos/Package.swift)" = 144202dfc5f413e896867b219af2e0c3
 test -f "$task_guard" && test ! -L "$task_guard"
 task_marker_stat="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/stat -f '%u:%Lp:%l' "$AITM_TEST_DENIED_FILE")"
 test "$task_marker_stat" = "$(/usr/bin/id -u):600:1"
+task_native="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swift" -e 'import Foundation; print(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path)')"
+case "$task_native" in /*) ;; *) echo 'Foundation temp is not absolute.' >&2; exit 1;; esac
+test "$task_native" != / && test -d "$task_native" && test ! -L "$task_native"
+task_suffix="aitm-ci-$(/usr/bin/uuidgen)"
+test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
 
 # Build only the synthetic XCTest target with the test-only object.  The real
 # release configuration and Package.swift stay unchanged.
@@ -35,9 +40,11 @@ cd "$task_root/source/macos"
 task_swift_flags=(--cache-path "$task_root/swift-cache" --config-path "$task_root/swift-config" --security-path "$task_root/swift-security")
 # macOS refuses SwiftPM's nested sandbox; the already-verified outer offline
 # sandbox remains in force for this build and all of its subprocesses.
-AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swift" build --disable-sandbox --build-tests \
+AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
+  "$task_swift" build --disable-sandbox --build-tests \
   "${task_swift_flags[@]}" -Xlinker "$task_object"
-task_bin="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swift" build --disable-sandbox --show-bin-path "${task_swift_flags[@]}")"
+task_bin="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
+  "$task_swift" build --disable-sandbox --show-bin-path "${task_swift_flags[@]}")"
 task_built_bundle="$task_bin/AITaskMonitorPackageTests.xctest"
 test -d "$task_built_bundle" && test ! -L "$task_built_bundle"
 
@@ -102,9 +109,10 @@ has_preflight_symbol() {
 }
 verify_test_executable() {
   local actual
+  local expected="${2:-$task_binary_digest}"
   test -f "$1" && test ! -L "$1" || return 1
   actual="$(/usr/bin/shasum -a 256 "$1")"
-  test "${actual%% *}" = "$task_binary_digest" || return 1
+  test "${actual%% *}" = "$expected" || return 1
   has_preflight_symbol "$1"
 }
 verify_test_executable "$task_test_exec"
@@ -113,17 +121,17 @@ if test -f "$task_bin/AITaskMonitor" && has_preflight_symbol "$task_bin/AITaskMo
 else
   echo 'The synthetic app binary does not expose the guard symbol.'
 fi
-if has_preflight_symbol /usr/bin/true; then echo 'Missing-constructor check failed.' >&2; exit 1; fi
+/bin/cp /usr/bin/true "$task_root/temp/no-guard-exec"
+task_no_guard_digest="$(/usr/bin/shasum -a 256 "$task_root/temp/no-guard-exec")"
+task_no_guard_digest="${task_no_guard_digest%% *}"
+if verify_test_executable "$task_root/temp/no-guard-exec" "$task_no_guard_digest"; then
+  echo 'Missing-constructor check failed.' >&2; exit 1
+fi
 /bin/cp "$task_test_exec" "$task_root/temp/tampered-test-exec"
 printf x >> "$task_root/temp/tampered-test-exec"
 if verify_test_executable "$task_root/temp/tampered-test-exec"; then echo 'Modified-bundle check failed.' >&2; exit 1; fi
 echo 'Verified the constructor in an immutable test bundle; missing or modified binaries are rejected.'
 
-task_native="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swift" -e 'import Foundation; print(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path)')"
-case "$task_native" in /*) ;; *) echo 'Foundation temp is not absolute.' >&2; exit 1;; esac
-test "$task_native" != / && test -d "$task_native" && test ! -L "$task_native"
-task_suffix="aitm-ci-$(/usr/bin/uuidgen)"
-test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
 task_selector='AITaskMonitorTests.DeepSeekIntegrationTests/testScopeValidation'
 
 assert_boundary() {
