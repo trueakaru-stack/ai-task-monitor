@@ -13,8 +13,7 @@ final class HermesIntegrationTests: XCTestCase {
             throw XCTSkip("Hermes Python fixture with YAML support is unavailable")
         }
         let manager = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-hermes-pinned-" + UUID().uuidString, isDirectory: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-hermes-pinned-")
         defer { try? manager.removeItem(at: root) }
         let home = root.appendingPathComponent("home", isDirectory: true)
         let project = root.appendingPathComponent("project", isDirectory: true)
@@ -67,8 +66,7 @@ final class HermesIntegrationTests: XCTestCase {
 
     func testDiscoveryUsesOnlyTheSelectedInstallationAndCommittedEnvironment() throws {
         let manager = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-hermes-discover-" + UUID().uuidString, isDirectory: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-hermes-discover-")
         defer { try? manager.removeItem(at: root) }
         let home = root.appendingPathComponent("home", isDirectory: true)
         let hermes = home.appendingPathComponent(".hermes", isDirectory: true)
@@ -137,9 +135,9 @@ final class HermesIntegrationTests: XCTestCase {
 
     func testManualCommandPreservesQuotedPathsInTheShell() throws {
         let manager = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-hermes-O'Brien $(echo nope)-" + UUID().uuidString, isDirectory: true)
-        defer { try? manager.removeItem(at: root) }
+        let container = try codexSyntheticDirectory(prefix: "aitm-hermes-quote-")
+        defer { try? manager.removeItem(at: container) }
+        let root = container.appendingPathComponent("O'Brien $(echo nope)", isDirectory: true)
         let assets = root.appendingPathComponent("monitor's files", isDirectory: true)
         try manager.createDirectory(at: assets, withIntermediateDirectories: true)
         let launcher = assets.appendingPathComponent("hermes-manager.py")
@@ -155,6 +153,7 @@ final class HermesIntegrationTests: XCTestCase {
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", command]
+        process.environment = ["PATH": "/usr/bin:/bin"]
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
@@ -171,8 +170,7 @@ final class HermesIntegrationTests: XCTestCase {
         let python = URL(fileURLWithPath: "/usr/bin/python3")
         guard FileManager.default.isExecutableFile(atPath: python.path) else { throw XCTSkip("Python fixture is unavailable") }
         let manager = FileManager.default
-        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
-            .appendingPathComponent("aitm-hermes-bridge-" + UUID().uuidString, isDirectory: true)
+        let root = try codexSyntheticDirectory(prefix: "aitm-hermes-bridge-")
         defer { try? manager.removeItem(at: root) }
         let home = root.appendingPathComponent("home", isDirectory: true)
         let project = root.appendingPathComponent("project", isDirectory: true)
