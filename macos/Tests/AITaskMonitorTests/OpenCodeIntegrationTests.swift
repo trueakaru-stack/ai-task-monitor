@@ -18,8 +18,7 @@ final class OpenCodeIntegrationTests: XCTestCase {
     }
 
     func testInstallRemoveAndPreserveUnrelatedFiles() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-opencode-" + UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: home) }
+        let home = try OpenCodeHostedFixture.makeDirectory()
         let plugins = home.appendingPathComponent(".config/opencode/plugins", isDirectory: true)
         try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true)
         let unrelated = plugins.appendingPathComponent("another-plugin.js")
@@ -51,8 +50,7 @@ final class OpenCodeIntegrationTests: XCTestCase {
     }
 
     func testSymlinkIsNotFollowed() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("aitm-opencode-" + UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = try OpenCodeHostedFixture.makeDirectory()
         let home = root.appendingPathComponent("home", isDirectory: true)
         let destination = root.appendingPathComponent("target", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
