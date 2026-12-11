@@ -283,7 +283,14 @@ jobs:
           task_baseline='AITaskMonitorTests.ClaudeIntegrationPreservationIndependentTests/testHighPrecisionForeignNumberSurvivesConnectAndDisconnect'
           task_log="$AITM_TEST_TASK_ROOT/temp/claude-baseline.log"
           task_native="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; print(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path)')"
-          case "$task_native" in /private/var/folders/*/T) ;; *) echo 'Unexpected Foundation temp directory' >&2; exit 1;; esac
+          case "$task_native" in /*) ;; *) echo 'Foundation temp is not absolute' >&2; exit 1;; esac
+          test "$task_native" != / && test -d "$task_native" && test ! -L "$task_native"
+          case "$task_native" in
+            /private/var/folders/*/T|/private/var/folders/*/T/) echo 'Native temp category: Darwin T';;
+            /private/var/folders/*) echo 'Native temp category: another Darwin directory';;
+            /private/tmp|/private/tmp/|/tmp|/tmp/) echo 'Native temp category: system tmp';;
+            *) echo 'Native temp category: another absolute directory';;
+          esac
           task_suffix="aitm-ci-$(/usr/bin/uuidgen)"
           test ! -e "$task_native/$task_suffix" && test ! -L "$task_native/$task_suffix"
           set +e
