@@ -22,8 +22,7 @@ final class DeepSeekIntegrationTests: XCTestCase {
 
     func testDiscoversOnlyAnExistingLocalPackageAndAbsoluteHome() throws {
         let manager = FileManager.default
-        let root = manager.temporaryDirectory.appendingPathComponent("aitm-discovery-" + UUID().uuidString, isDirectory: true)
-        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        let root = try codexSyntheticDirectory(prefix: "aitm-discovery-")
         defer { try? manager.removeItem(at: root) }
         let bin = root.appendingPathComponent("bin", isDirectory: true)
         let assets = root.appendingPathComponent("assets", isDirectory: true)
