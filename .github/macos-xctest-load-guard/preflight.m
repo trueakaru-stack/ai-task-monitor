@@ -4,6 +4,7 @@
 #import <errno.h>
 #import <fcntl.h>
 #import <limits.h>
+#import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/stat.h>
@@ -18,6 +19,16 @@ static void refuse(void) {
 static int has_value(const char *key, const char *value) {
     const char *actual = getenv(key);
     return actual && strcmp(actual, value) == 0;
+}
+
+static int random_component(const char *value, const char *prefix) {
+    size_t prefix_len = strlen(prefix);
+    if (strncmp(value, prefix, prefix_len) || strlen(value + prefix_len) != 8) return 0;
+    for (const unsigned char *p = (const unsigned char *)value + prefix_len; *p; ++p) {
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'Z') ||
+              (*p >= 'a' && *p <= 'z'))) return 0;
+    }
+    return 1;
 }
 
 __attribute__((constructor, used, visibility("default")))
@@ -36,12 +47,24 @@ void aitm_xctest_preflight(void) {
         const char *suffix = getenv("DIRHELPER_USER_DIR_SUFFIX");
         if (!root || !tmp || !denied || !suffix || !*suffix || strcmp(root, tmp)) refuse();
 
+        char runner_temp[PATH_MAX], marker_prefix[PATH_MAX];
+        if (!realpath("/Users/runner/work/_temp", runner_temp)) refuse();
+        int marker_length = snprintf(marker_prefix, sizeof(marker_prefix), "%s/aitm-profile-deny.", runner_temp);
+        if (marker_length < 0 || marker_length >= (int)sizeof(marker_prefix) ||
+            !random_component(denied, marker_prefix)) refuse();
+        struct stat marker;
+        if (lstat(denied, &marker) != 0 || !S_ISREG(marker.st_mode) ||
+            marker.st_uid != geteuid() || marker.st_nlink != 1 || (marker.st_mode & 0777) != 0600) refuse();
         int probe = open(denied, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (probe >= 0) { close(probe); refuse(); }
+        if (errno != EACCES && errno != EPERM) refuse();
+        probe = open(denied, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
         if (probe >= 0) { close(probe); refuse(); }
         if (errno != EACCES && errno != EPERM) refuse();
 
         struct stat before, descriptor, after;
-        if (lstat(root, &before) != 0 || !S_ISDIR(before.st_mode) || before.st_uid != geteuid()) refuse();
+        if (lstat(root, &before) != 0 || !S_ISDIR(before.st_mode) || before.st_uid != geteuid() ||
+            (before.st_mode & 0777) != 0700) refuse();
         int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
         if (root_fd < 0 || fstat(root_fd, &descriptor) != 0 ||
             descriptor.st_dev != before.st_dev || descriptor.st_ino != before.st_ino) refuse();
@@ -50,10 +73,13 @@ void aitm_xctest_preflight(void) {
         if (!realpath(root, resolved) || strcmp(root, resolved)) refuse();
         NSString *path = [NSString stringWithUTF8String:resolved];
         NSString *container = [path stringByDeletingLastPathComponent];
-        NSString *runnerTemp = [@"/Users/runner/work/_temp" stringByResolvingSymlinksInPath];
+        NSString *runnerTemp = [NSString stringWithUTF8String:runner_temp];
         if (![path.lastPathComponent isEqualToString:@"temp"] ||
-            ![container.lastPathComponent hasPrefix:@"aitm-card-tests."] ||
+            !random_component([container.lastPathComponent UTF8String], "aitm-card-tests.") ||
             ![[container stringByDeletingLastPathComponent] isEqualToString:runnerTemp]) refuse();
+        struct stat parent;
+        if (lstat([container fileSystemRepresentation], &parent) != 0 || !S_ISDIR(parent.st_mode) ||
+            parent.st_uid != geteuid() || (parent.st_mode & 0777) != 0700) refuse();
 
         NSString *foundation = [[[[[NSFileManager defaultManager] temporaryDirectory] path]
                                     stringByResolvingSymlinksInPath] stringByStandardizingPath];

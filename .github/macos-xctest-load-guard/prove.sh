@@ -21,6 +21,8 @@ git diff --quiet HEAD -- .github/macos-xctest-load-guard macos
 test -z "$(git ls-files --others --exclude-standard -- .github/macos-xctest-load-guard macos)"
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test -f "$task_guard" && test ! -L "$task_guard"
+task_marker_stat="$(AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/stat -f '%u:%Lp:%l' "$AITM_TEST_DENIED_FILE")"
+test "$task_marker_stat" = "$(/usr/bin/id -u):600:1"
 
 # Build only the synthetic XCTest target with the test-only object.  The real
 # release configuration and Package.swift stay unchanged.
@@ -92,7 +94,7 @@ test -f "$task_test_exec" && test ! -L "$task_test_exec"
 task_binary_digest="$(/usr/bin/shasum -a 256 "$task_test_exec")"
 task_binary_digest="${task_binary_digest%% *}"
 has_preflight_symbol() {
-  /usr/bin/nm -g "$1" 2>/dev/null | /usr/bin/grep -Eq '[[:space:]]_aitm_xctest_preflight$'
+  /usr/bin/nm -g "$1" 2>/dev/null | /usr/bin/grep -E '[[:space:]]_aitm_xctest_preflight$' >/dev/null
 }
 verify_test_executable() {
   local actual
@@ -102,6 +104,11 @@ verify_test_executable() {
   has_preflight_symbol "$1"
 }
 verify_test_executable "$task_test_exec"
+if test -f "$task_bin/AITaskMonitor" && has_preflight_symbol "$task_bin/AITaskMonitor"; then
+  echo 'The synthetic app binary also contains the guard; it must not be treated as a release artifact.'
+else
+  echo 'The synthetic app binary does not expose the guard symbol.'
+fi
 if has_preflight_symbol /usr/bin/true; then echo 'Missing-constructor check failed.' >&2; exit 1; fi
 /bin/cp "$task_test_exec" "$task_root/temp/tampered-test-exec"
 printf x >> "$task_root/temp/tampered-test-exec"
