@@ -24,19 +24,25 @@ const parsedResultLine = /Test Case '-\[([^\s\]]+) ([^\s\]]+)\]' (passed|failed|
 const startedLine = /Test Case '-\[([^\s\]]+) ([^\s\]]+)\]' started\b/;
 
 function parseResults(content) {
-  const matches = [], started = [], unparsed = [];
+  const matches = [], started = [], events = [], unparsed = [];
   for (const line of content.split(/\r?\n/)) {
     if (!testCaseLine.test(line)) continue;
     if ((line.match(/Test Case\b/g) || []).length !== 1) { unparsed.push(line); continue; }
     const match = line.match(parsedResultLine);
-    if (match) matches.push({ selector: `${match[1]}/${match[2]}`, status: match[3] });
+    if (match) {
+      const item = { selector: `${match[1]}/${match[2]}`, status: match[3] };
+      matches.push(item); events.push({ ...item, kind: 'result' });
+    }
     else {
       const start = line.match(startedLine);
-      if (start) started.push(`${start[1]}/${start[2]}`);
+      if (start) {
+        const selector = `${start[1]}/${start[2]}`;
+        started.push(selector); events.push({ selector, kind: 'start' });
+      }
       else unparsed.push(line);
     }
   }
-  return { matches, started, unparsed };
+  return { matches, started, events, unparsed };
 }
 
 export function parseCatalog(text) {
@@ -95,6 +101,51 @@ export function partition(selectors) {
   return { ordinary, separate: [...specialSelectors] };
 }
 
+export function makeShards(selectors) {
+  const groups = new Map();
+  for (const selector of partition(selectors).ordinary) {
+    const type = selector.split('/')[0];
+    if (!groups.has(type)) groups.set(type, []);
+    groups.get(type).push(selector);
+  }
+  return [...groups].map(([type, tests]) => ({ type, tests }));
+}
+
+function inspectShards(content, expectedShards) {
+  const expected = new Map(expectedShards.map((item) => [item.type, new Set(item.tests)]));
+  const observed = new Set(), failures = [];
+  let current = null;
+  for (const line of content.split(/\r?\n/)) {
+    const begin = line.match(/^AITM_ORDINARY_BEGIN (AITaskMonitorTests\.[A-Za-z_][A-Za-z0-9_]*)$/);
+    const end = line.match(/^AITM_ORDINARY_END (AITaskMonitorTests\.[A-Za-z_][A-Za-z0-9_]*) ([0-9]+)$/);
+    if (begin) {
+      if (current || !expected.has(begin[1]) || observed.has(begin[1])) failures.push(`invalid start: ${begin[1]}`);
+      current = { type: begin[1], lines: [] };
+      observed.add(begin[1]);
+    } else if (end) {
+      if (!current || current.type !== end[1]) { failures.push(`invalid end: ${end[1]}`); current = null; continue; }
+      const text = current.lines.join('\n');
+      const markers = [...text.matchAll(/^AITM_XCTEST_PREFLIGHT_OK\r?$/gm)];
+      const firstTest = text.search(/Test Case .* started\b/);
+      if (end[2] !== '0' || markers.length !== 1 || firstTest < 0 || markers[0].index > firstTest) {
+        failures.push(`failed shard: ${end[1]}`);
+      }
+      const allowed = expected.get(end[1]);
+      if (!allowed || parseResults(text).events.some((event) => !allowed.has(event.selector))) {
+        failures.push(`misplaced selector in shard: ${end[1]}`);
+      }
+      current = null;
+    } else if (line.startsWith('AITM_ORDINARY_')) failures.push('unrecognized shard marker');
+    else if (current) current.lines.push(line);
+    else if (line.startsWith('AITM_ORDINARY_') || line.includes('Test Case ') || line === 'AITM_XCTEST_PREFLIGHT_OK') {
+      failures.push('test output outside a shard');
+    }
+  }
+  if (current) failures.push(`unfinished shard: ${current.type}`);
+  for (const type of expected.keys()) if (!observed.has(type)) failures.push(`missing shard: ${type}`);
+  return failures;
+}
+
 export function summarize(selectors, logs) {
   const expected = new Set(selectors);
   const observations = new Map();
@@ -133,7 +184,7 @@ export function summarizeBatches(selectors, batches, controllerExit) {
   for (const [name, selectors] of Object.entries(specialBatches)) {
     for (const selector of [selectors].flat()) expected.set(selector, name);
   }
-  const missingBatches = [], failedBatches = [], misplaced = [], preflightFailures = [];
+  const missingBatches = [], failedBatches = [], misplaced = [], preflightFailures = [], sequenceFailures = [];
   const misplacedKeys = new Set();
   const extraBatches = Object.keys(batches).filter((name) => !names.includes(name));
   const logs = [];
@@ -146,10 +197,27 @@ export function summarizeBatches(selectors, batches, controllerExit) {
     }
     logs.push(batch.log);
     if (batch.exit.trim() !== '0') failedBatches.push(name);
-    const markers = [...batch.log.matchAll(/^AITM_XCTEST_PREFLIGHT_OK\r?$/gm)];
-    const firstTest = batch.log.search(/Test Case .* started\b/);
-    if (markers.length !== 1 || firstTest < 0 || markers[0].index > firstTest) preflightFailures.push(name);
+    if (name === 'common' && batch.log.includes('AITM_ORDINARY_BEGIN ')) {
+      preflightFailures.push(...inspectShards(batch.log, makeShards(selectors)));
+    } else {
+      const markers = [...batch.log.matchAll(/^AITM_XCTEST_PREFLIGHT_OK\r?$/gm)];
+      const firstTest = batch.log.search(/Test Case .* started\b/);
+      if (markers.length !== 1 || firstTest < 0 || markers[0].index > firstTest) preflightFailures.push(name);
+    }
     const parsed = parseResults(batch.log);
+    const states = new Map();
+    for (const event of parsed.events) {
+      if (expected.get(event.selector) !== name) continue;
+      const state = states.get(event.selector) || { starts: 0, results: 0, invalidOrder: false };
+      if (event.kind === 'start') { if (state.results) state.invalidOrder = true; state.starts += 1; }
+      else { if (state.starts !== 1) state.invalidOrder = true; state.results += 1; }
+      states.set(event.selector, state);
+    }
+    for (const [selector, owner] of expected) {
+      if (owner !== name) continue;
+      const state = states.get(selector);
+      if (!state || state.starts !== 1 || state.results !== 1 || state.invalidOrder) sequenceFailures.push(selector);
+    }
     for (const selector of [...parsed.started, ...parsed.matches.map((item) => item.selector)]) {
       if (expected.has(selector) && expected.get(selector) !== name) {
         const key = `${name}\0${selector}`;
@@ -162,9 +230,10 @@ export function summarizeBatches(selectors, batches, controllerExit) {
   }
   const result = summarize(selectors, logs);
   const controllerFailed = typeof controllerExit !== 'string' || controllerExit.trim() !== '0';
-  return { ...result, missingBatches, failedBatches, misplaced, extraBatches, preflightFailures, controllerFailed,
+  return { ...result, missingBatches, failedBatches, misplaced, extraBatches, preflightFailures, sequenceFailures, controllerFailed,
     complete: result.complete && missingBatches.length === 0 && failedBatches.length === 0 &&
-      misplaced.length === 0 && extraBatches.length === 0 && preflightFailures.length === 0 && !controllerFailed };
+      misplaced.length === 0 && extraBatches.length === 0 && preflightFailures.length === 0 &&
+      sequenceFailures.length === 0 && !controllerFailed };
 }
 
 function readHostResult(path) {
@@ -192,8 +261,8 @@ function readHostResult(path) {
 
 function main(args) {
   const [mode, catalogPath, ...logPaths] = args;
-  if (!catalogPath || !['discovery', 'ordinary', 'report'].includes(mode)) {
-    throw new Error('Usage: node catalog-and-report.mjs discovery JSON | ordinary CATALOG | report CATALOG RESULTS_DIR');
+  if (!catalogPath || !['discovery', 'ordinary', 'shards', 'report'].includes(mode)) {
+    throw new Error('Usage: node catalog-and-report.mjs discovery JSON | ordinary CATALOG | shards CATALOG | report CATALOG RESULTS_DIR');
   }
   if (mode === 'discovery') {
     if (logPaths.length !== 0) throw new Error('Unexpected discovery arguments.');
@@ -204,6 +273,11 @@ function main(args) {
   if (mode === 'ordinary') {
     if (logPaths.length !== 0) throw new Error('Unexpected ordinary-selection arguments.');
     process.stdout.write(`${partition(catalog).ordinary.join(',')}\n`);
+    return;
+  }
+  if (mode === 'shards') {
+    if (logPaths.length !== 0) throw new Error('Unexpected shard-selection arguments.');
+    process.stdout.write(makeShards(catalog).map(({ type, tests }) => `${type}\t${tests.join(',')}`).join('\n') + '\n');
     return;
   }
   if (logPaths.length !== 1) throw new Error('Report requires the host-owned results directory.');

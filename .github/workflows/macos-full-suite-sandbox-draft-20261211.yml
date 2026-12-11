@@ -152,11 +152,12 @@ jobs:
           chmod 700 "$task_stage/run-isolated"
           git -C "$task_root/source" diff --quiet HEAD -- .github/macos-full-suite .github/socket-production-probe
           /usr/bin/install -m 0400 "$task_root/source/.github/macos-full-suite/catalog-and-report.mjs" "$task_stage/catalog-and-report.mjs"
+          /usr/bin/install -m 0400 "$task_root/source/.github/macos-full-suite/run-shard.cjs" "$task_stage/run-shard.cjs"
           /usr/bin/install -m 0400 "$task_root/source/.github/macos-full-suite/host-results.cjs" "$task_stage/host-results.cjs"
           /usr/bin/install -m 0400 "$task_root/source/.github/socket-production-probe/controller.cjs" "$task_stage/v2-controller.cjs"
           /usr/bin/install -m 0400 "$task_root/source/.github/socket-production-probe/negative.cjs" "$task_stage/v2-negative.cjs"
           printf 'synthetic-control-probe\n' > "$task_stage/synthetic-control-probe"
-          (cd "$task_stage" && /usr/bin/shasum -a 256 profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs host-results.cjs v2-controller.cjs v2-negative.cjs > controls.sha256)
+          (cd "$task_stage" && /usr/bin/shasum -a 256 profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs v2-controller.cjs v2-negative.cjs > controls.sha256)
           task_image="$task_control_parent/controls.dmg"
           /usr/bin/hdiutil makehybrid -hfs -hfs-volume-name 'AITM CI Control' -o "$task_image" "$task_stage"
           test -f "$task_image" && test ! -L "$task_image"
@@ -200,7 +201,7 @@ jobs:
           fi
           grep -Eiq 'read-only file system' "$task_control_parent/readonly.log"
           test ! -e "$task_control/.readonly-probe"
-          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs host-results.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
+          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
             test -f "$task_stage/$task_file" && test ! -L "$task_stage/$task_file"
             test "$(/usr/bin/stat -f %l "$task_stage/$task_file")" = 1
             test -f "$task_control/$task_file" && test ! -L "$task_control/$task_file"
@@ -228,7 +229,7 @@ jobs:
             print "Verified the same read-only descriptor has zero links after unlink.\n";
           ' "$task_image"
           test ! -e "$task_image" && test ! -L "$task_image"
-          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs host-results.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
+          for task_file in profile.sb profile-offline.sb profile-local-socket.sb profile-external-socket.sb profile-provider-socket.sb run-isolated catalog-and-report.mjs run-shard.cjs host-results.cjs v2-controller.cjs v2-negative.cjs controls.sha256 synthetic-control-probe; do
             /bin/rm "$task_stage/$task_file"
           done
           /bin/rmdir "$task_stage"
@@ -367,6 +368,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          task_wheel="$AITM_TEST_TASK_ROOT/source/macos/integrations/ruamel.yaml-0.18.16-py3-none-any.whl"
+          test -f "$task_wheel" && test ! -L "$task_wheel"
+          task_wheel_digest="$(/usr/bin/shasum -a 256 "$task_wheel")"
+          test "${task_wheel_digest%% *}" = 048f26d64245bae57a4f9ef6feb5b552a386830ef7a826f235ffb804c59efbba
           /usr/bin/curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
             'https://codeload.github.com/NousResearch/hermes-agent/tar.gz/b200f5bc60e31588ba2cb60e288029c4a54ba5fa' \
             --output "$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz"
@@ -450,6 +455,8 @@ jobs:
           task_common="$task_control_parent/swift-test-common.log"
           task_report="$AITM_TEST_CONTROL_ROOT/catalog-and-report.mjs"
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb"
+          # Abort later fixtures unless this step explicitly reaches a safe end.
+          printf 'AITM_ORDINARY_ABORT=1\n' >> "$GITHUB_ENV"
           test -f "$task_report" && test ! -L "$task_report"
           (cd "$AITM_TEST_CONTROL_ROOT" && /usr/bin/shasum -a 256 -c controls.sha256)
           # Host-owned logs and the catalog remain outside the test sandbox.
@@ -463,8 +470,11 @@ jobs:
           test -f "$AITM_TEST_DISCOVERY_JSON" && test ! -L "$AITM_TEST_DISCOVERY_JSON"
           test ! -e "$task_catalog" && test ! -L "$task_catalog"
           "$AITM_TEST_NODE_BIN" "$task_report" discovery "$AITM_TEST_DISCOVERY_JSON" > "$task_catalog"
-          task_selectors="$("$AITM_TEST_NODE_BIN" "$task_report" ordinary "$task_catalog")"
-          test -n "$task_selectors"
+          task_shards="$task_control_parent/swift-test-shards.tsv"
+          test ! -e "$task_shards" && test ! -L "$task_shards"
+          test ! -e "$task_common" && test ! -L "$task_common"
+          "$AITM_TEST_NODE_BIN" "$task_report" shards "$task_catalog" > "$task_shards"
+          test -s "$task_shards"
           # Pinned upstream Hermes files must already be verified inside task_root.
           test -d "$AITM_TEST_TASK_ROOT/temp/hermes-source"
           test -x "$AITM_TEST_APP_BIN" && test -f "$AITM_TEST_APP_BIN" && test ! -L "$AITM_TEST_APP_BIN"
@@ -473,25 +483,40 @@ jobs:
           task_claude_profile="$AITM_TEST_TASK_ROOT/temp/claude-channel-profile"
           test ! -e "$task_claude_profile" && test ! -L "$task_claude_profile"
           /bin/mkdir -m 700 "$task_claude_profile"
-          set +e
-          AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
-            "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
-            "AITM_HERMES_SOURCE=$AITM_TEST_TASK_ROOT/temp/hermes-source" "AITM_HERMES_PYTHON=$AITM_TEST_PYTHON_BIN" \
-            "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_APP_BIN" \
-            "AITM_CLAUDE_CHILD_TEMP_SENTINEL=$AITM_CLAUDE_CHILD_TEMP_SENTINEL" \
-            "AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256=$AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256" "AITM_NODE=$AITM_TEST_NODE_BIN" \
-            "RUNNER_TEMP=$AITM_TEST_TASK_ROOT/temp" AITM_LAYOUT_SYNTHETIC_CI=1 "AITM_LAYOUT_SYNTHETIC_ROOT=$task_layout" \
-            AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_feedback" \
-            "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "$task_selectors" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" \
-            2>&1 | tee "$task_common"
-          task_pipeline=("${PIPESTATUS[@]}")
-          set -e
-          task_result=${task_pipeline[0]}
-          if test "${task_pipeline[1]}" != 0; then task_result=1; fi
+          task_result=0
+          task_abort=0
+          task_count=0
+          while IFS=$'\t' read -r task_type task_selectors task_extra; do
+            [[ "$task_type" =~ ^AITaskMonitorTests\.[A-Za-z_][A-Za-z0-9_]*$ ]]
+            test -n "$task_selectors" && test -z "$task_extra"
+            task_count=$((task_count + 1))
+            printf 'AITM_ORDINARY_BEGIN %s\n' "$task_type" | tee -a "$task_common"
+            set +e
+            AITM_TEST_SOCKET=1 AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$task_policy" \
+              "$AITM_TEST_NODE_BIN" "$AITM_TEST_CONTROL_ROOT/run-shard.cjs" 300000 "$task_run" /usr/bin/env \
+              "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" \
+              "AITM_HERMES_SOURCE=$AITM_TEST_TASK_ROOT/temp/hermes-source" "AITM_HERMES_PYTHON=$AITM_TEST_PYTHON_BIN" \
+              "AITM_CLAUDE_TEST_EXECUTABLE=$AITM_TEST_APP_BIN" \
+              "AITM_CLAUDE_CHILD_TEMP_SENTINEL=$AITM_CLAUDE_CHILD_TEMP_SENTINEL" \
+              "AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256=$AITM_CLAUDE_CHILD_TEMP_SENTINEL_SHA256" "AITM_NODE=$AITM_TEST_NODE_BIN" \
+              "RUNNER_TEMP=$AITM_TEST_TASK_ROOT/temp" AITM_LAYOUT_SYNTHETIC_CI=1 "AITM_LAYOUT_SYNTHETIC_ROOT=$task_layout" \
+              AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_feedback" \
+              "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "$task_selectors" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" \
+              2>&1 | tee -a "$task_common"
+            task_pipeline=("${PIPESTATUS[@]}")
+            set -e
+            task_shard_status=${task_pipeline[0]}
+            if test "${task_pipeline[1]}" != 0; then task_shard_status=125; fi
+            printf 'AITM_ORDINARY_END %s %s\n' "$task_type" "$task_shard_status" | tee -a "$task_common"
+            if test "$task_shard_status" != 0; then task_result=1; fi
+            if test "$task_shard_status" -ge 124; then task_abort=1; break; fi
+          done < "$task_shards"
+          test "$task_count" -gt 0
           printf '%s\n' "$task_result" > "$task_control_parent/swift-test-common.exit"
+          if test "$task_abort" = 0; then printf 'AITM_ORDINARY_ABORT=0\n' >> "$GITHUB_ENV"; fi
           test "$task_result" = 0
       - name: Run V2 sender selectors in separate verified socket roots
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.AITM_ORDINARY_ABORT == '0' }}
         shell: bash
         run: |
           set -euo pipefail

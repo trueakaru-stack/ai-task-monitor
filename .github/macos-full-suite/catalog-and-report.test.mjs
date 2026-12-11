@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCatalog, parseDiscovery, partition, specialBatches, specialSelectors, summarize, summarizeBatches } from './catalog-and-report.mjs';
+import { makeShards, parseCatalog, parseDiscovery, partition, specialBatches, specialSelectors, summarize, summarizeBatches } from './catalog-and-report.mjs';
 import hostResults from './host-results.cjs';
 
 const ordinary = 'AITaskMonitorTests.SampleTests/testWorks';
@@ -8,6 +8,10 @@ const catalogText = ['Build complete!', ordinary, ...specialSelectors].join('\n'
 const line = (selector, result = 'passed') => {
   const [type, method] = selector.split('/');
   return `Test Case '-[${type} ${method}]' ${result} (0.01 seconds).`;
+};
+const start = (selector) => {
+  const [type, method] = selector.split('/');
+  return `Test Case '-[${type} ${method}]' started.`;
 };
 
 test('requires a unique catalog with every separate selector', () => {
@@ -105,6 +109,74 @@ test('requires one successful host-owned result pair per isolated batch', () => 
   assert.deepEqual(result.missingBatches, ['sender1', 'sender3']);
   assert.deepEqual(result.failedBatches, ['sender2']);
   assert.deepEqual(result.missing, [specialBatches.sender3]);
+});
+
+test('shards ordinary selectors by class without including separately guarded tests', () => {
+  const second = 'AITaskMonitorTests.OtherTests/testAlsoWorks';
+  const same = 'AITaskMonitorTests.SampleTests/testAgain';
+  assert.deepEqual(makeShards([ordinary, second, same, ...specialSelectors]), [
+    { type: 'AITaskMonitorTests.SampleTests', tests: [ordinary, same] },
+    { type: 'AITaskMonitorTests.OtherTests', tests: [second] },
+  ]);
+});
+
+test('accepts separately guarded ordinary shards with complete start and result pairs', () => {
+  const second = 'AITaskMonitorTests.OtherTests/testAlsoWorks';
+  const selectors = [ordinary, second, ...specialSelectors];
+  const batches = completeBatches();
+  batches.common.log = [ordinary, second].map((selector) => {
+    const type = selector.split('/')[0];
+    return [`AITM_ORDINARY_BEGIN ${type}`, 'AITM_XCTEST_PREFLIGHT_OK', start(selector), line(selector),
+      `AITM_ORDINARY_END ${type} 0`].join('\n');
+  }).join('\n');
+  assert.equal(summarizeBatches(selectors, batches, '0\n').complete, true);
+
+  const swapped = completeBatches();
+  swapped.common.log = [`AITM_ORDINARY_BEGIN AITaskMonitorTests.SampleTests`, 'AITM_XCTEST_PREFLIGHT_OK',
+    start(second), line(second), 'AITM_ORDINARY_END AITaskMonitorTests.SampleTests 0',
+    'AITM_ORDINARY_BEGIN AITaskMonitorTests.OtherTests', 'AITM_XCTEST_PREFLIGHT_OK',
+    start(ordinary), line(ordinary), 'AITM_ORDINARY_END AITaskMonitorTests.OtherTests 0'].join('\n');
+  const result = summarizeBatches(selectors, swapped, '0\n');
+  assert.equal(result.complete, false);
+  assert.equal(result.preflightFailures.filter((failure) => failure.includes('misplaced selector')).length, 2);
+});
+
+test('requires exactly one start before exactly one result for each selector', () => {
+  const catalog = parseCatalog(catalogText);
+  for (const broken of [
+    `${start(ordinary)}\n${start(ordinary)}\n${line(ordinary)}`,
+    line(ordinary),
+    `${line(ordinary)}\n${start(ordinary)}`,
+  ]) {
+    const batches = completeBatches();
+    batches.common.log = `AITM_XCTEST_PREFLIGHT_OK\n${broken}`;
+    const result = summarizeBatches(catalog, batches, '0\n');
+    assert.equal(result.complete, false);
+    assert.deepEqual(result.sequenceFailures, [ordinary]);
+  }
+});
+
+test('rejects missing, duplicate, failed, unguarded and malformed shard records', () => {
+  const second = 'AITaskMonitorTests.OtherTests/testAlsoWorks';
+  const selectors = [ordinary, second, ...specialSelectors];
+  const shard = (selector) => {
+    const type = selector.split('/')[0];
+    return [`AITM_ORDINARY_BEGIN ${type}`, 'AITM_XCTEST_PREFLIGHT_OK', start(selector), line(selector),
+      `AITM_ORDINARY_END ${type} 0`].join('\n');
+  };
+  const good = `${shard(ordinary)}\n${shard(second)}`;
+  for (const broken of [
+    shard(ordinary),
+    `${good}\n${shard(ordinary)}`,
+    good.replace('AITM_ORDINARY_END AITaskMonitorTests.SampleTests 0', 'AITM_ORDINARY_END AITaskMonitorTests.SampleTests 142'),
+    good.replace('AITM_XCTEST_PREFLIGHT_OK\n', ''),
+    good.replace('AITM_ORDINARY_END AITaskMonitorTests.SampleTests 0', 'AITM_ORDINARY_END malformed'),
+    `${good}\n${line(ordinary)}`,
+  ]) {
+    const batches = completeBatches();
+    batches.common.log = broken;
+    assert.equal(summarizeBatches(selectors, batches, '0\n').complete, false);
+  }
 });
 
 test('rejects a selector reported by the wrong isolated process', () => {
