@@ -391,6 +391,21 @@ jobs:
           test "$(/usr/bin/stat -f '%d:%i:%u:%Lp:%l' "$AITM_TEST_DENIED_FILE")" = "$task_marker_id"
           test "$(/usr/bin/shasum -a 256 "$AITM_TEST_DENIED_FILE" | /usr/bin/awk '{print $1}')" = "$task_marker_sha"
           echo 'Verified the native feedback bounds and accessibility test without clipboard use or skips.'
+      - name: Inspect native window accessibility roots
+        id: feedback_roots
+        if: ${{ !cancelled() && steps.suite_env.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
+          task_temp="$AITM_TEST_TASK_ROOT/temp"
+          task_fixture="$(mktemp -d "$task_temp/aitm-feedback-XXXXXXXX")"
+          test -d "$task_fixture" && test ! -L "$task_fixture"
+          test "$(/usr/bin/stat -f %u "$task_fixture")" = "$(id -u)"
+          test "$(/usr/bin/stat -f %Lp "$task_fixture")" = 700
+          cd "$AITM_TEST_TASK_ROOT/source/macos"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$AITM_TEST_SUFFIX" "RUNNER_TEMP=$task_temp" AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_fixture" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.FeedbackAccessibilityRootProbe/testWindowAndApplicationAccessibilityRoots "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest"
       - name: Require both independent test results
         if: ${{ always() && !cancelled() }}
         shell: bash
