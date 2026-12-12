@@ -2259,24 +2259,36 @@ final class CodexExecDiscoveryTests: XCTestCase {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let otherChild = "019127f4-35ae-7c73-9e72-a10123456781"
+        let independentID = "019127f4-35ae-7c73-9e72-a10123456782"
         let parentFile = root.appendingPathComponent("sessions/2026/11/16").appendingPathComponent(rolloutName(first))
+        let independentFile = root.appendingPathComponent("sessions/2026/11/16").appendingPathComponent(rolloutName(independentID))
         let lock = NSLock()
         var armed = false
         var injected = false
         var failure: Error?
+        var mutationTarget = "parent"
         let reader = CodexTaskReader(codexHome: root, afterSnapshotForTests: { snapshot in
             lock.lock()
-            let shouldInject = armed && snapshot.tasks.contains(where: { $0.id == self.first }) &&
-                snapshot.tasks.contains(where: { $0.id == self.revision })
+            let target = mutationTarget
+            let candidate = target == "parent" ? self.first : independentID
+            let shouldInject = armed && snapshot.tasks.contains(where: { $0.id == candidate }) &&
+                snapshot.tasks.contains(where: { $0.id == self.second })
             if shouldInject { armed = false }
             lock.unlock()
             guard shouldInject else { return }
             do {
-                let handle = try FileHandle(forWritingTo: parentFile)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: Data("{\"type\":\"event_msg\"".utf8))
+                if target == "parent" {
+                    let handle = try FileHandle(forWritingTo: parentFile)
+                    defer { try? handle.close() }
+                    try handle.seekToEnd()
+                    try handle.write(contentsOf: Data("{\"type\":\"event_msg\"".utf8))
+                } else {
+                    try self.append("task_complete", to: independentFile)
+                }
                 lock.lock(); injected = true; lock.unlock()
+                // Force TaskStore to revalidate this changing snapshot rather
+                // than relying on the hosted runner's speed.
+                Thread.sleep(forTimeInterval: 2.1)
             } catch {
                 lock.lock(); failure = error; lock.unlock()
             }
@@ -2286,11 +2298,12 @@ final class CodexExecDiscoveryTests: XCTestCase {
                               claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("unused")),
                               previewTasks: [])
         Thread.sleep(forTimeInterval: 0.02)
-        try indexRows(root, [(first, "Parent"), (second, "Independent")])
+        try indexRows(root, [(first, "Parent"), (second, "Independent"), (independentID, "Other chat")])
         _ = try rollout(root, fileID: first, source: "cli")
         try appendLongTurnFiller(to: parentFile, lines: 80)
         try append("agent_reasoning", to: parentFile)
         _ = try rollout(root, fileID: second, source: "cli")
+        _ = try rollout(root, fileID: independentID, source: "cli")
         try subagentRollout(root, id: revision, parent: first)
         try subagentRollout(root, id: otherChild, parent: second)
 
@@ -2313,6 +2326,7 @@ final class CodexExecDiscoveryTests: XCTestCase {
         }
         XCTAssertTrue(grouped, "Both groups must be stored before the race")
         guard grouped else { return }
+        store.testClearInvalidReadEvidence()
         lock.lock(); armed = true; lock.unlock()
         let raceDeadline = ProcessInfo.processInfo.systemUptime + 30
         for _ in 0..<8 {
@@ -2327,12 +2341,162 @@ final class CodexExecDiscoveryTests: XCTestCase {
         lock.lock(); let didInject = injected; let mutationFailure = failure; lock.unlock()
         XCTAssertTrue(didInject)
         XCTAssertNil(mutationFailure)
+        XCTAssertTrue(store.testInvalidReadReplacedIDs.contains(second))
+        XCTAssertTrue(store.testInvalidReadReplacedIDs.contains(otherChild))
+        XCTAssertTrue(store.testInvalidReadRetainedIDs.contains(second))
+        XCTAssertTrue(store.testInvalidReadRetainedIDs.contains(otherChild))
         let p = try XCTUnwrap(store.tasks.first { $0.id == first })
         let q = try XCTUnwrap(store.tasks.first { $0.id == second })
         XCTAssertTrue(p.codexAgents?.contains(where: { $0.id == revision }) == true)
         XCTAssertTrue(q.codexAgents?.contains(where: { $0.id == otherChild }) == true)
+        XCTAssertTrue(q.isUnconfirmed)
+        XCTAssertFalse(q.isActive)
+        let independentAgent = try XCTUnwrap(q.codexAgents?.first { $0.id == otherChild })
+        XCTAssertTrue(independentAgent.isUnconfirmed)
+        XCTAssertFalse(independentAgent.isActive)
         XCTAssertFalse(store.tasks.contains { $0.id == revision || $0.id == otherChild })
         XCTAssertFalse(store.compactTasks.contains { $0.id == revision || $0.id == otherChild })
+
+        // A second disputed read must carry the same bindings even though the
+        // previous cards are already uncertain and inactive.
+        store.testClearInvalidReadEvidence()
+        lock.lock(); mutationTarget = "independent"; injected = false; armed = true; lock.unlock()
+        let secondRaceDeadline = ProcessInfo.processInfo.systemUptime + 30
+        for _ in 0..<8 {
+            let remaining = secondRaceDeadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
+            store.refresh()
+            waitForCodexRead(store, timeout: remaining)
+            guard !store.testCodexReadInFlight else { return }
+            lock.lock(); let done = injected || failure != nil; lock.unlock()
+            if done { break }
+        }
+        lock.lock(); let secondInjected = injected; let secondFailure = failure; lock.unlock()
+        XCTAssertTrue(secondInjected)
+        XCTAssertNil(secondFailure)
+        XCTAssertTrue(store.testInvalidReadReplacedIDs.contains(second))
+        XCTAssertTrue(store.testInvalidReadReplacedIDs.contains(otherChild))
+        XCTAssertTrue(store.testInvalidReadRetainedIDs.contains(second))
+        XCTAssertTrue(store.testInvalidReadRetainedIDs.contains(otherChild))
+        let qAfterSecondRead = try XCTUnwrap(store.tasks.first { $0.id == second })
+        let agentAfterSecondRead = try XCTUnwrap(qAfterSecondRead.codexAgents?.first { $0.id == otherChild })
+        XCTAssertTrue(qAfterSecondRead.isUnconfirmed)
+        XCTAssertFalse(qAfterSecondRead.isActive)
+        XCTAssertTrue(agentAfterSecondRead.isUnconfirmed)
+        XCTAssertFalse(agentAfterSecondRead.isActive)
+        XCTAssertFalse(store.tasks.contains { $0.id == otherChild })
+        XCTAssertFalse(store.compactTasks.contains { $0.id == otherChild })
+    }
+
+    func testUnchangedGroupBindingRejectsConflictingSnapshots() throws {
+        let rootIdentity = CodexVerifiedAgentIdentity(file: CodexFileIdentity(device: 1, inode: 10),
+            headerDigest: Data(repeating: 1, count: 32), parentID: nil, isRoot: true)
+        let childIdentity = CodexVerifiedAgentIdentity(file: CodexFileIdentity(device: 1, inode: 20),
+            headerDigest: Data(repeating: 2, count: 32), parentID: first, isRoot: false, nickname: "Synthetic")
+        func task(_ id: String, identity: CodexVerifiedAgentIdentity) -> MonitoredTask {
+            MonitoredTask(id: id, provider: .codex, title: "Synthetic", activity: "", isActive: true,
+                progress: nil, progressKind: .none, steps: [], updatedAt: Date(), startKey: "turn:synthetic",
+                lastActivityIdentityConfirmed: true, lastActivityFileIdentity: identity.file,
+                verifiedTitleHeaderDigest: identity.headerDigest)
+        }
+        let parent = task(first, identity: rootIdentity), child = task(second, identity: childIdentity)
+        let identities = [first: rootIdentity, second: childIdentity]
+        var retention = CodexAgentRetention()
+        let groups = retention.observe(tasks: [parent, child], identities: identities).groups
+        let group = try XCTUnwrap(groups.first)
+        let token = try XCTUnwrap(group.rootBinding)
+        let roots = [first: token]
+        let cards = [second: CodexRetainedAgentCard(file: childIdentity.file, startKey: child.startKey)]
+        var initial = CodexTaskSnapshot()
+        initial.tasks = [parent, child]
+        initial.verifiedAgentIdentities = identities
+        initial.subagentParents = [second: first]
+        initial.confirmedSubagentRoots = [first]
+        func kept(_ snapshots: [CodexTaskSnapshot], previous: [MonitoredTask]? = nil,
+                  conflicts: Set<String> = []) -> Set<String> {
+            CodexUnchangedGroupBindings.ids(previous: previous ?? [parent, child], snapshots: snapshots, groups: groups,
+                rootBindings: roots, cardBindings: cards, conflicts: conflicts)
+        }
+        XCTAssertEqual(kept([initial, initial]), Set([first, second]))
+        XCTAssertTrue(kept([initial]).isEmpty)
+        XCTAssertTrue(kept([initial, initial], conflicts: [first]).isEmpty)
+        XCTAssertTrue(kept([initial, initial], conflicts: [second]).isEmpty)
+        var carriedParent = parent, carriedChild = child
+        carriedParent.isActive = false; carriedParent.isUnconfirmed = true
+        carriedChild.isActive = false; carriedChild.isUnconfirmed = true
+        carriedParent.lastActivityIdentityConfirmed = false
+        carriedChild.lastActivityIdentityConfirmed = false
+        let carried = [carriedParent, carriedChild]
+        XCTAssertEqual(kept([initial, initial], previous: carried), Set([first, second]))
+        var wrongTurn = carried
+        wrongTurn[1].startKey = "turn:new"
+        XCTAssertTrue(kept([initial, initial], previous: wrongTurn).isEmpty)
+        var wrongFile = carried
+        wrongFile[1].lastActivityFileIdentity = CodexFileIdentity(device: 1, inode: 99)
+        XCTAssertTrue(kept([initial, initial], previous: wrongFile).isEmpty)
+        var falselyActive = carried
+        falselyActive[1].isActive = true
+        XCTAssertTrue(kept([initial, initial], previous: falselyActive).isEmpty)
+
+        let childStamp = CodexAppendFingerprintCache.Stamp(path: "/synthetic", file: childIdentity.file,
+            size: 1, modifiedSeconds: 1, modifiedNanoseconds: 0, changedSeconds: 1,
+            changedNanoseconds: 0, headerDigest: childIdentity.headerDigest)
+        let transition = CodexAppendFingerprintCache.Proof(stamp: childStamp, file: childIdentity.file,
+            headerDigest: childIdentity.headerDigest, precedingStartKey: child.startKey,
+            currentStartKey: "turn:new", currentIsTerminal: false)
+        let cached = CodexAppendFingerprintCache.Proof(stamp: childStamp, file: childIdentity.file,
+            headerDigest: childIdentity.headerDigest, precedingStartKey: "turn:previous",
+            currentStartKey: child.startKey, currentIsTerminal: false)
+        let wrongProofFile = CodexAppendFingerprintCache.Proof(stamp: childStamp, file: rootIdentity.file,
+            headerDigest: childIdentity.headerDigest, precedingStartKey: "turn:previous",
+            currentStartKey: child.startKey, currentIsTerminal: false)
+        let wrongStamp = CodexAppendFingerprintCache.Stamp(path: "/synthetic", file: rootIdentity.file,
+            size: 1, modifiedSeconds: 1, modifiedNanoseconds: 0, changedSeconds: 1,
+            changedNanoseconds: 0, headerDigest: childIdentity.headerDigest)
+        let wrongStampProof = CodexAppendFingerprintCache.Proof(stamp: wrongStamp, file: childIdentity.file,
+            headerDigest: childIdentity.headerDigest, precedingStartKey: "turn:previous",
+            currentStartKey: child.startKey, currentIsTerminal: false)
+        let wrongHeaderProof = CodexAppendFingerprintCache.Proof(stamp: childStamp, file: childIdentity.file,
+            headerDigest: rootIdentity.headerDigest, precedingStartKey: "turn:previous",
+            currentStartKey: child.startKey, currentIsTerminal: false)
+        let terminalProof = CodexAppendFingerprintCache.Proof(stamp: childStamp, file: childIdentity.file,
+            headerDigest: childIdentity.headerDigest, precedingStartKey: "turn:previous",
+            currentStartKey: child.startKey, currentIsTerminal: true)
+        var withCachedProof = initial
+        withCachedProof.verifiedAppendProofs[second] = cached
+        XCTAssertEqual(kept([withCachedProof, withCachedProof], previous: carried), Set([first, second]))
+        XCTAssertEqual(kept([initial, withCachedProof], previous: carried), Set([first, second]))
+        let changes: [(String, (inout CodexTaskSnapshot) -> Void)] = [
+            ("root-file", { $0.tasks[0].lastActivityFileIdentity = CodexFileIdentity(device: 1, inode: 99) }),
+            ("child-file", { $0.tasks[1].lastActivityFileIdentity = CodexFileIdentity(device: 1, inode: 99) }),
+            ("root-header", { $0.tasks[0].verifiedTitleHeaderDigest = Data(repeating: 9, count: 32) }),
+            ("child-header", { $0.tasks[1].verifiedTitleHeaderDigest = Data(repeating: 9, count: 32) }),
+            ("root-turn", { $0.tasks[0].startKey = "turn:new" }),
+            ("child-turn", { $0.tasks[1].startKey = "turn:new" }),
+            ("unconfirmed-file", { $0.tasks[1].lastActivityIdentityConfirmed = false }),
+            ("missing-task", { _ = $0.tasks.removeLast() }),
+            ("duplicate-task", { $0.tasks.append(child) }),
+            ("missing-proof", { _ = $0.verifiedAgentIdentities.removeValue(forKey: second) }),
+            ("wrong-parent", { $0.subagentParents[second] = self.revision }),
+            ("child-is-root", { _ = $0.confirmedSubagentRoots.insert(self.second) }),
+            ("root-terminal", { _ = $0.terminalIDs.insert(self.first) }),
+            ("child-terminal", { _ = $0.terminalIDs.insert(self.second) }),
+            ("child-transition", { $0.verifiedAppendProofs[self.second] = transition }),
+            ("child-proof-file", { $0.verifiedAppendProofs[self.second] = wrongProofFile }),
+            ("child-proof-stamp", { $0.verifiedAppendProofs[self.second] = wrongStampProof }),
+            ("child-proof-header", { $0.verifiedAppendProofs[self.second] = wrongHeaderProof }),
+            ("child-proof-terminal", { $0.verifiedAppendProofs[self.second] = terminalProof }),
+            ("root-evidence", { $0.terminalEvidence[self.first] = CodexTerminalEvidence(file: rootIdentity.file,
+                                                                                         startKey: parent.startKey) })
+        ]
+        for (name, change) in changes {
+            var changed = initial
+            change(&changed)
+            XCTAssertTrue(kept([initial, changed]).isEmpty, name)
+            XCTAssertTrue(kept([changed, initial]).isEmpty, name)
+            XCTAssertTrue(kept([initial, changed], previous: carried).isEmpty, "carried: " + name)
+            XCTAssertTrue(kept([changed, initial], previous: carried).isEmpty, "carried: " + name)
+        }
     }
 
     func testLongTurnBoundaryAfterProofDoesNotPublishOldTask() throws {

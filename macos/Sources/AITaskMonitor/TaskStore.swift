@@ -167,6 +167,118 @@ struct CompactSourceWarningKey: Equatable {
     let partial: [TaskProvider]
 }
 
+// A rejected slow read cannot confirm activity. It may, however, preserve an
+// existing group binding when both serial observations agree on the complete
+// previously bound group and its exact file, header and turn identities.
+struct CodexUnchangedGroupBindings {
+    private struct Observation {
+        let tasks: [String: [MonitoredTask]]
+        let proofs: [String: [CodexVerifiedAgentIdentity]]
+        let parents: [String: [String]]
+        let continuities: [String: [CodexAppendFingerprintCache.Proof]]
+        let roots: Set<String>
+        let blocked: Set<String>
+    }
+
+    static func ids(previous: [MonitoredTask], snapshots: [CodexTaskSnapshot],
+                    groups: [CodexAgentRetention.Group], rootBindings: [String: UUID],
+                    cardBindings: [String: CodexRetainedAgentCard], conflicts: Set<String>) -> Set<String> {
+        guard snapshots.count == 2, previous.count <= 2_048, groups.count <= 256,
+              rootBindings.count <= 2_048, cardBindings.count <= 2_048, conflicts.count <= 2_048,
+              snapshots.allSatisfy({ $0.tasks.count <= 2_048 && $0.verifiedAgentIdentities.count <= 2_048 &&
+                  $0.subagentParents.count <= 2_048 && $0.confirmedSubagentRoots.count <= 2_048 &&
+                  $0.terminalIDs.count <= 2_048 &&
+                  $0.terminalEvidence.count <= 2_048 && $0.terminalActivities.count <= 2_048 &&
+                  $0.interruptedIDs.count <= 2_048 && $0.verifiedAppendProofs.count <= 2_048 }) else { return [] }
+        let old = Dictionary(grouping: previous.filter { $0.provider == .codex }, by: { $0.id.lowercased() })
+        let blockedByCaller = Set(conflicts.map { $0.lowercased() })
+        let observations = snapshots.map { snapshot in
+            Observation(
+                tasks: Dictionary(grouping: snapshot.tasks.filter { $0.provider == .codex }, by: { $0.id.lowercased() }),
+                proofs: Dictionary(grouping: snapshot.verifiedAgentIdentities, by: { $0.key.lowercased() })
+                    .mapValues { $0.map(\.value) },
+                parents: Dictionary(grouping: snapshot.subagentParents, by: { $0.key.lowercased() })
+                    .mapValues { $0.map { $0.value.lowercased() } },
+                continuities: Dictionary(grouping: snapshot.verifiedAppendProofs, by: { $0.key.lowercased() })
+                    .mapValues { $0.map(\.value) },
+                roots: Set(snapshot.confirmedSubagentRoots.map { $0.lowercased() }),
+                blocked: Set(snapshot.terminalIDs.map { $0.lowercased() })
+                    .union(snapshot.interruptedIDs.map { $0.lowercased() })
+                    .union(snapshot.terminalEvidence.keys.map { $0.lowercased() })
+                    .union(snapshot.terminalActivities.keys.map { $0.lowercased() })
+            )
+        }
+
+        func unchanged(_ id: String, identity: CodexVerifiedAgentIdentity, expectedParent: String?) -> Bool {
+            guard !blockedByCaller.contains(id), identity.headerDigest.count == 32,
+                  let before = old[id], before.count == 1, let prior = before.first,
+                  (prior.lastActivityIdentityConfirmed == true ||
+                      (prior.isUnconfirmed && !prior.isActive && !prior.isWaiting)),
+                  prior.lastActivityFileIdentity == identity.file,
+                  prior.verifiedTitleHeaderDigest == identity.headerDigest,
+                  !prior.startKey.isEmpty, prior.startKey.utf8.count <= 512 else { return false }
+            return observations.allSatisfy { observation in
+                guard !observation.blocked.contains(id),
+                      let tasks = observation.tasks[id], tasks.count == 1, let task = tasks.first,
+                      task.lastActivityIdentityConfirmed == true, task.lastActivityFileIdentity == identity.file,
+                      task.verifiedTitleHeaderDigest == identity.headerDigest, task.startKey == prior.startKey,
+                      let proofs = observation.proofs[id], proofs.count == 1, proofs.first == identity else { return false }
+                let parents = observation.parents[id] ?? []
+                guard parents.count <= 1 else { return false }
+                if let expectedParent {
+                    guard !observation.roots.contains(id), parents.first.map({ $0 == expectedParent }) ?? true else { return false }
+                } else if !parents.isEmpty { return false }
+                let continuities = observation.continuities[id] ?? []
+                guard continuities.count <= 1 else { return false }
+                if let proof = continuities.first {
+                    guard !proof.currentIsTerminal, proof.file == identity.file,
+                          proof.headerDigest == identity.headerDigest, proof.stamp.file == identity.file,
+                          proof.stamp.headerDigest == identity.headerDigest,
+                          !proof.precedingStartKey.isEmpty, proof.precedingStartKey.utf8.count <= 512,
+                          proof.currentStartKey == prior.startKey else { return false }
+                }
+                return true
+            }
+        }
+
+        var retained: Set<String> = []
+        for group in groups {
+            let root = group.rootID.lowercased()
+            guard let uuid = UUID(uuidString: root), uuid.uuidString.lowercased() == root,
+                  group.canAttach, !group.rootTurnEnded, group.conflictIDs.isEmpty,
+                  group.rootIdentity.isRoot, group.rootIdentity.parentID == nil,
+                  let token = group.rootBinding, rootBindings[root] == token,
+                  unchanged(root, identity: group.rootIdentity, expectedParent: nil) else { continue }
+            let members = group.members.filter(\.hasOpenTurn)
+            guard !members.isEmpty, members.allSatisfy({ member in
+                let id = member.id.lowercased(), parent = member.parentID.lowercased()
+                guard !member.conflict, !member.identity.isRoot,
+                      member.identity.parentID?.lowercased() == parent,
+                      let binding = cardBindings[id], binding.file == member.identity.file,
+                      binding.startKey == member.startKey,
+                      let prior = old[id], prior.count == 1, prior.first?.startKey == binding.startKey,
+                      unchanged(id, identity: member.identity, expectedParent: parent) else { return false }
+                return true
+            }) else { continue }
+            // Only retain a complete checked chain, including any intermediate
+            // agent. A missing or changed node invalidates this group alone.
+            let byID = Dictionary(grouping: members, by: { $0.id.lowercased() })
+            guard byID.values.allSatisfy({ $0.count == 1 }), members.allSatisfy({ member in
+                var parent = member.parentID.lowercased()
+                var visited: Set<String> = [member.id.lowercased()]
+                while parent != root {
+                    guard visited.insert(parent).inserted, let next = byID[parent]?.first else { return false }
+                    parent = next.parentID.lowercased()
+                }
+                return true
+            }) else { continue }
+            retained.insert(root)
+            retained.formUnion(members.map { $0.id.lowercased() })
+        }
+        return retained
+    }
+}
+
 @MainActor
 final class TaskStore: ObservableObject {
     private static let sourcePollInterval: TimeInterval = 2
@@ -282,6 +394,8 @@ final class TaskStore: ObservableObject {
     private var codexHasCompletedRead = false
     #if DEBUG
     private(set) var testPeriodicRefreshCount = 0
+    private(set) var testInvalidReadReplacedIDs: Set<String> = []
+    private(set) var testInvalidReadRetainedIDs: Set<String> = []
     #endif
     private var codexTerminalGuard = CodexTerminalGuard()
     private var codexAgentRetention = CodexAgentRetention()
@@ -1432,6 +1546,20 @@ final class TaskStore: ObservableObject {
                 previousCodex = TaskSnapshotMerger.merge(previous: previousCodex, current: [], terminalIDs: [])
                 codexSourceUnavailable = true
             }
+            // A mismatch in one source must not erase a previously verified,
+            // independent group that stayed identical in both serial reads.
+            // Its cards remain uncertain; only their existing bindings carry.
+            let retainedIDs: Set<String> = codexRead.revalidated && !late && codexRead.homeStable && codexRead.language == AppLanguage.current
+                ? CodexUnchangedGroupBindings.ids(previous: oldTasks, snapshots: observedSnapshots,
+                    groups: codexAgentGroups, rootBindings: codexAgentRootBindings,
+                    cardBindings: codexAgentCardBindings,
+                    conflicts: codexParentConflicts.union(codexTerminalGuard.pending.keys.map { $0.lowercased() }))
+                : []
+            #if DEBUG
+            testInvalidReadReplacedIDs = replacedIDs
+            testInvalidReadRetainedIDs = retainedIDs
+            #endif
+            replacedIDs.subtract(retainedIDs)
             codexSourcePartial = true
             clearCodexDisplayEvidence()
             carriedCodexChildrenForProjection = carriedChildren
@@ -2156,6 +2284,10 @@ final class TaskStore: ObservableObject {
     var testCodexReadDelayed: Bool { codexReadDelayed }
     var testCodexReadGeneration: UInt64 { codexReadGeneration }
     var testPendingCodexTerminalIDs: Set<String> { Set(codexTerminalGuard.pending.keys) }
+    func testClearInvalidReadEvidence() {
+        testInvalidReadReplacedIDs.removeAll()
+        testInvalidReadRetainedIDs.removeAll()
+    }
     func testRetainedAgentCount(root: String) -> Int? {
         codexAgentGroups.first(where: { $0.rootID == root.lowercased() })?.knownCount
     }
