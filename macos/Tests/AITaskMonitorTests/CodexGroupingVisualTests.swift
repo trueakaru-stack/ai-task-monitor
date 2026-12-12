@@ -653,7 +653,11 @@ final class CodexGroupingVisualTests: XCTestCase {
         let bottom = max(0, document.bounds.height - clip.bounds.height)
         let settledBottomY: CGFloat = document.isFlipped ? bottom : 0
         let scrollKnob = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
-        print("AITM long-plan first motion: estimated=\(estimatedBottom) content=\(document.bounds.height) viewport=\(clip.bounds.height) offset=\(clip.bounds.origin.y) end=\(bottom) knob=\(scrollKnob.doubleValue) lastVisible=\(lastStep.visibleRect.height)/\(lastStep.bounds.height)")
+        func visibleHeight(_ field: NSView, in scroll: NSScrollView) -> CGFloat {
+            let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: hosting)
+            return viewport.intersection(field.convert(field.bounds, to: hosting)).height
+        }
+        print("AITM paused first motion: estimated=\(estimatedBottom) content=\(document.bounds.height) viewport=\(clip.bounds.height) offset=\(clip.bounds.origin.y) end=\(bottom) knob=\(scrollKnob.doubleValue) lastVisible=\(visibleHeight(lastStep, in: scroll))/\(lastStep.bounds.height)")
         XCTAssertEqual(clip.bounds.origin.y, settledBottomY, accuracy: 1)
         clip.scroll(to: NSPoint(x: 0, y: settledBottomY))
         scroll.reflectScrolledClipView(clip)
@@ -661,11 +665,50 @@ final class CodexGroupingVisualTests: XCTestCase {
         let finalBottom = max(0, document.bounds.height - clip.bounds.height)
         let finalBottomY: CGFloat = document.isFlipped ? finalBottom : 0
         let visibleLastStep = try XCTUnwrap(findField("Step 9", in: hosting))
-        print("AITM long-plan second motion: content=\(document.bounds.height) viewport=\(clip.bounds.height) offset=\(clip.bounds.origin.y) end=\(finalBottom) knob=\(scrollKnob.doubleValue) lastVisible=\(visibleLastStep.visibleRect.height)/\(visibleLastStep.bounds.height)")
+        print("AITM paused second motion: content=\(document.bounds.height) viewport=\(clip.bounds.height) offset=\(clip.bounds.origin.y) end=\(finalBottom) knob=\(scrollKnob.doubleValue) lastVisible=\(visibleHeight(visibleLastStep, in: scroll))/\(visibleLastStep.bounds.height)")
         XCTAssertEqual(clip.bounds.origin.y, finalBottomY, accuracy: 1, "The updated bottom must be reachable")
-        XCTAssertGreaterThanOrEqual(visibleLastStep.visibleRect.height, visibleLastStep.bounds.height - 1,
+        XCTAssertGreaterThanOrEqual(visibleHeight(visibleLastStep, in: scroll), visibleLastStep.bounds.height - 1,
                                     "The final step must be fully visible at the bottom")
         XCTAssertEqual(scrollKnob.doubleValue, 1, accuracy: 0.01)
+        func reachEndWithWheel(_ target: NSScrollView, label: String) throws {
+            let targetDocument = try XCTUnwrap(target.documentView)
+            let targetClip = target.contentView
+            let targetKnob = try XCTUnwrap(target.verticalScroller as? OverlayScrollerProbe.PlanScroller)
+            func move(_ delta: Int32) throws {
+                let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                                  wheel1: delta, wheel2: 0, wheel3: 0))
+                target.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                hosting.layoutSubtreeIfNeeded()
+            }
+            func resetTop() {
+                let extent = max(0, targetDocument.bounds.height - targetClip.bounds.height)
+                targetClip.scroll(to: NSPoint(x: 0, y: targetDocument.isFlipped ? 0 : extent))
+                target.reflectScrolledClipView(targetClip)
+                hosting.layoutSubtreeIfNeeded()
+            }
+            resetTop()
+            try move(-60)
+            let negative = targetKnob.doubleValue
+            resetTop()
+            try move(60)
+            let positive = targetKnob.doubleValue
+            let delta: Int32 = negative > positive ? -90 : 90
+            XCTAssertGreaterThan(max(negative, positive), 0, "A wheel direction must move toward the end")
+            resetTop()
+            var count = 0
+            for _ in 0..<30 {
+                try move(delta)
+                count += 1
+                if targetKnob.doubleValue >= 0.999 { break }
+            }
+            let field = try XCTUnwrap(findField("Step 9", in: hosting))
+            let shown = visibleHeight(field, in: target)
+            print("AITM \(label) wheel: count=\(count) knob=\(targetKnob.doubleValue) lastVisible=\(shown)/\(field.bounds.height)")
+            XCTAssertEqual(targetKnob.doubleValue, 1, accuracy: 0.01, "The wheel must reach the end")
+            XCTAssertGreaterThanOrEqual(shown, field.bounds.height - 1, "The wheel must expose the complete final step")
+        }
+        try reachEndWithWheel(scroll, label: "paused")
         let middleY = finalBottom / 2
         func wheelPosition(_ delta: Int32) throws -> CGFloat {
             clip.scroll(to: NSPoint(x: 0, y: middleY))
@@ -689,7 +732,17 @@ final class CodexGroupingVisualTests: XCTestCase {
         settle()
         XCTAssertFalse(active.codexAgentCountAtTitle)
         XCTAssertEqual(scrollViews(in: hosting).count, 1)
-        XCTAssertNotNil(scrollViews(in: hosting).first?.verticalScroller as? OverlayScrollerProbe.PlanScroller)
+        let activeScroll = try XCTUnwrap(scrollViews(in: hosting).first)
+        let activeDocument = try XCTUnwrap(activeScroll.documentView)
+        let activeExtent = max(0, activeDocument.bounds.height - activeScroll.contentView.bounds.height)
+        activeScroll.contentView.scroll(to: NSPoint(x: 0, y: activeDocument.isFlipped ? activeExtent : 0))
+        activeScroll.reflectScrolledClipView(activeScroll.contentView)
+        settle()
+        let activeKnob = try XCTUnwrap(activeScroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
+        let activeFinal = max(0, activeDocument.bounds.height - activeScroll.contentView.bounds.height)
+        let activeLast = try XCTUnwrap(findField("Step 9", in: hosting))
+        print("AITM active first motion: estimated=\(activeExtent) content=\(activeDocument.bounds.height) viewport=\(activeScroll.contentView.bounds.height) offset=\(activeScroll.contentView.bounds.origin.y) end=\(activeFinal) knob=\(activeKnob.doubleValue) lastVisible=\(visibleHeight(activeLast, in: activeScroll))/\(activeLast.bounds.height)")
+        try reachEndWithWheel(activeScroll, label: "active")
         store.testReplacePreviewTasks([paused])
         settle()
         XCTAssertTrue(paused.codexAgentCountAtTitle)
