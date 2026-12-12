@@ -1,7 +1,7 @@
 name: Synthetic macOS task race
 on:
   push:
-    branches: ['codex/macos-group-stability-5354f6-20261213']
+    branches: ['codex/macos-group-check-e0a5d0-20261213']
     paths: ['.github/workflows/macos-activity-regression-20261212.yml', '.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
 permissions:
   contents: read
@@ -61,9 +61,9 @@ jobs:
           mkdir -p "$task_root/source" "$task_root/template" "$task_root/hooks" "$task_root/temp" "$task_root/npm-cache" "$task_root/swift-cache" "$task_root/swift-config" "$task_root/swift-security" "$task_root/clang-cache"
           : > "$task_root/npmrc"
           git -c credential.helper= -c core.hooksPath="$task_root/hooks" -c init.templateDir="$task_root/template" init --quiet "$task_root/source"
-          git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "5354f673571ffd14369940a78a58cc5b0541bb5d"
+          git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "e0a5d08c634fad5af891e07763414500f45ccc6a"
           git -C "$task_root/source" -c core.hooksPath="$task_root/hooks" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$task_root/source" rev-parse HEAD)" = "5354f673571ffd14369940a78a58cc5b0541bb5d"
+          test "$(git -C "$task_root/source" rev-parse HEAD)" = "e0a5d08c634fad5af891e07763414500f45ccc6a"
           cat > "$task_stage/profile.sb" <<'PROFILE'
           (version 1)
           (allow default)
@@ -320,8 +320,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "5354f673571ffd14369940a78a58cc5b0541bb5d"
-          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse 'HEAD^{tree}')" = "381bbf814b7b83d91f26c0e6d3494e392683c545"
+          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "e0a5d08c634fad5af891e07763414500f45ccc6a"
+          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse 'HEAD^{tree}')" = "605c30a144e26d5de6baec16f28d22e7930e8a6c"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
       - name: Build synthetic regression tests
