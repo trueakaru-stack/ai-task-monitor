@@ -9,9 +9,12 @@ struct CodexLifecycleState {
     var startKey = ""
     var startedAt: Date?
     var lastActiveEvent: Date?
+    private var lastActiveEventUpperBound: Date?
     var latestEvent: Date?
     var sawStart = false
     var terminalUncertain = false
+
+    init() {}
 
     mutating func consume(_ record: [String: Any], sessionID: String? = nil) {
         guard record.string("type") == "event_msg", let payload = record.object("payload") else { return }
@@ -20,7 +23,7 @@ struct CodexLifecycleState {
         }
         let type = payload.string("type")
         let eventTurnID = payload.string("turn_id")
-        let date = FileHelpers.isoDate(record["timestamp"])
+        let date = Self.timestampBounds(record["timestamp"])?.lowerBound
         if let date, latestEvent.map({ date > $0 }) ?? true { latestEvent = date }
         switch type {
         case "task_started", "turn_started":
@@ -34,6 +37,7 @@ struct CodexLifecycleState {
             startKey = !eventTurnID.isEmpty ? "turn:\(eventTurnID)" : (timestamp.isEmpty ? "" : "time:\(timestamp)")
             startedAt = date
             lastActiveEvent = nil
+            lastActiveEventUpperBound = nil
             sawStart = true
         case "task_complete", "turn_complete", "turn_aborted":
             if !turnID.isEmpty && !eventTurnID.isEmpty && turnID != eventTurnID {
@@ -51,13 +55,42 @@ struct CodexLifecycleState {
         default:
             if !turnID.isEmpty && !eventTurnID.isEmpty && turnID != eventTurnID { return }
         }
-        if running, let date, lastActiveEvent.map({ date > $0 }) ?? true { lastActiveEvent = date }
+        if running { observeActiveTimestamp(record["timestamp"]) }
     }
 
-    func isRunning(observedSince: Date?) -> Bool {
+    // Foundation's ISO8601DateFormatter reduces parsed fractional seconds to
+    // milliseconds. Preserve the source digits and their actual precision so
+    // a start next to the monitor boundary is not mistaken for an older one.
+    private static func timestampBounds(_ value: Any?) -> (lowerBound: Date, upperBound: Date)? {
+        guard let text = value as? String, let parsed = FileHelpers.isoDate(text) else { return nil }
+        guard let dot = text.firstIndex(of: ".") else { return (parsed, parsed.addingTimeInterval(1)) }
+        let digits = text[text.index(after: dot)...].prefix { $0 >= "0" && $0 <= "9" }.prefix(9)
+        guard !digits.isEmpty, let fraction = Double("0." + String(digits)) else { return nil }
+        let lower = Date(timeIntervalSince1970: floor(parsed.timeIntervalSince1970) + fraction)
+        let resolution = pow(10.0, -Double(digits.count))
+        return (lower, lower.addingTimeInterval(resolution))
+    }
+
+    mutating func observeActiveTimestamp(_ value: Any?) {
+        guard running, let bounds = Self.timestampBounds(value) else { return }
+        if latestEvent.map({ bounds.lowerBound > $0 }) ?? true { latestEvent = bounds.lowerBound }
+        if lastActiveEvent.map({ bounds.lowerBound > $0 }) ?? true { lastActiveEvent = bounds.lowerBound }
+        if lastActiveEventUpperBound.map({ bounds.upperBound > $0 }) ?? true {
+            lastActiveEventUpperBound = bounds.upperBound
+        }
+    }
+
+    func isRunning(observedSince: Date?, fileModified: Date? = nil, fileCreated: Date? = nil) -> Bool {
         guard running else { return false }
         guard let observedSince else { return true }
-        return lastActiveEvent.map { $0 >= observedSince } ?? false
+        if lastActiveEvent.map({ $0 >= observedSince }) ?? false { return true }
+        // A coarse timestamp cannot tell which side of the boundary it was
+        // written on. Require a newly created and modified rollout as well;
+        // touching a pre-existing history must not revive its old task.
+        guard let upperBound = lastActiveEventUpperBound, upperBound > observedSince,
+              let fileModified, fileModified >= observedSince,
+              let fileCreated, fileCreated >= observedSince else { return false }
+        return true
     }
 
     static func parse(_ tail: String, seed: CodexLifecycleState? = nil, sessionID: String? = nil) -> CodexLifecycleState {

@@ -864,6 +864,122 @@ final class CodexExecDiscoveryTests: XCTestCase {
         reader.waitForAmbiguousObservationForTests()
     }
 
+    func testFreshRolloutsRespectSubmillisecondMonitorBoundary() throws {
+        let second = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 10)
+        let prefix = String(ISO8601DateFormatter().string(from: second).dropLast())
+        let observedSince = second.addingTimeInterval(0.1235)
+        let cases: [(String, Bool)] = [
+            (prefix + ".123600000Z", true),
+            (prefix + ".123400000Z", false),
+            (prefix + ".123Z", true),
+            (prefix + ".122Z", false)
+        ]
+        for indexed in [true, false] {
+            for (timestamp, expected) in cases {
+                let root = try makeRoot()
+                defer { try? FileManager.default.removeItem(at: root) }
+                if indexed { try indexRows(root, [(first, "Parent")]) }
+                let file = try rollout(root, fileID: first)
+                let rows: [[String: Any]] = [
+                    ["timestamp": timestamp, "type": "session_meta",
+                     "payload": ["id": first, "source": "exec", "thread_source": "user"]],
+                    ["timestamp": timestamp, "type": "event_msg",
+                     "payload": ["type": "task_started", "turn_id": "synthetic-turn"]]
+                ]
+                var bytes = Data()
+                for row in rows {
+                    bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]))
+                    bytes.append(0x0a)
+                }
+                try writeFixture(bytes, to: file)
+                let reader = CodexTaskReader(codexHome: root)
+                var snapshot = try reader.readSnapshot(observedSince: observedSince)
+                if !indexed {
+                    for _ in 0..<6 {
+                        reader.waitForAmbiguousObservationForTests()
+                        snapshot = try reader.readSnapshot(observedSince: observedSince)
+                        if expected && snapshot.tasks.contains(where: { $0.id == first }) { break }
+                    }
+                }
+                XCTAssertEqual(snapshot.tasks.contains { $0.id == first }, expected,
+                               "indexed=\(indexed), timestamp=\(timestamp)")
+                reader.waitForAmbiguousObservationForTests()
+            }
+        }
+    }
+
+    func testExistingRolloutWithNewStartAfterMonitorRemainsVisible() throws {
+        for digits in [6, 9] {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try indexRows(root, [(first, "Parent")])
+            let file = try rollout(root, fileID: first)
+            Thread.sleep(forTimeInterval: 0.01)
+            let milliseconds = Int64(floor(Date().timeIntervalSince1970 * 1_000))
+            let seconds = milliseconds / 1_000
+            let fractional = Int(milliseconds % 1_000)
+            let observedSince = Date(timeIntervalSince1970: Double(milliseconds) / 1_000 + 0.0003)
+            let prefix = String(ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(seconds))).dropLast())
+            let timestamp = digits == 6
+                ? prefix + String(format: ".%06dZ", fractional * 1_000 + 700)
+                : prefix + String(format: ".%09dZ", fractional * 1_000_000 + 700_000)
+            while Date() < observedSince.addingTimeInterval(0.002) { Thread.sleep(forTimeInterval: 0.001) }
+            let event: [String: Any] = ["timestamp": timestamp, "type": "event_msg",
+                                        "payload": ["type": "task_started", "turn_id": "resumed-turn"]]
+            var bytes = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
+            bytes.append(0x0a)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: bytes)
+            try handle.close()
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            let created = try XCTUnwrap(attributes[.creationDate] as? Date)
+            let modified = try XCTUnwrap(attributes[.modificationDate] as? Date)
+            XCTAssertLessThan(created, observedSince)
+            XCTAssertGreaterThanOrEqual(modified, observedSince)
+            let reader = CodexTaskReader(codexHome: root)
+            let snapshot = try reader.readSnapshot(observedSince: observedSince)
+            XCTAssertEqual(snapshot.tasks.first { $0.id == first }?.startKey, "turn:resumed-turn",
+                           "timestamp has \(digits) fractional digits")
+            reader.waitForAmbiguousObservationForTests()
+        }
+    }
+
+    func testCompletedTurnRemainsTerminalAcrossMonitorBoundary() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try indexRows(root, [(first, "Parent")])
+        let file = try rollout(root, fileID: first)
+        let second = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 10)
+        let prefix = String(ISO8601DateFormatter().string(from: second).dropLast())
+        let rows: [[String: Any]] = [
+            ["timestamp": prefix + ".123200000Z", "type": "session_meta",
+             "payload": ["id": first, "source": "exec", "thread_source": "user"]],
+            ["timestamp": prefix + ".123200000Z", "type": "event_msg",
+             "payload": ["type": "task_started", "turn_id": "completed-turn"]],
+            ["timestamp": prefix + ".123400000Z", "type": "event_msg",
+             "payload": ["type": "task_complete", "turn_id": "completed-turn"]]
+        ]
+        var bytes = Data()
+        for row in rows {
+            bytes.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]))
+            bytes.append(0x0a)
+        }
+        try writeFixture(bytes, to: file)
+        let currentReader = CodexTaskReader(codexHome: root)
+        let current = try currentReader.readSnapshot(observedSince: second.addingTimeInterval(0.123),
+                                                      previouslyObserved: [first])
+        XCTAssertTrue(current.terminalIDs.contains(first))
+        XCTAssertFalse(current.tasks.contains { $0.id == first })
+        currentReader.waitForAmbiguousObservationForTests()
+        let olderReader = CodexTaskReader(codexHome: root)
+        let older = try olderReader.readSnapshot(observedSince: second.addingTimeInterval(0.1235),
+                                                  previouslyObserved: [first])
+        XCTAssertFalse(older.terminalIDs.contains(first))
+        XCTAssertFalse(older.tasks.contains { $0.id == first })
+        olderReader.waitForAmbiguousObservationForTests()
+    }
+
     @MainActor
     func testTaskStoreGroupsVerifiedChildAndKeepsSelectionAndDisclosure() throws {
         AppLanguage.previewOverride = .en
