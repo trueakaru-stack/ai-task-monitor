@@ -1,0 +1,71 @@
+import AppKit
+import CoreGraphics
+import Darwin
+import Foundation
+import ScreenCaptureKit
+
+// Captures only the explicitly identified application process on a disposable
+// hosted runner. The invoking shell verifies and controls the sandboxed child.
+@available(macOS 14.0, *)
+@main
+struct CaptureWindow {
+    static func main() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
+              env["RUNNER_OS"] == "macOS", env["AITM_MACOS_TEST_SANDBOX"] == "1",
+              env["AITM_SYNTHETIC_REQUIRED"] == "1", let tempPath = env["AITM_SYNTHETIC_TEST_ROOT"],
+              let deniedPath = env["AITM_CI_DENIED_FILE"], CommandLine.arguments.count == 4,
+              let pid = Int32(CommandLine.arguments[1]), pid > 1 else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let denied = deniedPath.withCString { open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
+        if denied >= 0 { close(denied); throw CocoaError(.fileReadNoPermission) }
+        guard errno == EACCES || errno == EPERM else { throw CocoaError(.fileReadNoPermission) }
+        let temp = URL(fileURLWithPath: tempPath, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+        let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true).standardizedFileURL
+        let expected = URL(fileURLWithPath: CommandLine.arguments[3]).standardizedFileURL.resolvingSymlinksInPath()
+        guard root == root.resolvingSymlinksInPath(), root.deletingLastPathComponent() == temp,
+              root.lastPathComponent.hasPrefix("aitm-live-app."),
+              expected.path.hasPrefix(root.path + "/"), CGPreflightScreenCaptureAccess() else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        guard let application = NSRunningApplication(processIdentifier: pid),
+              let executable = application.executableURL?.standardizedFileURL.resolvingSymlinksInPath(),
+              executable == expected, !application.isTerminated else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        for _ in 0..<40 {
+            guard !application.isTerminated else { throw CocoaError(.fileReadUnknown) }
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let windows = content.windows.filter {
+                $0.owningApplication?.processID == pid && $0.frame.width >= 300 && $0.frame.height >= 150
+            }
+            if windows.count == 1 {
+                let window = windows[0]
+                let filter = SCContentFilter(desktopIndependentWindow: window)
+                let configuration = SCStreamConfiguration()
+                configuration.width = max(1, Int(window.frame.width))
+                configuration.height = max(1, Int(window.frame.height))
+                configuration.showsCursor = false
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+                guard image.width >= 300, image.height >= 150,
+                      let bytes = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                let output = root.appendingPathComponent("running-app-window.png")
+                let descriptor = output.path.withCString {
+                    open($0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+                }
+                guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
+                let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                try handle.write(contentsOf: bytes)
+                try handle.close()
+                print("Captured the specified application window: \(image.width)x\(image.height)")
+                return
+            }
+            guard windows.isEmpty else { throw CocoaError(.fileReadUnknown) }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        throw CocoaError(.fileReadUnknown)
+    }
+}
