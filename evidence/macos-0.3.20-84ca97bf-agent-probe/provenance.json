@@ -1,0 +1,13 @@
+{
+  "platform": "macOS 26 hosted runner",
+  "applicationVersion": "0.3.20",
+  "sourceCommit": "84ca97bf7d10e69491502d246ebe0e3b74425570",
+  "candidateRun": 48992810928,
+  "dmgSha256": "b9e10fedc265bf230a10838b5b7a6ea37d9e633bbfec5f3e18e7cca64e5b7d7e",
+  "content": "Example task and assistant data; windows captured from the mounted application.",
+  "probeExitCode": 0,
+  "images": {
+    "agents-expanded-0.3.20-ru-light.png": "4aafda6830c32ed45195cbfc57ced06ba80e26bdad6ca3afd62b3659bd5c511a",
+    "agents-bottom-0.3.20-ru-light.png": "a41454c57d6dd8bdb759ba34594a2d0c88211c0bed33ce4b69495c970fc9f319"
+  }
+}

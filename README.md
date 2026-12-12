@@ -154,6 +154,8 @@ Task titles and activities are examples. The Windows images are WPF previews of 
 
 Captures of the app running from the DMG on macOS 15 and 26 hosted runners. Task titles and activities are examples.
 
+[Прокрутка списка помощников в приложении / Scrolling assistants in the app](evidence/macos-0.3.20-84ca97bf-agent-probe/agents-bottom-0.3.20-ru-light.png)
+
 #### Окна XCTest / XCTest windows
 
 | Развёрнуто / Expanded | Компактно с планом / Compact with plan | Компактно без плана / Compact without plan |
