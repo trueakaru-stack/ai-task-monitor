@@ -25,21 +25,33 @@ struct CaptureWindow {
         let temp = URL(fileURLWithPath: tempPath, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
         let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true).standardizedFileURL
         let expected = URL(fileURLWithPath: CommandLine.arguments[3]).standardizedFileURL.resolvingSymlinksInPath()
+        func mark(_ step: String) {
+            FileHandle.standardError.write(Data("capture-helper: \(step)\n".utf8))
+        }
+        mark("before AppKit initialization")
         _ = NSApplication.shared
         NSApplication.shared.setActivationPolicy(.prohibited)
+        mark("after AppKit initialization")
         guard root == root.resolvingSymlinksInPath(), root.deletingLastPathComponent() == temp,
               root.lastPathComponent.hasPrefix("aitm-live-app."),
-              expected.path.hasPrefix(root.path + "/"), CGPreflightScreenCaptureAccess() else {
+              expected.path.hasPrefix(root.path + "/") else {
             throw CocoaError(.fileReadNoPermission)
         }
+        mark("before CGPreflightScreenCaptureAccess")
+        guard CGPreflightScreenCaptureAccess() else { throw CocoaError(.fileReadNoPermission) }
+        mark("after CGPreflightScreenCaptureAccess")
+        mark("before NSRunningApplication lookup")
         guard let application = NSRunningApplication(processIdentifier: pid),
               let executable = application.executableURL?.standardizedFileURL.resolvingSymlinksInPath(),
               executable == expected, !application.isTerminated else {
             throw CocoaError(.fileReadNoPermission)
         }
+        mark("after NSRunningApplication lookup")
         for _ in 0..<40 {
             guard !application.isTerminated else { throw CocoaError(.fileReadUnknown) }
+            mark("before SCShareableContent lookup")
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            mark("after SCShareableContent lookup")
             let windows = content.windows.filter {
                 $0.owningApplication?.processID == pid && $0.frame.width >= 300 && $0.frame.height >= 150
             }
@@ -50,7 +62,9 @@ struct CaptureWindow {
                 configuration.width = max(1, Int(window.frame.width))
                 configuration.height = max(1, Int(window.frame.height))
                 configuration.showsCursor = false
+                mark("before SCScreenshotManager capture")
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+                mark("after SCScreenshotManager capture")
                 guard image.width >= 300, image.height >= 150,
                       let bytes = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
                     throw CocoaError(.fileWriteUnknown)
