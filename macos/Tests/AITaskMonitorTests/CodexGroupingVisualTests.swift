@@ -621,6 +621,45 @@ final class CodexGroupingVisualTests: XCTestCase {
             if let field = view as? TruncatingTextField, field.stringValue == text { return field }
             return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
         }
+        func visibleHeight(_ field: NSView, in scroll: NSScrollView) -> CGFloat {
+            let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: hosting)
+            return viewport.intersection(field.convert(field.bounds, to: hosting)).height
+        }
+        func dragToEnd(_ target: NSScrollView, fieldName: String, label: String) throws {
+            let targetDocument = try XCTUnwrap(target.documentView)
+            let targetClip = target.contentView
+            let scroller = try XCTUnwrap(target.verticalScroller)
+            let extent = max(0, targetDocument.bounds.height - targetClip.bounds.height)
+            targetClip.scroll(to: NSPoint(x: 0, y: targetDocument.isFlipped ? 0 : extent))
+            target.reflectScrolledClipView(targetClip)
+            settle()
+            let knob = scroller.rect(for: .knob)
+            let slot = scroller.rect(for: .knobSlot)
+            XCTAssertGreaterThan(knob.height, 0)
+            let towardMaximum = abs(knob.midY - slot.minY) < abs(knob.midY - slot.maxY)
+            let targetY = towardMaximum ? slot.maxY - knob.height / 2 : slot.minY + knob.height / 2
+            let downPoint = scroller.convert(NSPoint(x: knob.midX, y: knob.midY), to: nil)
+            let dragPoint = scroller.convert(NSPoint(x: knob.midX, y: targetY), to: nil)
+            func mouse(_ type: NSEvent.EventType, _ point: NSPoint, _ number: Int) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: number, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+            }
+            NSApp.postEvent(try mouse(.leftMouseUp, dragPoint, 3), atStart: true)
+            NSApp.postEvent(try mouse(.leftMouseDragged, dragPoint, 2), atStart: true)
+            scroller.mouseDown(with: try mouse(.leftMouseDown, downPoint, 1))
+            settle()
+            let actualEnd = max(0, targetDocument.bounds.height - targetClip.bounds.height)
+            guard let last = findField(fieldName, in: hosting) else {
+                XCTFail("The final item was not realized after dragging")
+                print("AITM \(label) drag: knob=\(scroller.doubleValue) offset=\(targetClip.bounds.origin.y) end=\(actualEnd) last=missing")
+                return
+            }
+            let shown = visibleHeight(last, in: target)
+            print("AITM \(label) drag: knob=\(scroller.doubleValue) offset=\(targetClip.bounds.origin.y) end=\(actualEnd) lastVisible=\(shown)/\(last.bounds.height)")
+            XCTAssertEqual(scroller.doubleValue, 1, accuracy: 0.01, "Dragging must reach the end")
+            XCTAssertGreaterThanOrEqual(shown, last.bounds.height - 1, "The final item must be fully visible")
+        }
         settle()
         XCTAssertTrue(paused.codexAgentCountAtTitle)
         XCTAssertGreaterThan(CGFloat(agents.count * 16 + (agents.count - 1) * 9), 180)
@@ -644,6 +683,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         let titleGap = document.isFlipped ? agentInDocument.minY - document.bounds.minY
             : document.bounds.maxY - agentInDocument.maxY
         XCTAssertEqual(titleGap, 12, accuracy: 2, "The title-level list keeps its 12-point top spacing")
+        try dragToEnd(scroll, fieldName: "Step 9", label: "paused")
         clip.scroll(to: NSPoint(x: 0, y: bottomY))
         scroll.reflectScrolledClipView(clip)
         settle()
@@ -653,10 +693,6 @@ final class CodexGroupingVisualTests: XCTestCase {
         let bottom = max(0, document.bounds.height - clip.bounds.height)
         let settledBottomY: CGFloat = document.isFlipped ? bottom : 0
         let scrollKnob = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
-        func visibleHeight(_ field: NSView, in scroll: NSScrollView) -> CGFloat {
-            let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: hosting)
-            return viewport.intersection(field.convert(field.bounds, to: hosting)).height
-        }
         print("AITM paused first motion: estimated=\(estimatedBottom) content=\(document.bounds.height) viewport=\(clip.bounds.height) offset=\(clip.bounds.origin.y) end=\(bottom) knob=\(scrollKnob.doubleValue) lastVisible=\(visibleHeight(lastStep, in: scroll))/\(lastStep.bounds.height)")
         XCTAssertEqual(clip.bounds.origin.y, settledBottomY, accuracy: 1)
         clip.scroll(to: NSPoint(x: 0, y: settledBottomY))
@@ -749,6 +785,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         let activeFinal = max(0, activeDocument.bounds.height - activeScroll.contentView.bounds.height)
         let activeLast = try XCTUnwrap(findField("Step 9", in: hosting))
         print("AITM active first motion: estimated=\(activeExtent) content=\(activeDocument.bounds.height) viewport=\(activeScroll.contentView.bounds.height) offset=\(activeScroll.contentView.bounds.origin.y) end=\(activeFinal) knob=\(activeKnob.doubleValue) lastVisible=\(visibleHeight(activeLast, in: activeScroll))/\(activeLast.bounds.height)")
+        try dragToEnd(activeScroll, fieldName: "Step 9", label: "active")
         try reachEndWithWheel(activeScroll, label: "active")
         store.testReplacePreviewTasks([paused])
         settle()
@@ -763,6 +800,52 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertEqual(scrollViews(in: hosting).count, 1)
         XCTAssertFalse(scrollViews(in: hosting).first?.verticalScroller is OverlayScrollerProbe.PlanScroller,
                        "Without a plan the existing agent scrollbar must remain")
+        try dragToEnd(try XCTUnwrap(scrollViews(in: hosting).first), fieldName: "Assistant 12", label: "no-plan")
+    }
+    @MainActor
+    func testLargePausedPlanKeepsRowsLazy() throws {
+        guard ProcessInfo.processInfo.environment["AITM_SYNTHETIC_REQUIRED"] == "1" else {
+            throw XCTSkip("Requires the isolated hosted runner")
+        }
+        let root = try claudeSyntheticDirectory(prefix: "aitm-large-paused-plan-")
+        let agents = (1...1_000).map { number in
+            CodexAgentDetail(id: "agent-\(number)", title: "Agent \(number)", activity: "Checking data",
+                             isActive: true, isUnconfirmed: false)
+        }
+        let task = MonitoredTask(id: "large", provider: .codex, title: "Review events", activity: "Checking data",
+            isActive: true, progress: nil, progressKind: .none,
+            steps: (1...1_000).map { number in
+                TaskStep(id: "step-\(number)", title: "Stage \(number)", status: .pending)
+            }, updatedAt: .distantPast, codexAgentCount: agents.count, codexAgents: agents)
+        let store = TaskStore(codexReader: CodexTaskReader(codexHome: root.appendingPathComponent("missing-codex")),
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("missing-claude")),
+                              previewTasks: [task])
+        store.toggleCodexGroup(task.id)
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let start = CFAbsoluteTimeGetCurrent()
+        let size = NSSize(width: 520, height: 600)
+        let hosting = NSHostingView(rootView: SyntheticAgentTaskCard().environmentObject(store))
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        window.orderFrontRegardless()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        hosting.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        func fields(in view: NSView) -> [TruncatingTextField] {
+            ((view as? TruncatingTextField).map { [$0] } ?? []) + view.subviews.flatMap { fields(in: $0) }
+        }
+        let realized = fields(in: hosting).filter {
+            $0.stringValue.hasPrefix("Agent ") || $0.stringValue.hasPrefix("Stage ")
+        }.count
+        print("AITM large paused layout: agents=1000 stages=1000 realized=\(realized) elapsed=\(elapsed)")
+        XCTAssertGreaterThan(realized, 0)
+        XCTAssertLessThan(realized, 250, "Offscreen agents and stages must not all be constructed")
+        XCTAssertLessThan(elapsed, 3, "The first layout of a large paused task must remain responsive")
     }
     #endif
 
