@@ -396,7 +396,8 @@ struct CodexTaskReader {
                 }
                 continue
             }
-            guard state.isRunning(observedSince: currentSince) else { continue }
+            guard state.isRunning(observedSince: currentSince, fileModified: modified,
+                                  fileCreated: attributes[.creationDate] as? Date) else { continue }
             if let recovered, state.turnID != recovered.turnID {
                 guard Self.hasRecoveredStart(in: tail, id: id, turn: state.turnID),
                       let device = (attributes[.systemNumber] as? NSNumber)?.uint64Value,
@@ -616,7 +617,8 @@ struct CodexTaskReader {
                     continue
                 }
                 let currentSince = (previouslyObserved.contains(id) || lateWithWriterFile) ? nil : observedSince
-                guard state.isRunning(observedSince: currentSince) else { continue }
+                guard state.isRunning(observedSince: currentSince, fileModified: record.modified,
+                                      fileCreated: attributes[.creationDate] as? Date) else { continue }
                 if let observedSince {
                     result.toolEvents[id] = CodexToolEventParser.parse(tail: record.tail, since: observedSince, now: now,
                         sessionID: id, file: CodexFileIdentity(device: record.device, inode: record.inode),
@@ -1832,11 +1834,7 @@ struct CodexTaskReader {
                     ((payload["thread_id"] as? String).map { $0.isEmpty || $0 == id } ?? false)
                 let turnMatches = payload["turn_id"] == nil ||
                     ((payload["turn_id"] as? String).map { $0.isEmpty || $0 == state.turnID } ?? false)
-                if threadMatches && turnMatches,
-                   let date = FileHelpers.isoDate(record["timestamp"]) {
-                    if state.latestEvent.map({ date > $0 }) ?? true { state.latestEvent = date }
-                    if state.lastActiveEvent.map({ date > $0 }) ?? true { state.lastActiveEvent = date }
-                }
+                if threadMatches && turnMatches { state.observeActiveTimestamp(record["timestamp"]) }
                 observe(record, payload: payload, id: id)
             }
             guard record.string("type") == "event_msg" else { return }
