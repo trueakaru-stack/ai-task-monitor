@@ -241,14 +241,82 @@ jobs:
             done
             (cd "$task_control" && /usr/bin/shasum -a 256 -c controls.sha256)
           done
+      - name: Verify the completed source run and both matrix jobs
+        env:
+          AITM_API_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$AITM_TEST_NODE_BIN" <<'NODE'
+          const expectedRepo = 'trueakaru-stack/ai-task-monitor';
+          const expectedSha = '84ca97bf7d10e69491502d246ebe0e3b74425570';
+          const expectedRun = 48992810928;
+          const expectedArtifact = `macos-0.3.20-candidate-${expectedSha}`;
+          if (process.env.GITHUB_REPOSITORY !== expectedRepo || process.env.GITHUB_API_URL !== 'https://api.github.com' || !process.env.AITM_API_TOKEN) {
+            throw new Error('Unexpected repository, GitHub API endpoint, or missing token');
+          }
+          async function read(endpoint) {
+            const response = await fetch(`https://api.github.com/repos/${expectedRepo}${endpoint}`, {
+              headers: {
+                Accept: 'application/vnd.github+json',
+                Authorization: `Bearer ${process.env.AITM_API_TOKEN}`,
+                'X-GitHub-Api-Version': '2022-11-28',
+                'User-Agent': 'ai-task-monitor-capture-check'
+              },
+              redirect: 'error'
+            });
+            if (!response.ok) throw new Error(`GitHub API request failed: HTTP ${response.status}`);
+            return response.json();
+          }
+          (async () => {
+            const run = await read(`/actions/runs/${expectedRun}`);
+            if (run.id !== expectedRun || run.head_sha !== expectedSha || run.event !== 'push' ||
+                run.path !== '.github/workflows/macos-card-candidate4-20261116.yml' ||
+                run.head_branch !== 'codex/macos-release-0320-20261212' ||
+                run.repository?.full_name !== expectedRepo || run.head_repository?.full_name !== expectedRepo ||
+                run.status !== 'completed' || run.conclusion !== 'success') {
+              throw new Error('Candidate workflow identity or result does not match');
+            }
+            const listing = await read(`/actions/runs/${expectedRun}/jobs?per_page=100&filter=latest`);
+            const expectedNames = [
+              'isolated (macos-15, /Applications/Xcode_16.1.app/Contents/Developer)',
+              'isolated (macos-26, /Applications/Xcode.app/Contents/Developer)'
+            ];
+            if (listing.total_count !== 2 || listing.jobs?.length !== 2) throw new Error('Unexpected candidate matrix');
+            for (const name of expectedNames) {
+              const matches = listing.jobs.filter(job => job.name === name);
+              if (matches.length !== 1 || matches[0].run_id !== expectedRun ||
+                  matches[0].status !== 'completed' || matches[0].conclusion !== 'success') {
+                throw new Error(`Candidate matrix job did not succeed: ${name}`);
+              }
+              if (name.includes('macos-15')) {
+                for (const step of ['Build and inspect isolated macOS app', 'Create and inspect isolated macOS image', 'Save isolated macOS candidate']) {
+                  if (matches[0].steps?.filter(item => item.name === step && item.status === 'completed' && item.conclusion === 'success').length !== 1) {
+                    throw new Error(`Candidate step did not succeed: ${step}`);
+                  }
+                }
+              }
+            }
+            const artifacts = await read(`/actions/runs/${expectedRun}/artifacts?per_page=100&name=${encodeURIComponent(expectedArtifact)}`);
+            if (artifacts.total_count !== 1 || artifacts.artifacts?.length !== 1 ||
+                artifacts.artifacts[0].name !== expectedArtifact || artifacts.artifacts[0].expired ||
+                artifacts.artifacts[0].workflow_run?.id !== expectedRun ||
+                artifacts.artifacts[0].workflow_run?.head_sha !== expectedSha ||
+                !/^sha256:[0-9a-f]{64}$/.test(artifacts.artifacts[0].digest ?? '')) {
+              throw new Error('Candidate artifact identity or digest metadata does not match');
+            }
+            console.log('Verified completed candidate run, both matrix jobs, packaging steps, and artifact digest metadata.');
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          NODE
       - name: Download the exact verified candidate artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: macos-0.3.20-candidate-84ca97bf7d10e69491502d246ebe0e3b74425570
           path: ${{ env.AITM_TEST_TASK_ROOT }}/temp/candidate
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           run-id: 48992810928
+          digest-mismatch: error
       - name: Verify source and capture the running application
         shell: bash
         run: |
