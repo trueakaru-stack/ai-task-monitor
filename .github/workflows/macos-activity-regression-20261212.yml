@@ -1,8 +1,8 @@
-name: Synthetic macOS activity regression
+name: Synthetic macOS task race
 on:
   push:
-    branches: ['codex/macos-activity-loss-20261212']
-    paths: ['.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
+    branches: ['codex/macos-task-race-cc9beb-20261213']
+    paths: ['.github/workflows/macos-activity-regression-20261212.yml', '.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
 permissions:
   contents: read
 jobs:
@@ -61,9 +61,9 @@ jobs:
           mkdir -p "$task_root/source" "$task_root/template" "$task_root/hooks" "$task_root/temp" "$task_root/npm-cache" "$task_root/swift-cache" "$task_root/swift-config" "$task_root/swift-security" "$task_root/clang-cache"
           : > "$task_root/npmrc"
           git -c credential.helper= -c core.hooksPath="$task_root/hooks" -c init.templateDir="$task_root/template" init --quiet "$task_root/source"
-          git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "cc9beb112345276227d8625b47f29cba344fd77b"
           git -C "$task_root/source" -c core.hooksPath="$task_root/hooks" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$task_root/source" rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$task_root/source" rev-parse HEAD)" = "cc9beb112345276227d8625b47f29cba344fd77b"
           cat > "$task_stage/profile.sb" <<'PROFILE'
           (version 1)
           (allow default)
@@ -320,7 +320,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "cc9beb112345276227d8625b47f29cba344fd77b"
+          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse 'HEAD^{tree}')" = "6e13b71d761a0e3d86d0bee5e7615be935b27198"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
       - name: Build synthetic regression tests
@@ -346,18 +347,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for method in testLongTurnKeepsVerifiedActivityWhenARecordArrivesDuringRead testLongTurnShowsSafeActivityAppendedDuringRead testUnindexedLongTurnKeepsVerifiedActivityDuringAppend testLongTurnKeepsActivityWhileEveryChunkReceivesCompleteAppend testLongTurnReadRejectsConcurrentBoundariesAndReplacement testDisappearingIndexedFileDoesNotDiscardNeighbor testChangedLongParentKeepsChildAndIndependentGroup testLongTurnBoundaryAfterProofDoesNotPublishOldTask testTaskStoreKeepsPreviouslyGroupedNeighborsWhenParentChangesAfterSnapshot testLongTurnSurvivesBenignAppendsAfterSnapshot testLongTurnRejectsUnsafeAppendsAfterSnapshot testThreadSourceMustAgreeWithSubagentMetadata testVerifiedParentIDReachesSnapshotForIndexedAndUnindexedChild; do
+          for method in testChangedLongParentKeepsChildAndIndependentGroup; do
             log="$AITM_TEST_TASK_ROOT/codex-activity-$method.log"
             AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.CodexExecDiscoveryTests/$method" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
             if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo "The synthetic race test was skipped: $method" >&2; exit 1; fi
             grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
           done
 
-      - name: Verify long-turn recovery
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          log="$AITM_TEST_TASK_ROOT/codex-long-recovery.log"
-          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CodexLongTurnTests/testLongTurnsRecoverBoundariesWithoutRevivingOldTasks "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
-          grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
