@@ -13,6 +13,7 @@ task_root="${AITM_TEST_TASK_ROOT:?}"
 task_control="${AITM_TEST_CONTROL_ROOT:?}"
 task_run="$task_control/run-isolated"
 task_policy="$task_control/profile-offline.sb"
+task_node="${AITM_TEST_NODE_BIN:?}"
 case "$task_root" in /Users/runner/work/_temp/aitm-card-tests.*) ;; *) exit 1;; esac
 case "$task_control" in /Users/runner/work/_temp/aitm-card-control.*/mount) ;; *) exit 1;; esac
 case "$task_dmg" in "$task_root"/*) ;; *) exit 1;; esac
@@ -21,6 +22,24 @@ test -d "$task_root" && test ! -L "$task_root"
 test "$(cd -P "$task_root" && pwd -P)" = "$task_root"
 test -f "$task_dmg" && test ! -L "$task_dmg"
 test "$(/usr/bin/stat -f %l "$task_dmg")" = 1
+"$task_node" - "$task_root" "$task_dmg" <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, file] = process.argv.slice(2);
+if (!path.isAbsolute(root) || !path.isAbsolute(file) || fs.realpathSync(root) !== root || fs.realpathSync(file) !== file) {
+  throw new Error('The image or task root is not a resolved absolute path');
+}
+const relative = path.relative(root, file);
+if (!relative || relative.startsWith('../') || path.isAbsolute(relative)) throw new Error('The image is outside the task root');
+let current = root;
+for (const [index, part] of relative.split('/').entries()) {
+  current = path.join(current, part);
+  const item = fs.lstatSync(current);
+  if (item.isSymbolicLink()) throw new Error('The image path contains a symbolic link');
+  if (index < relative.split('/').length - 1 && !item.isDirectory()) throw new Error('A parent is not a directory');
+  if (index === relative.split('/').length - 1 && (!item.isFile() || item.nlink !== 1)) throw new Error('The image is not a unique file');
+}
+NODE
 test "$(/usr/bin/shasum -a 256 "$task_dmg" | /usr/bin/awk '{print $1}')" = "$task_expected_sha"
 (cd "$task_control" && /usr/bin/shasum -a 256 -c controls.sha256)
 if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /bin/cat "$AITM_TEST_DENIED_FILE" >/dev/null 2>&1; then
@@ -62,7 +81,6 @@ task_binary="$task_app/Contents/MacOS/AITaskMonitor"
 test -d "$task_app" && test ! -L "$task_app" && test -x "$task_binary" && test ! -L "$task_binary"
 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/codesign --verify --deep --strict "$task_app"
 task_scripts="$task_root/source/.github/macos-live-window-evidence-20261212"
-task_node="${AITM_TEST_NODE_BIN:?}"
 task_swiftc="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_node" "$task_scripts/fixtures.mjs" create "$task_fixture"
 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swiftc" -parse-as-library \
