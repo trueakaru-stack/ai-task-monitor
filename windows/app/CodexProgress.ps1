@@ -8025,7 +8025,7 @@ if ($SnapshotFile) {
  if($PreviewRelatedAgentsShowcase){
   $demoCodex=@($script:lastAllTasks|Where-Object {[string]$_.Provider -eq 'codex'})
   $demoClaude=@($script:lastAllTasks|Where-Object {[string]$_.Provider -eq 'claude'})
-  if($demoCodex.Count -ne 1 -or $demoClaude.Count -ne 1 -or [int]$demoCodex[0].RelatedAgentCount -ne 3 -or
+  if($demoCodex.Count -ne 1 -or $demoClaude.Count -ne 1 -or [int]$demoCodex[0].RelatedAgentCount -ne $PreviewRelatedAgentCount -or
      -not [bool]$demoCodex[0].RelatedAgentsUnconfirmed -or -not $script:showProviderLabels){throw 'The two-source agent showcase is incomplete.'}
   function Find-ShowcaseAgentStatus($parent){
    if($parent -is [Windows.Controls.TextBlock] -and $parent.IsVisible -and $parent.Tag -ceq 'related-agent-status'){return $parent}
