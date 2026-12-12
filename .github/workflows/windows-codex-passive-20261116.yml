@@ -208,6 +208,12 @@ jobs:
                   Invoke-Isolated $powershell $arguments
                   if(-not [IO.File]::Exists((Join-Path $root "screenshots/$stem.png"))){throw 'Scrolled plan screenshot is missing.'}
                 }
+                foreach($theme in @('dark','light')){foreach($warningIndex in @(0,23)){
+                  $stem="shared-plan-scroll-$theme-warning-$warningIndex"
+                  $arguments=@('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'windows/app/CodexProgress.ps1'),'-PreviewActiveTasks','1','-PreviewScenario','planned','-PreviewRelatedAgents','-PreviewRelatedAgentsNamedTitle','-PreviewRelatedAgentsExpanded','-PreviewRelatedAgentCount','24','-PreviewAgentCountUiTest','-PreviewAgentCountWarningIndex',[string]$warningIndex,'-PreviewSharedScrollUiTest','-PreviewPlanLongSteps','-PreviewPlanNoActiveStep','-PreviewOffscreen','-ThemeOverride',$theme,'-LanguageOverride','ru','-DiagnosticDirectory',(Join-Path $root "temp/diagnostic-$stem"),'-PreferencesFile',(Join-Path $root "temp/preferences-$stem.json"),'-SnapshotFile',(Join-Path $root "screenshots/$stem.png"))
+                  Invoke-Isolated $powershell $arguments
+                  if(-not [IO.File]::Exists((Join-Path $root "screenshots/$stem.png"))){throw 'Shared plan scroll screenshot is missing.'}
+                }}
               }
               if($env:AITM_TEST_PART -eq 'screenshots-showcase'){
                 foreach($theme in @('dark','light')){foreach($language in @('ru','en')){foreach($frame in @('expanded-closed','expanded-open','compact-closed','compact-open','compact-claude')){
