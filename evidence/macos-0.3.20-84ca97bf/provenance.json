@@ -1,0 +1,14 @@
+{
+  "platform": "macOS 15 hosted runner",
+  "applicationVersion": "0.3.20",
+  "sourceCommit": "84ca97bf7d10e69491502d246ebe0e3b74425570",
+  "candidateRun": 48992810928,
+  "dmgSha256": "b9e10fedc265bf230a10838b5b7a6ea37d9e633bbfec5f3e18e7cca64e5b7d7e",
+  "content": "Example task data; windows captured from the mounted application.",
+  "images": {
+    "running-app-window-0.3.20-ru-light.png": "03393d7be34f01cca932790d7a97dc7190891f265d394babc2011e1cad2b7e48",
+    "running-app-window-0.3.20-ru-dark.png": "4ea8d67d9aa96f70d908362460de8b79452154e40b4302bc5f7d5daf2513ac67",
+    "running-app-window-0.3.20-en-light.png": "c2490fd606dd0c70ad0c3792290de953a9b5adb9652d57693dc791c77426f3b4",
+    "running-app-window-0.3.20-en-dark.png": "d099385bf7a96f3b7a9f1a9b3f10273d3cc4278baf99af7c8d6a80450f3e5e08"
+  }
+}
