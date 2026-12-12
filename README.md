@@ -138,9 +138,23 @@ Task titles and activities are examples. The images are WPF previews of the app 
 
 Task titles and activities are examples. The Windows images are WPF previews of the app.
 
-### macOS 0.3.19
+### macOS 0.3.20
 
-#### Нативные окна / Native windows
+#### Окно приложения из DMG / App window from DMG
+
+| macOS 15 · светлая | macOS 15 · тёмная |
+| --- | --- |
+| ![macOS 15, окно приложения, светлая тема](evidence/macos-0.3.20-84ca97bf/running-app-window-0.3.20-ru-light.png) | ![macOS 15, окно приложения, тёмная тема](evidence/macos-0.3.20-84ca97bf/running-app-window-0.3.20-ru-dark.png) |
+
+| macOS 26 · light | macOS 26 · dark |
+| --- | --- |
+| ![macOS 26 app window, light](evidence/macos-0.3.20-84ca97bf-macos26/running-app-window-0.3.20-en-light.png) | ![macOS 26 app window, dark](evidence/macos-0.3.20-84ca97bf-macos26/running-app-window-0.3.20-en-dark.png) |
+
+Снимки запущенного приложения из DMG на серверах macOS 15 и 26. Задачи и действия приведены для примера.
+
+Captures of the app running from the DMG on macOS 15 and 26 hosted runners. Task titles and activities are examples.
+
+#### Окна XCTest / XCTest windows
 
 | Развёрнуто / Expanded | Компактно с планом / Compact with plan | Компактно без плана / Compact without plan |
 | --- | --- | --- |
@@ -167,9 +181,9 @@ Task titles and activities are examples. The Windows images are WPF previews of 
 | ![macOS native settings top, dark](screenshots/macos-native-settings-top-dark.png) | ![macOS native settings journal, dark](screenshots/macos-native-settings-journal-dark.png) |
 | ![macOS native settings top, light](screenshots/macos-native-settings-top-light.png) | ![macOS native settings journal, light](screenshots/macos-native-settings-journal-light.png) |
 
-macOS 26: снимки нативного тестового окна. Задачи и профили показаны для примера.
+macOS 26: снимки окон XCTest, созданных из компонентов приложения. Это не снимки установленного приложения. Задачи и профили показаны для примера.
 
-macOS 26: captures of the native test window. Tasks and profiles are examples.
+macOS 26: captures of XCTest windows created from app components, not screenshots of the installed application. Tasks and profiles are examples.
 
 #### Превью интерфейса / Interface previews
 
