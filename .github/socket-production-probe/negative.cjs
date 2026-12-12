@@ -13,6 +13,8 @@ const tcpPort = Number(process.env.AITM_PROBE_TCP_PORT);
 const tcp6Port = Number(process.env.AITM_PROBE_TCP6_PORT);
 const bindPath = process.env.AITM_PROBE_BIND_PATH;
 const xctest = process.env.AITM_PROBE_XCTEST;
+const resultProbe = process.env.AITM_PROBE_RESULT_PATH;
+const bundleExecutable = process.env.AITM_PROBE_BUNDLE_EXECUTABLE;
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true');
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
@@ -37,6 +39,21 @@ fs.writeFileSync(path.join(root, 'inside-positive'), 'synthetic', { flag: 'wx', 
 denied(() => fs.readFileSync(marker), 'profile read');
 denied(() => fs.writeFileSync(marker, 'changed'), 'profile write');
 denied(() => { const fd = fs.openSync(xctest, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW); fs.closeSync(fd); }, 'XCTest write');
+if (resultProbe) {
+  assert.match(resultProbe, /^\/Users\/runner\/work\/_temp\/aitm-card-control\.[A-Za-z0-9]{8}\/swift-test-v2-write-probe$/);
+  denied(() => fs.readFileSync(resultProbe), 'host result read');
+  denied(() => { const fd = fs.openSync(resultProbe, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW); fs.closeSync(fd); }, 'host result write');
+}
+if (bundleExecutable) {
+  assert.match(bundleExecutable, /^\/Users\/runner\/work\/_temp\/aitm-card-tests\.[A-Za-z0-9]{8}\/xctest-readonly\/AITaskMonitorPackageTests\.xctest\/Contents\/MacOS\/AITaskMonitorPackageTests$/);
+  try {
+    const fd = fs.openSync(bundleExecutable, fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW);
+    fs.closeSync(fd);
+    throw new Error('Guarded XCTest bundle executable was writable');
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'EROFS'].includes(error.code)) throw error;
+  }
+}
 const xctestLink = path.join(root, 'xctest-symlink');
 fs.symlinkSync(xctest, xctestLink);
 denied(() => { const fd = fs.openSync(xctestLink, fs.constants.O_WRONLY); fs.closeSync(fd); }, 'XCTest symlink write');
