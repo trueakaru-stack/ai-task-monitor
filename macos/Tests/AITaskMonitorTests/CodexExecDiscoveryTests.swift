@@ -2210,9 +2210,13 @@ final class CodexExecDiscoveryTests: XCTestCase {
         }
         XCTAssertTrue(sawParentProof, "The long parent must be proved before the race")
         XCTAssertTrue(snapshot.tasks.contains { $0.id == first && $0.startKey == "turn:fixture-turn" })
+        XCTAssertEqual(snapshot.verifiedAgentIdentities[first]?.isRoot, true)
+        XCTAssertEqual(snapshot.verifiedAgentIdentities[second]?.isRoot, true)
         XCTAssertEqual(snapshot.verifiedAgentIdentities[revision]?.parentID, first)
         XCTAssertEqual(snapshot.verifiedAgentIdentities[otherChild]?.parentID, second)
         guard sawParentProof, snapshot.tasks.contains(where: { $0.id == first && $0.startKey == "turn:fixture-turn" }),
+              snapshot.verifiedAgentIdentities[first]?.isRoot == true,
+              snapshot.verifiedAgentIdentities[second]?.isRoot == true,
               snapshot.verifiedAgentIdentities[revision]?.parentID == first,
               snapshot.verifiedAgentIdentities[otherChild]?.parentID == second else { return }
         sawParentProof = false
@@ -2236,6 +2240,9 @@ final class CodexExecDiscoveryTests: XCTestCase {
             titles: raced.subagentTitles, verifiedChildren: raced.verifiedAgentIdentities)
         XCTAssertTrue(projection.tasks.contains { $0.id == revision })
         XCTAssertTrue(projection.tasks.contains { $0.id == second })
+        let independent = try XCTUnwrap(projection.tasks.first { $0.id == second })
+        XCTAssertTrue(independent.codexAgents?.contains(where: { $0.id == otherChild }) == true)
+        XCTAssertFalse(projection.tasks.contains { $0.id == otherChild })
 
         var ended = false
         for _ in 0..<48 {
