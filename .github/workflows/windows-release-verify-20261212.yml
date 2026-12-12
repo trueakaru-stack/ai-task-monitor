@@ -1,0 +1,118 @@
+name: Windows 0.2.21 release verification
+on:
+  push:
+    branches: [codex/windows-shared-plan-scroll-20261212]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: '0'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      TARGET_REVISION: 959ec9878508d31a1895493cdc6c930275c129e7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 959ec9878508d31a1895493cdc6c930275c129e7
+      - name: Build and verify the exact installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne '0'){throw 'Disposable Windows runner required.'}
+          $actual=(git rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne $env:TARGET_REVISION){throw 'The checked-out release revision differs.'}
+          $env:GITHUB_SHA=$env:TARGET_REVISION
+          & (Join-Path $env:GITHUB_WORKSPACE 'windows/tests/Test-UninstallPreservesData.ps1')
+          if(-not $?){throw 'The release installation and removal checks failed.'}
+          $tested=Join-Path $env:RUNNER_TEMP ('aitm-verified-setup-'+$env:TARGET_REVISION)
+          $source=Join-Path $tested 'AITaskMonitorSetup.exe'
+          if(-not [IO.File]::Exists($source)){throw 'The verified installer is missing.'}
+          $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($source)
+          if($version.ProductVersion -cne '0.2.21' -or $version.FileVersion -cne '0.2.21.0'){throw 'The installer version is incorrect.'}
+          $digest=(Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash.ToLowerInvariant()
+          $out=Join-Path $env:RUNNER_TEMP ('aitm-release-0.2.21-'+$env:TARGET_REVISION)
+          if([IO.Directory]::Exists($out) -or [IO.File]::Exists($out)){throw 'Release output already exists.'}
+          [void][IO.Directory]::CreateDirectory($out)
+          $renamed=Join-Path $out 'AITaskMonitorSetup-0.2.21.exe'
+          [IO.File]::Copy($source,$renamed,$false)
+          if((Get-FileHash -Algorithm SHA256 -LiteralPath $renamed).Hash.ToLowerInvariant() -cne $digest){throw 'The versioned installer differs from the tested binary.'}
+          [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS-windows.txt'),($digest+'  AITaskMonitorSetup-0.2.21.exe'+[Environment]::NewLine),[Text.Encoding]::ASCII)
+          [IO.File]::WriteAllText((Join-Path $out 'SOURCE-REVISION.txt'),($env:TARGET_REVISION+[Environment]::NewLine),[Text.Encoding]::ASCII)
+          $scan=Get-Command Start-MpScan -ErrorAction SilentlyContinue
+          if($null -ne $scan){
+            Start-MpScan -ScanType CustomScan -ScanPath $renamed
+            if(-not [IO.File]::Exists($renamed) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $renamed).Hash.ToLowerInvariant() -cne $digest){throw 'Defender changed or removed the tested installer.'}
+            $findings=@(Get-MpThreatDetection -ErrorAction Stop|Where-Object { @($_.Resources|Where-Object {$_ -like ('*'+$renamed+'*')}).Count -gt 0 })
+            if($findings.Count){throw 'Defender reported the release installer.'}
+            Write-Output 'Defender custom scan: no detection for the verified installer.'
+          }else{Write-Warning 'Defender custom scan unavailable on this runner.'}
+          Write-Output ('Versioned verified installer SHA-256: '+$digest+'; source: '+$env:TARGET_REVISION)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup-0.2.21-verified
+          path: ${{ runner.temp }}/aitm-release-0.2.21-959ec9878508d31a1895493cdc6c930275c129e7/*
+          if-no-files-found: error
+          retention-days: 7
+  screenshots:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        theme: [light, dark]
+    env:
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: '0'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      TARGET_REVISION: 959ec9878508d31a1895493cdc6c930275c129e7
+      PREVIEW_THEME: ${{ matrix.theme }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 959ec9878508d31a1895493cdc6c930275c129e7
+      - name: Verify and capture native multi-task previews
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne '0'){throw 'Disposable Windows runner required.'}
+          $actual=(git rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne $env:TARGET_REVISION){throw 'The screenshot source revision differs.'}
+          function Read-PersistentPath([string]$scope){
+            $key=if($scope -eq 'User'){[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$false)}else{[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$false)}
+            try { return [string]$key.GetValue('Path',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { if($null -ne $key){$key.Dispose()} }
+          }
+          $beforeUser=Read-PersistentPath 'User'; $beforeMachine=Read-PersistentPath 'Machine'
+          try {
+            $root=Join-Path $env:RUNNER_TEMP ('aitm-release-preview-'+[Guid]::NewGuid().ToString('N'))
+            foreach($name in @('profile','appdata','localappdata','temp','screenshots')){[void][IO.Directory]::CreateDirectory((Join-Path $root $name))}
+            $env:USERPROFILE=Join-Path $root 'profile';$env:APPDATA=Join-Path $root 'appdata';$env:LOCALAPPDATA=Join-Path $root 'localappdata'
+            $env:TEMP=Join-Path $root 'temp';$env:TMP=$env:TEMP;$env:CODEX_HOME=Join-Path $root 'codex'
+            $powershell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            $source=Join-Path $env:GITHUB_WORKSPACE 'windows/app/CodexProgress.ps1'
+            foreach($language in @('ru','en')){foreach($frame in @('pause','active','compact-codex','compact-claude')){
+              $stem=$frame+'-'+$env:PREVIEW_THEME+'-'+$language
+              $snapshot=Join-Path $root ("screenshots/$stem.png")
+              $arguments=@('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',$source,'-PreviewActiveTasks','2','-PreviewScenario','planned','-PreviewRelatedAgents','-PreviewRelatedAgentsShowcase','-PreviewOffscreen','-ThemeOverride',$env:PREVIEW_THEME,'-LanguageOverride',$language,'-DiagnosticDirectory',(Join-Path $root "temp/diagnostic-$stem"),'-PreferencesFile',(Join-Path $root "temp/preferences-$stem.json"),'-SnapshotFile',$snapshot)
+              if($frame -eq 'pause'){$arguments+=@('-PreviewRelatedAgentsExpanded','-PreviewRelatedAgentCount','6','-PreviewAgentCountUiTest','-PreviewSharedScrollUiTest','-PreviewPlanLongSteps','-PreviewPlanNoActiveStep')}
+              if($frame -eq 'active'){$arguments+=@('-PreviewRelatedAgentsExpanded','-PreviewRelatedAgentCount','3','-PreviewAgentCountUiTest')}
+              if($frame.StartsWith('compact')){$arguments+=@('-CompactMode','-PreviewCompactSwitchUiTest')}
+              if($frame -eq 'compact-claude'){$arguments+='-PreviewRelatedAgentsSelectClaude'}
+              Write-Output ('Capturing '+$stem)
+              & $powershell @arguments
+              if($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($snapshot)){throw ('Native multi-task preview failed: '+$stem)}
+            }}
+            $out=Join-Path $env:RUNNER_TEMP ('aitm-release-shots-'+$env:PREVIEW_THEME+'-'+$env:TARGET_REVISION)
+            Copy-Item -LiteralPath (Join-Path $root 'screenshots') -Destination $out -Recurse
+          } finally {
+            if((Read-PersistentPath 'User') -cne $beforeUser -or (Read-PersistentPath 'Machine') -cne $beforeMachine){throw 'Persistent PATH changed on hosted runner.'}
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-0.2.21-screenshots-${{ matrix.theme }}
+          path: ${{ runner.temp }}/aitm-release-shots-${{ matrix.theme }}-959ec9878508d31a1895493cdc6c930275c129e7/*.png
+          if-no-files-found: error
+          retention-days: 7
