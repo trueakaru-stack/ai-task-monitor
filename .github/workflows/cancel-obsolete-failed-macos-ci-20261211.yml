@@ -1,4 +1,4 @@
-name: Cancel superseded Mac capacity check
+name: Cancel isolated Mac suite for visual verification
 on:
   push:
     branches: ['codex/cancel-obsolete-failed-macos-ci-20261211']
@@ -22,11 +22,11 @@ jobs:
           chmod 600 "$task_header" "$task_response"
           printf 'Authorization: Bearer %s\nAccept: application/vnd.github+json\n' "$GH_ACTION_TOKEN" > "$task_header"
           task_api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
-          task_id=48986636810
+          task_id=48993888103
           task_url="$task_api/actions/runs/$task_id"
           curl --fail --silent --show-error --max-time 30 --header "@$task_header" "$task_url" --output "$task_response"
           jq -e --arg repo "$GITHUB_REPOSITORY" \
-            '.head_repository.full_name == $repo and .head_sha == "561b2c33e3e6800e0a3a42fea1710e42cf2afcc9" and .head_branch == "codex/macos-shared-scroll-pause-20261212" and .event == "push" and .path == ".github/workflows/macos-paused-scroll-evidence-20261212.yml"' "$task_response" >/dev/null
+            '.head_repository.full_name == $repo and .head_sha == "ad0ebef893d05448a05f63c59dd57c21cc9d3a6b" and .head_branch == "codex/macos-final-suite-84ca97-20261212" and .event == "push" and .path == ".github/workflows/macos-final-suite-84ca97-20261212.yml"' "$task_response" >/dev/null
           task_status="$(jq -r '.status' "$task_response")"
           if [[ "$task_status" == completed ]]; then
             printf 'Run %s already completed; left unchanged.\n' "$task_id"
