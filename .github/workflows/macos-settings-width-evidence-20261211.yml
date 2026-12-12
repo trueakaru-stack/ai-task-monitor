@@ -1,7 +1,7 @@
-name: Isolated macOS settings menu widths
+name: Verify macOS settings width invariant
 on:
   push:
-    branches: ['codex/macos-settings-width-evidence-ci-20261211']
+    branches: ['codex/macos-settings-width-invariant-20261212']
     paths: ['.github/workflows/macos-settings-width-evidence-20261211.yml', '.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
 permissions:
   contents: read
@@ -341,24 +341,36 @@ jobs:
         run: |
           set -euo pipefail
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift" -e 'import Foundation; import Darwin; guard let root = ProcessInfo.processInfo.environment["AITM_SYNTHETIC_TEST_ROOT"], let suppliedTemp = ProcessInfo.processInfo.environment["TMPDIR"], let denied = ProcessInfo.processInfo.environment["AITM_CI_DENIED_FILE"] else { exit(1) }; let base = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path; let envPath = URL(fileURLWithPath: suppliedTemp, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path; guard envPath == base, URL(fileURLWithPath: base).lastPathComponent == "temp" else { exit(2) }; let fd = denied.withCString { open($0, O_RDONLY | O_CLOEXEC | O_NOFOLLOW) }; if fd >= 0 { close(fd); exit(3) }; guard errno == EACCES || errno == EPERM else { exit(4) }; let foundation = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path; print("Verified synthetic root and denied profile; Foundation temp inside root: \(foundation == base || foundation.hasPrefix(base + "/"))")'
-      - name: Measure six native settings menus
-        id: menu_capture
+      - name: Verify width and insets of six native settings menus
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
-          log="$AITM_TEST_TASK_ROOT/settings-menu-width.log"
-          AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.SettingsMenuWidthEvidenceTests/testCaptureAndMeasureSixMenus "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
-          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo 'Settings menu evidence was skipped.' >&2; exit 1; fi
-          grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
-      - name: Save settings menu evidence
+          cd "$AITM_TEST_TASK_ROOT/source/macos"
+          task_suffix="aitm-ci-$(/usr/bin/uuidgen)"
+          task_layout="$AITM_TEST_TASK_ROOT/temp/aitm-layout-$(/usr/bin/uuidgen)"
+          /bin/mkdir -m 700 "$task_layout"
+          task_result="$(dirname "$AITM_TEST_CONTROL_ROOT")/settings-width-invariant.log"
+          test ! -e "$task_result" && test ! -L "$task_result"
+          if AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" /usr/bin/touch "$task_result" >"$AITM_TEST_TASK_ROOT/out" 2>"$AITM_TEST_TASK_ROOT/err"; then
+            echo 'Sandbox unexpectedly wrote to host results.' >&2; exit 1
+          fi
+          AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" \
+            "$AITM_TEST_CONTROL_ROOT/run-isolated" /usr/bin/env \
+            "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" "RUNNER_TEMP=$AITM_TEST_TASK_ROOT/temp" \
+            AITM_LAYOUT_SYNTHETIC_CI=1 "AITM_LAYOUT_SYNTHETIC_ROOT=$task_layout" \
+            "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.WindowLayoutAuditTests/testSyntheticActualSettingsMenusAndJournalButtons \
+            "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$task_result"
+          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$task_result"; then
+            echo 'The settings width verification was skipped.' >&2; exit 1
+          fi
+          grep -Eq 'Executed 1 tests?, with 0 failures' "$task_result"
+      - name: Save settings verification captures
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: settings-menu-width-${{ matrix.runner }}
-          path: |
-            ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-settings-menu-width-*/*
-            ${{ runner.temp }}/aitm-card-tests.*/settings-menu-width.log
+          name: settings-width-invariant-${{ matrix.runner }}
+          path: ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-layout-*/*
           if-no-files-found: error
           retention-days: 7
       - name: Verify control files after the job
