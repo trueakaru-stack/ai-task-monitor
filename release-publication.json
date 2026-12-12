@@ -1,192 +1,63 @@
 {
-  "tag": "v0.3.20",
-  "platform_branch": "macos",
-  "production_commit": "84ca97bf7d10e69491502d246ebe0e3b74425570",
-  "candidate_commit": "84ca97bf7d10e69491502d246ebe0e3b74425570",
-  "workflow_run_id": 48992810928,
-  "artifact": "macos-0.3.20-candidate-84ca97bf7d10e69491502d246ebe0e3b74425570",
-  "asset": "AITaskMonitor-macOS-0.3.20.dmg",
-  "checksum": "SHA256SUMS-macOS-0.3.20.txt",
-  "title": "AI Task Monitor 0.3.20 for macOS",
-  "notes": "## Что изменилось\n\n- Этапы и помощники в развёрнутом окне прокручиваются вместе, в том числе во время паузы между этапами.\n- Счётчик помощников учитывает открытые рабочие циклы, а не всех ранее созданных помощников.\n- Исправлена точность времени старта задач Codex.\n- Окна приложения проверены на macOS 15 и 26.\n\n## Установка\n\nПолностью закройте AI Task Monitor, скачайте DMG и перенесите приложение в «Программы». Можно проверить SHA-256 перед установкой. Приложение подписано ad hoc и не нотарифицировано Apple; Gatekeeper может предупредить или заблокировать запуск.\n\n## English\n\n- Plan steps and assistants scroll together in the expanded window, including during a pause between steps.\n- The assistant count uses open work cycles instead of all previously created assistants.\n- Corrected the precision of Codex task start times.\n- Inspected the app windows on macOS 15 and 26.\n\nClose AI Task Monitor, download the DMG and move the app to Applications. You can verify the SHA-256 checksum. The app is ad-hoc signed and not notarized by Apple; Gatekeeper may warn or block it.\n",
+  "tag": "v0.2.22",
+  "platform_branch": "windows",
+  "production_commit": "d7e5f564d92ad352c6b677974988fe15dba24957",
+  "candidate_commit": "d7e5f564d92ad352c6b677974988fe15dba24957",
+  "workflow_run_id": 49007945600,
+  "uninstall_workflow_run_id": 49007945933,
+  "artifact": "verified-windows-setup-d7e5f564d92ad352c6b677974988fe15dba24957",
+  "asset": "AITaskMonitorSetup-0.2.22.exe",
+  "checksum": "SHA256SUMS-windows-0.2.22.txt",
+  "title": "AI Task Monitor 0.2.22 for Windows",
+  "notes": "## Что изменилось\n\n- Исправлено пропадание последнего доступного действия Codex при обновлении длинного журнала.\n- Улучшена обработка завершения и нового запуска задачи во время записи событий.\n- Установщик проверен на установку, обновление и удаление с сохранением пользовательских данных.\n\nМонитор показывает сведения, доступные локальному источнику. Если текущие события не поступают в локальный журнал, подробности действия могут отсутствовать.\n\n## Установка\n\nЗакройте AI Task Monitor, скачайте установщик и запустите его. Контрольную сумму SHA-256 можно проверить перед установкой. Установщик не подписан доверенным сертификатом, поэтому SmartScreen может показать предупреждение.\n\n## English\n\n- Fixed disappearing last available Codex activity while long journals are being updated.\n- Improved handling of task completion and a new turn while events are being written.\n- Verified installation, upgrade and removal while preserving user data.\n\nThe monitor shows information available from local sources. Activity details may be absent if current events are not written to the local journal.\n\nClose AI Task Monitor and run the installer. You can verify the SHA-256 checksum before installation. The installer is not signed with a trusted certificate, so SmartScreen may display a warning.\n",
   "screenshots": {
-    "screenshots/macos-expanded-dark.png": {
-      "artifact_file": "grouped-ru-dark-expanded-closed-demo-codex.png",
-      "sha256": "aedeb39a2931def39c0b8f6abfff3f570c8d9c8e906bb64b83cb277f717c11a1"
+    "screenshots/expanded-dark.png": {
+      "artifact_file": "showcase-dark-ru-expanded-closed.png",
+      "sha256": "29cef5c9f4a728a5f2170063837612aebf2871be80d90c5b46c81d8d3a1e417e"
     },
-    "screenshots/macos-expanded-light.png": {
-      "artifact_file": "grouped-ru-light-expanded-closed-demo-codex.png",
-      "sha256": "ae047855e5d14cebeaa209585d3f8c9ee2f7b90be3ecb8c1ac42af440dc5295e"
+    "screenshots/expanded-light.png": {
+      "artifact_file": "showcase-light-ru-expanded-closed.png",
+      "sha256": "89c9d6ceacbf12d87d6cf06320b582fce2d2a0064de1aa037775c082359fb12c"
     },
-    "screenshots/macos-compact-dark.png": {
-      "artifact_file": "grouped-ru-dark-compact-closed-demo-codex.png",
-      "sha256": "1d39c43cd79bb77619e3c68b8bfc98eb0d963493986103c5b2c89ccf0f39fdee"
+    "screenshots/compact-dark.png": {
+      "artifact_file": "showcase-dark-ru-compact-closed.png",
+      "sha256": "6e520459f6574d8db34ed65abd7a73982639b9c02e708eb9b30debb2e92e5ccf"
     },
-    "screenshots/macos-compact-light.png": {
-      "artifact_file": "grouped-ru-light-compact-closed-demo-codex.png",
-      "sha256": "b6642444bc60dd167c170d8317494a6cc2178e10de1b80d3169a346a77e0638a"
+    "screenshots/compact-light.png": {
+      "artifact_file": "showcase-light-ru-compact-closed.png",
+      "sha256": "b03f042d8296f9d7bf9d3ccb937f0ecf19c894ff0ef75fa7a248c186b55d0ce3"
     },
-    "screenshots/macos-agents-dark.png": {
-      "artifact_file": "grouped-ru-dark-expanded-open-demo-codex.png",
-      "sha256": "5a6264d05b720c3317a7f68ecd6f2d579181a51a3045d9b0053be4825317c048"
+    "screenshots/windows-0.2.22-ru-dark-expanded.png": {
+      "artifact_file": "showcase-dark-ru-expanded-open.png",
+      "sha256": "20cfd157d4c31f50302b8a94f6f4f93d7b25c38495d9407c7812b253f622b056"
     },
-    "screenshots/macos-agents-light.png": {
-      "artifact_file": "grouped-ru-light-expanded-open-demo-codex.png",
-      "sha256": "8dae4b4ede81d97de8ec3db0cb1203cff1c76d15656eecc4b88b0e3df812bdbe"
+    "screenshots/windows-0.2.22-ru-light-expanded.png": {
+      "artifact_file": "showcase-light-ru-expanded-open.png",
+      "sha256": "532dc6b50ebf5024fd2adfc05e33acbccb2d8a409186d54de8650dc16a581d36"
     },
-    "screenshots/macos-compact-agents-dark.png": {
-      "artifact_file": "grouped-ru-dark-compact-closed-no-active-codex.png",
-      "sha256": "87a211d0af7068a5fa9784ec34c2173ef79e405aaee526bac3a48a6f5b98f1d7"
+    "screenshots/windows-0.2.22-ru-dark-compact.png": {
+      "artifact_file": "showcase-dark-ru-compact-closed.png",
+      "sha256": "6e520459f6574d8db34ed65abd7a73982639b9c02e708eb9b30debb2e92e5ccf"
     },
-    "screenshots/macos-compact-agents-light.png": {
-      "artifact_file": "grouped-ru-light-compact-closed-no-active-codex.png",
-      "sha256": "01552869365f346a77f3533432ad7fd20686cccb58b02882018052d21790ac6b"
+    "screenshots/windows-0.2.22-ru-light-compact.png": {
+      "artifact_file": "showcase-light-ru-compact-closed.png",
+      "sha256": "b03f042d8296f9d7bf9d3ccb937f0ecf19c894ff0ef75fa7a248c186b55d0ce3"
     },
-    "screenshots/macos-compact-claude-dark.png": {
-      "artifact_file": "grouped-ru-dark-compact-closed-demo-claude.png",
-      "sha256": "65993f634d13635bbab2098574b81047146000c5fbb4ef222fa068f3207e2fe3"
+    "screenshots/windows-0.2.22-en-dark-expanded.png": {
+      "artifact_file": "showcase-dark-en-expanded-open.png",
+      "sha256": "386092b929b75cdb17a7a1432ac85c54a4ec6867cc1d82829bb21342e2675ba6"
     },
-    "screenshots/macos-compact-claude-light.png": {
-      "artifact_file": "grouped-ru-light-compact-closed-demo-claude.png",
-      "sha256": "c27838979d1529c87fdfe25ee03c0b10e143a5d9e8d45d8ad890b5471a51604c"
+    "screenshots/windows-0.2.22-en-light-expanded.png": {
+      "artifact_file": "showcase-light-en-expanded-open.png",
+      "sha256": "0b4a95754d16c59273d104a66690e3f17dd4a42f6061096efd37645893675e22"
     },
-    "screenshots/macos-en-expanded-dark.png": {
-      "artifact_file": "grouped-en-dark-expanded-closed-demo-codex.png",
-      "sha256": "b40567803de284f1f1bb33b41237b95ab0f29452ab12a1c54b21714ad9e98d7b"
+    "screenshots/windows-0.2.22-en-dark-compact.png": {
+      "artifact_file": "showcase-dark-en-compact-closed.png",
+      "sha256": "0a5b99639ff77359104d90773d63544dceb5af0a2a80fae5b002e71b41a3fd43"
     },
-    "screenshots/macos-en-expanded-light.png": {
-      "artifact_file": "grouped-en-light-expanded-closed-demo-codex.png",
-      "sha256": "bb790875fa670b685d6cf37dbfb3d77750a5ef34b5cadb80661440a7eb020e63"
-    },
-    "screenshots/macos-en-compact-dark.png": {
-      "artifact_file": "grouped-en-dark-compact-closed-demo-codex.png",
-      "sha256": "2666a0cfcad925dd6a9a63f03e1fe37eb96fa55d399372efe8581b992ebe1cbe"
-    },
-    "screenshots/macos-en-compact-light.png": {
-      "artifact_file": "grouped-en-light-compact-closed-demo-codex.png",
-      "sha256": "108adfeb666baddcf81b083a239d8193ada62db6cd632bddfa0523c065234edc"
-    }
-  },
-  "native_screenshots": {
-    "screenshots/macos-native-expanded-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "full-tabs-dark.png",
-      "sha256": "f5e73db4d70337ab2c8a504f5b20c26df5eca251de298a67d12a63c5a82d6aff"
-    },
-    "screenshots/macos-native-compact-plan-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "compact-plan-dark.png",
-      "sha256": "da47511de6ffbbb91fabb2f8b3422c5f8b59deb4c863456fcb06a6b2827d7a85"
-    },
-    "screenshots/macos-native-compact-no-plan-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "compact-no-plan-dark.png",
-      "sha256": "2f612802109d4e29ed6b6cc75e1b86dc393c199c4df897d839946132b523367b"
-    },
-    "screenshots/macos-native-settings-top-dark.png": {
-      "artifact": "macos-settings-alignment-macos-26",
-      "artifact_file": "settings-long-dark-top-native.png",
-      "sha256": "999512364b12689fd164312a0e959e2687c36240ba3a030771c8f86d2efc6473"
-    },
-    "screenshots/macos-native-settings-journal-dark.png": {
-      "artifact": "macos-settings-alignment-macos-26",
-      "artifact_file": "settings-long-dark-journal-native.png",
-      "sha256": "68d6a5222973804dc9e90422ee3fc708c3cbebc8f5bd7a55e1525c1cbd8c0492"
-    },
-    "screenshots/macos-native-expanded-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "full-tabs-light.png",
-      "sha256": "da207efaea1997d02087aab6fce0179df17300caa017e7459d8d263df15319da"
-    },
-    "screenshots/macos-native-compact-plan-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "compact-plan-light.png",
-      "sha256": "339de9dd7042ae530522c5aff2c7d9769b496fd0a7d038b5646965a1c9f0f85c"
-    },
-    "screenshots/macos-native-compact-no-plan-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "compact-no-plan-light.png",
-      "sha256": "7dc5d706701eb83470bd6929ee8a9759694feda0317a1b459b29bdc940980893"
-    },
-    "screenshots/macos-native-settings-top-light.png": {
-      "artifact": "macos-settings-alignment-macos-26",
-      "artifact_file": "settings-long-light-top-native.png",
-      "sha256": "ff986d9c22241349177e8f3dd3fb70c3ff1ee90587ad4addb9579c51e507300e"
-    },
-    "screenshots/macos-native-settings-journal-light.png": {
-      "artifact": "macos-settings-alignment-macos-26",
-      "artifact_file": "settings-long-light-journal-native.png",
-      "sha256": "012678a01a8f8983d6ff11b16a53c001250e35441cadc853a0cf82751ea0d486"
-    },
-    "screenshots/macos-native-compact-loop-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "compact-loop-dark.png",
-      "sha256": "01f5134d993e1e974bd21fb5a869e000b8f7edc97d1334f84021b6a9ca39b74e"
-    },
-    "screenshots/macos-native-compact-source-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "compact-source-dark.png",
-      "sha256": "9639f3112519ac9341a398999602e3bf83074d4079a34697fba3035f2e8cdf90"
-    },
-    "screenshots/macos-native-expanded-loop-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "full-loop-dark.png",
-      "sha256": "99d7904dda8101b9dbdf9882bfe96a573d10ade8509501ae396525aaf6816916"
-    },
-    "screenshots/macos-native-expanded-source-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "full-source-warning-dark.png",
-      "sha256": "d35316913207463fd6861ed4ce6932f54888ed62a3d43fc213723e53e43e1164"
-    },
-    "screenshots/macos-native-compact-loop-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "compact-loop-light.png",
-      "sha256": "b018d1544cbdac29f939daa30c35f080a8494b2798580c2a0c38e9502529083e"
-    },
-    "screenshots/macos-native-compact-source-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "compact-source-light.png",
-      "sha256": "e71bce6a36ba81b28fb2d018dccca238f5b21e52b696d11fd9f06e9f2b40bea1"
-    },
-    "screenshots/macos-native-expanded-loop-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "full-loop-light.png",
-      "sha256": "5df35a1b4ca867b5cfe74ee0b2862ec3bddad914e3447d4cd2efc78b5f4dc14b"
-    },
-    "screenshots/macos-native-expanded-source-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "full-source-warning-light.png",
-      "sha256": "84b548072ce4314303032a0c221d4e6c945aed71101560d623a04dc171983d4e"
-    },
-    "screenshots/macos-native-compact-two-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "two-ru-dark.png",
-      "sha256": "e20fa150782eb5ffa4da1ec4a4a17498ba15c0cb661f60fb185f13ce92c97f2d"
-    },
-    "screenshots/macos-native-compact-agents-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "two-line-ru-dark.png",
-      "sha256": "19044f6126ee9b9861f017b870c8263bae2083571ecd282c9643486d5ad0487c"
-    },
-    "screenshots/macos-native-compact-two-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "two-ru-light.png",
-      "sha256": "711933dd0f239a097ee9e1e5e88e6837b20f77fa82396b6def23acbe68173eb3"
-    },
-    "screenshots/macos-native-compact-agents-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "two-line-ru-light.png",
-      "sha256": "17d563dd2486c9cd0f2802ab16f7c63a412e2dd9b71663a497c7f52808db084b"
-    },
-    "screenshots/macos-native-compact-four-dark.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "four-ru-dark.png",
-      "sha256": "5311b553ef92d02a5a477b536ef8890348dbd3c8fcc4fcab854731111dca7a06"
-    },
-    "screenshots/macos-native-compact-four-light.png": {
-      "artifact": "macos-native-window-macos-26",
-      "artifact_file": "four-ru-light.png",
-      "sha256": "dd6727fcd130a5e0d8c4dfe7797b3ba85f010f9224dad8ae8f0f4a615a8ea3c0"
+    "screenshots/windows-0.2.22-en-light-compact.png": {
+      "artifact_file": "showcase-light-en-compact-closed.png",
+      "sha256": "3b6a056f0fade3a41fa8d650490b78ec7bdc09bda0296480364e7e160f3c850f"
     }
   }
 }
