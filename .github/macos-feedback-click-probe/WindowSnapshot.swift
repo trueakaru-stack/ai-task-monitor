@@ -5,6 +5,7 @@ import ScreenCaptureKit
 
 @main
 struct WindowSnapshot {
+    @MainActor
     static func main() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
@@ -24,6 +25,8 @@ struct WindowSnapshot {
               !FileManager.default.fileExists(atPath: output.path) else {
             fatalError("Capture output must be a new file in the synthetic feedback fixture")
         }
+        // Initialize the hosted process's window-server connection before CoreGraphics.
+        _ = NSApplication.shared
         guard CGPreflightScreenCaptureAccess() else {
             print("Screen capture unavailable on this hosted runner; no permission was requested.")
             exit(2)

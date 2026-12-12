@@ -463,6 +463,7 @@ jobs:
           test "$task_fail" = 0
       - name: Verify synthetic general pasteboard and event controls
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 2
         shell: bash
         run: |
           set -euo pipefail

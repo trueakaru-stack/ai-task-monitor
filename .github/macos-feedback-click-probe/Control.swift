@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import SwiftUI
 
@@ -22,6 +23,9 @@ final class EventReceiver: NSObject {
 struct Control {
     @MainActor
     static func main() throws {
+        setbuf(stdout, nil)
+        alarm(25)
+        defer { alarm(0) }
         let env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
               env["RUNNER_OS"] == "macOS", env["AITM_MACOS_TEST_SANDBOX"] == "1",
@@ -60,7 +64,7 @@ struct Control {
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         content.layoutSubtreeIfNeeded()
         print("Synthetic control window: visible=\(window.isVisible), key=\(window.isKeyWindow), appActive=\(app.isActive)")
-        func click(_ point: NSPoint, number: Int) throws {
+        func click(_ point: NSPoint, number: Int, postMouseUp: Bool = false) throws {
             let now = ProcessInfo.processInfo.systemUptime
             guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point,
                 modifierFlags: [], timestamp: now, windowNumber: window.windowNumber,
@@ -70,21 +74,27 @@ struct Control {
                 context: nil, eventNumber: number + 1, clickCount: 1, pressure: 0) else {
                 fatalError("Cannot construct synthetic mouse events")
             }
-            window.sendEvent(down)
-            window.sendEvent(up)
+            if postMouseUp {
+                // AppKit mouse tracking waits for mouseUp while handling mouseDown.
+                app.postEvent(up, atStart: false)
+                window.sendEvent(down)
+            } else {
+                window.sendEvent(down)
+                window.sendEvent(up)
+            }
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
-        try click(NSPoint(x: 188, y: 32.5), number: 1)
-        guard receiver.appKitClicks == 1,
-              pasteboard.string(forType: .string) == "synthetic-appkit-click" else {
-            fatalError("Synthetic NSEvent did not reach the AppKit control")
-        }
-        print("Synthetic NSEvent reached AppKit button and wrote general pasteboard.")
-        try click(NSPoint(x: 250, y: 32.5), number: 3)
+        try click(NSPoint(x: 250, y: 32.5), number: 1)
         guard receiver.swiftUIClicks == 1,
               pasteboard.string(forType: .string) == "synthetic-swiftui-click" else {
             fatalError("Synthetic NSEvent did not reach the SwiftUI control")
         }
-        print("Synthetic NSEvent reached SwiftUI button and wrote general pasteboard.")
+        print("Synchronous NSEvent reached SwiftUI button and wrote general pasteboard.")
+        try click(NSPoint(x: 188, y: 32.5), number: 3, postMouseUp: true)
+        guard receiver.appKitClicks == 1,
+              pasteboard.string(forType: .string) == "synthetic-appkit-click" else {
+            fatalError("Synthetic NSEvent did not reach the AppKit control")
+        }
+        print("NSEvent with posted mouseUp reached AppKit button and wrote general pasteboard.")
     }
 }
