@@ -678,21 +678,24 @@ final class CodexGroupingVisualTests: XCTestCase {
                 let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                                   wheel1: delta, wheel2: 0, wheel3: 0))
                 target.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
-                RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+                RunLoop.current.run(until: Date().addingTimeInterval(0.15))
                 hosting.layoutSubtreeIfNeeded()
             }
             func resetTop() {
                 let extent = max(0, targetDocument.bounds.height - targetClip.bounds.height)
                 targetClip.scroll(to: NSPoint(x: 0, y: targetDocument.isFlipped ? 0 : extent))
                 target.reflectScrolledClipView(targetClip)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
                 hosting.layoutSubtreeIfNeeded()
             }
             resetTop()
+            let negativeStart = targetClip.bounds.origin.y
             try move(-60)
-            let negative = targetKnob.doubleValue
+            let negative = abs(targetClip.bounds.origin.y - negativeStart)
             resetTop()
+            let positiveStart = targetClip.bounds.origin.y
             try move(60)
-            let positive = targetKnob.doubleValue
+            let positive = abs(targetClip.bounds.origin.y - positiveStart)
             let delta: Int32 = negative > positive ? -90 : 90
             XCTAssertGreaterThan(max(negative, positive), 0, "A wheel direction must move toward the end")
             resetTop()
@@ -702,7 +705,11 @@ final class CodexGroupingVisualTests: XCTestCase {
                 count += 1
                 if targetKnob.doubleValue >= 0.999 { break }
             }
-            let field = try XCTUnwrap(findField("Step 9", in: hosting))
+            guard let field = findField("Step 9", in: hosting) else {
+                XCTFail("The final step was not realized after wheel scrolling")
+                print("AITM \(label) wheel failed: count=\(count) knob=\(targetKnob.doubleValue) negative=\(negative) positive=\(positive)")
+                return
+            }
             let shown = visibleHeight(field, in: target)
             print("AITM \(label) wheel: count=\(count) knob=\(targetKnob.doubleValue) lastVisible=\(shown)/\(field.bounds.height)")
             XCTAssertEqual(targetKnob.doubleValue, 1, accuracy: 0.01, "The wheel must reach the end")

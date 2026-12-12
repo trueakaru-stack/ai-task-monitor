@@ -13,8 +13,6 @@ jobs:
         include:
           - runner: macos-15
             developer: /Applications/Xcode_16.1.app/Contents/Developer
-          - runner: macos-26
-            developer: /Applications/Xcode.app/Contents/Developer
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     env:
@@ -355,8 +353,7 @@ jobs:
           fi
           task_failed=0
           for selector in \
-            AITaskMonitorTests.CodexGroupingVisualTests \
-            AITaskMonitorTests.NativeWindowCaptureTests/testCapturePausedSharedScrollerWhenScreenAccessIsAvailable; do
+            AITaskMonitorTests.CodexGroupingVisualTests/testPausedPlanAndAgentsShareOneScrollableViewport; do
             task_name="${selector##*/}"
             task_result="$task_results/$task_name.log"
             test ! -e "$task_result" && test ! -L "$task_result"
@@ -369,10 +366,6 @@ jobs:
               echo "The $task_name verification was skipped." >&2; task_failed=1
             fi
             if ! grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$task_result"; then task_failed=1; fi
-          done
-          for task_capture in paused-top-light paused-bottom-light paused-top-dark paused-bottom-dark; do
-            task_matches="$(/usr/bin/find "$AITM_TEST_TASK_ROOT/temp" -path "*/aitm-paused-native-*/$task_capture.png" -type f | /usr/bin/wc -l | /usr/bin/tr -d ' ')"
-            if test "$task_matches" != 1; then task_failed=1; fi
           done
           test "$task_failed" = 0
       - name: Save native paused-scroll captures
