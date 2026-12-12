@@ -20,8 +20,11 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne '0'){throw 'Disposable Windows runner required.'}
-          $beforeUser=[Environment]::GetEnvironmentVariable('PATH','User')
-          $beforeMachine=[Environment]::GetEnvironmentVariable('PATH','Machine')
+          function Read-PersistentPath([string]$scope){
+            $key=if($scope -eq 'User'){[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$false)}else{[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$false)}
+            try { return [string]$key.GetValue('Path',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { if($null -ne $key){$key.Dispose()} }
+          }
+          $beforeUser=Read-PersistentPath 'User'; $beforeMachine=Read-PersistentPath 'Machine'
           try {
             $root=Join-Path $env:RUNNER_TEMP ('aitm-scroll-baseline-'+[Guid]::NewGuid().ToString('N'))
             foreach($name in @('profile','appdata','localappdata','temp','screenshots')){[void][IO.Directory]::CreateDirectory((Join-Path $root $name))}
@@ -51,7 +54,7 @@ jobs:
           '@
             if(([regex]::Matches($scriptText,[regex]::Escape($needle))).Count -ne 1){throw 'Preview test changed.'}
             $scriptText=$scriptText.Replace($needle,$replace)
-            [IO.File]::WriteAllText($scriptPath,$scriptText,[Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText($scriptPath,$scriptText,[Text.UTF8Encoding]::new($true))
             $powershell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
             foreach($theme in @('light','dark')){
               $snapshot=Join-Path $root ("screenshots/no-active-$theme.png")
@@ -60,7 +63,7 @@ jobs:
             }
             Copy-Item -LiteralPath (Join-Path $root 'screenshots') -Destination (Join-Path $env:GITHUB_WORKSPACE 'scroll-baseline-screenshots') -Recurse
           } finally {
-            if([Environment]::GetEnvironmentVariable('PATH','User') -cne $beforeUser -or [Environment]::GetEnvironmentVariable('PATH','Machine') -cne $beforeMachine){throw 'Persistent PATH changed on hosted runner.'}
+            if((Read-PersistentPath 'User') -cne $beforeUser -or (Read-PersistentPath 'Machine') -cne $beforeMachine){throw 'Persistent PATH changed on hosted runner.'}
           }
       - uses: actions/upload-artifact@v4
         with:
