@@ -1,0 +1,39 @@
+name: macOS CI trigger proof
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/macos-ci-trigger-proof-base-20261212]
+    paths:
+      - 'macos/**'
+      - '.github/workflows/macos-isolated-xctest.yml'
+      - '.github/macos-full-suite/**'
+      - '.github/macos-xctest-load-guard/**'
+      - '.github/offline-codex-fixture/**'
+      - '.github/kimi-integration-isolation/**'
+      - '.github/socket-production-probe/**'
+      - '.github/deepseek-fullsuite/**'
+      - '.github/hermes-xctest-probe/**'
+      - '.github/claude-safety-ci/**'
+      - '.github/provider-audit/**'
+      - '.github/macos-icon-fallback-20261123/**'
+      - '.github/macos-image-fallback-20261123/**'
+  pull_request:
+    branches: [codex/macos-ci-trigger-proof-base-20261212]
+permissions:
+  contents: read
+jobs:
+  verify-trigger:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify event and fetch its exact commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in push|pull_request) ;; *) exit 1;; esac
+          [[ "$GITHUB_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          task_root="$(/usr/bin/mktemp -d "$RUNNER_TEMP/aitm-trigger-proof.XXXXXXXX")"
+          /bin/mkdir "$task_root/source" "$task_root/template" "$task_root/hooks"
+          git -c credential.helper= -c core.hooksPath="$task_root/hooks" -c init.templateDir="$task_root/template" init --quiet "$task_root/source"
+          git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git -C "$task_root/source" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          printf 'Verified event %s and exact commit %s.\n' "$GITHUB_EVENT_NAME" "$GITHUB_SHA"
