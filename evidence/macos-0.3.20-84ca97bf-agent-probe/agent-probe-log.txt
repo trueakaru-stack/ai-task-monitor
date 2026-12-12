@@ -17,4 +17,3 @@ Full job log: https://github.com/trueakaru-stack/ai-task-monitor/actions/runs/48
 2026-12-12T16:33:59.8740140Z Captured running-app window: /Users/runner/work/_temp/aitm-card-tests.wtu8hy6Y/temp/aitm-live-app.56vpt6FQ/agents-bottom-0.3.20-ru-light.png
 2026-12-12T16:33:59.8741000Z Inspected image SHA-256: b9e10fedc265bf230a10838b5b7a6ea37d9e633bbfec5f3e18e7cca64e5b7d7e
 2026-12-12T16:33:59.8813270Z Agent probe exit code: 0
-
