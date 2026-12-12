@@ -4,7 +4,7 @@ on:
     branches: ['codex/macos-live-window-final-20261212']
     paths: ['.github/workflows/macos-final-dmg-capture-20261212.yml', '.github/macos-live-window-evidence-20261212/**']
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   isolated:
@@ -265,21 +265,70 @@ jobs:
           [[ "$task_sha" =~ ^[0-9a-f]{64}$ ]]
           test "$(/usr/bin/shasum -a 256 "$task_dmg" | /usr/bin/awk '{print $1}')" = "$task_sha"
           printf 'Verified candidate DMG SHA-256: %s\n' "$task_sha"
+          printf 'AITM_CAPTURE_DMG_SHA=%s\n' "$task_sha" >> "$GITHUB_ENV"
           for task_language in ru en; do
             for task_theme in light dark; do
               /bin/bash "$AITM_TEST_TASK_ROOT/source/.github/macos-live-window-evidence-20261212/capture.sh" "$task_dmg" "$task_sha" "$task_language" "$task_theme" 0.3.20
             done
           done
-      - name: Save only the launched application windows and isolated logs
-        if: ${{ always() && !cancelled() }}
-        uses: actions/upload-artifact@v4
+      - name: Check out the exact diagnostic revision for image evidence
+        uses: actions/checkout@v4
         with:
-          name: macos-0320-exact-app-windows
-          path: |
-            ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-live-app.*/running-app-window-0.3.20-*.png
-            ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-live-app.*/application.log
-          if-no-files-found: warn
-          retention-days: 7
+          ref: ${{ github.sha }}
+          path: evidence-repository
+      - name: Commit only the four generated windows to the diagnostic branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = codex/macos-live-window-final-20261212
+          task_repo="$GITHUB_WORKSPACE/evidence-repository"
+          test -d "$task_repo" && test ! -L "$task_repo"
+          test "$(cd -P "$task_repo" && pwd -P)" = "$task_repo"
+          test "$(git -C "$task_repo" rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git -C "$task_repo" status --porcelain)"
+          task_relative='evidence/macos-0.3.20-84ca97bf'
+          task_output="$task_repo/$task_relative"
+          test ! -e "$task_output" && test ! -L "$task_output"
+          /bin/mkdir -p "$task_output"
+          test "$(cd -P "$task_output" && pwd -P)" = "$task_output"
+          for task_language in ru en; do
+            for task_theme in light dark; do
+              task_name="running-app-window-0.3.20-$task_language-$task_theme.png"
+              task_matches="$(/usr/bin/find "$AITM_TEST_TASK_ROOT/temp" -path "*/aitm-live-app.*/$task_name" -type f -print)"
+              test "$(printf '%s\n' "$task_matches" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1
+              case "$task_matches" in "$AITM_TEST_TASK_ROOT"/temp/aitm-live-app.*/"$task_name") ;; *) exit 1;; esac
+              test -f "$task_matches" && test ! -L "$task_matches"
+              test "$(/usr/bin/stat -f %l "$task_matches")" = 1
+              /usr/bin/sips -g pixelWidth -g pixelHeight "$task_matches"
+              /bin/cp "$task_matches" "$task_output/$task_name"
+              test "$(/usr/bin/shasum -a 256 "$task_matches" | /usr/bin/awk '{print $1}')" = "$(/usr/bin/shasum -a 256 "$task_output/$task_name" | /usr/bin/awk '{print $1}')"
+            done
+          done
+          "$AITM_TEST_NODE_BIN" - "$task_output" "$AITM_CAPTURE_DMG_SHA" <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const [dir, dmgSha] = process.argv.slice(2);
+          if (!/^[0-9a-f]{64}$/.test(dmgSha)) throw new Error('Invalid DMG digest');
+          const files = ['ru-light', 'ru-dark', 'en-light', 'en-dark'].map(value => `running-app-window-0.3.20-${value}.png`);
+          const images = {};
+          for (const name of files) {
+            const bytes = fs.readFileSync(path.join(dir, name));
+            if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new Error('Invalid PNG');
+            images[name] = crypto.createHash('sha256').update(bytes).digest('hex');
+          }
+          fs.writeFileSync(path.join(dir, 'provenance.json'), JSON.stringify({
+            platform: 'macOS 15 hosted runner', applicationVersion: '0.3.20',
+            sourceCommit: '84ca97bf7d10e69491502d246ebe0e3b74425570', candidateRun: 48992810928,
+            dmgSha256: dmgSha, content: 'Example task data; windows captured from the mounted application.', images
+          }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+          NODE
+          git -C "$task_repo" add -- "$task_relative"
+          task_expected="$(printf '%s\n' "$task_relative/provenance.json" "$task_relative/running-app-window-0.3.20-en-dark.png" "$task_relative/running-app-window-0.3.20-en-light.png" "$task_relative/running-app-window-0.3.20-ru-dark.png" "$task_relative/running-app-window-0.3.20-ru-light.png" | LC_ALL=C /usr/bin/sort)"
+          task_staged="$(git -C "$task_repo" diff --cached --name-only | LC_ALL=C /usr/bin/sort)"
+          test "$task_staged" = "$task_expected"
+          git -C "$task_repo" -c user.name='AI Task Monitor CI' -c user.email='ci@users.noreply.github.com' commit -m 'Capture macOS 0.3.20 application windows'
+          git -C "$task_repo" push origin HEAD:refs/heads/codex/macos-live-window-final-20261212
       - name: Verify control files after the job
         if: ${{ always() && !cancelled() }}
         shell: bash
