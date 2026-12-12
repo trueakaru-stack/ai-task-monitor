@@ -1,0 +1,52 @@
+name: Publish verified Windows 0.2.21
+on:
+  push:
+    branches: [codex/windows-publish-0221-20261212]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: ${{ github.repository == 'trueakaru-stack/ai-task-monitor' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download the verified installer
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-setup-0.2.21-verified
+          run-id: 48988369782
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/verified-windows
+      - name: Verify source, run and exact installer before release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-windows"
+          expected_source=62c85e22c546102499dfea3cdc6a25a80ab27cb3
+          expected_hash=f4741a2ba1568d55aa320bec0996fb4df7f7b78ef1cec9d7ddf83fec836b59a0
+          test "$(tr -d '\r\n' < SOURCE-REVISION.txt)" = "$expected_source"
+          test "$(gh api repos/$GH_REPO/git/ref/heads/windows --jq .object.sha)" = "$expected_source"
+          test "$(gh api repos/$GH_REPO/actions/runs/48988369782 --jq .conclusion)" = success
+          test "$(gh api repos/$GH_REPO/actions/runs/48990541978 --jq .conclusion)" = success
+          test "$(sha256sum AITaskMonitorSetup-0.2.21.exe | cut -d ' ' -f 1)" = "$expected_hash"
+          printf '%s  %s\n' "$expected_hash" AITaskMonitorSetup-0.2.21.exe > SHA256SUMS-windows-0.2.21.txt
+          if gh release view v0.2.21 >/dev/null 2>&1; then
+            echo 'The release already exists; it was not replaced.' >&2
+            exit 1
+          fi
+          cat > RELEASE-NOTES.md <<'EOF'
+          AI Task Monitor 0.2.21 для Windows.
+
+          - Этапы и раскрытые помощники используют общую полосу прокрутки, в том числе когда активный этап временно отсутствует.
+          - Установщик регистрирует приложение в Windows; удаление сохраняет пользовательские настройки и данные.
+          - Номер версии указан в имени установочного файла.
+
+          Контрольная сумма SHA-256 установщика приведена в приложенном файле.
+          EOF
+          gh release create v0.2.21 AITaskMonitorSetup-0.2.21.exe SHA256SUMS-windows-0.2.21.txt \
+            --target "$expected_source" --title 'AI Task Monitor 0.2.21 for Windows' \
+            --notes-file RELEASE-NOTES.md --latest=false
