@@ -505,12 +505,17 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertTrue(pausedScroller.isEnabled)
         XCTAssertLessThan(pausedScroller.knobProportion, 1)
 
+        let pausedBeforeRefresh = pausedScroll.contentView.bounds.origin.y
+        let settledBottom = max(0, pausedDocument.bounds.height - pausedScroll.contentView.bounds.height)
+        let settledBottomY: CGFloat = pausedDocument.isFlipped ? settledBottom : 0
+        XCTAssertEqual(pausedBeforeRefresh, settledBottomY, accuracy: 1, "The paused viewport reaches its settled bottom")
+        XCTAssertEqual(pausedScroller.doubleValue, 1, accuracy: 0.01)
         store.testReplacePreviewTasks([paused])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         hosting.layoutSubtreeIfNeeded()
         let pausedRefreshed = try XCTUnwrap(scrollViews(in: hosting).first)
-        XCTAssertEqual(pausedRefreshed.contentView.bounds.origin.y, pausedBottomY, accuracy: 1,
-                       "Refreshing a paused plan must preserve its scroll position")
+        XCTAssertEqual(pausedRefreshed.contentView.bounds.origin.y, pausedBeforeRefresh, accuracy: 1,
+                       "Refreshing a paused plan must preserve its observed scroll position")
         store.testReplacePreviewTasks([task])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         hosting.layoutSubtreeIfNeeded()
@@ -624,11 +629,11 @@ final class CodexGroupingVisualTests: XCTestCase {
         let scroll = try XCTUnwrap(scrollViews(in: hosting).first)
         let document = try XCTUnwrap(scroll.documentView)
         let clip = scroll.contentView
-        let bottom = max(0, document.bounds.height - clip.bounds.height)
-        XCTAssertGreaterThan(bottom, 1)
+        let estimatedBottom = max(0, document.bounds.height - clip.bounds.height)
+        XCTAssertGreaterThan(estimatedBottom, 1)
         XCTAssertNotNil(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
-        let topY: CGFloat = document.isFlipped ? 0 : bottom
-        let bottomY: CGFloat = document.isFlipped ? bottom : 0
+        let topY: CGFloat = document.isFlipped ? 0 : estimatedBottom
+        let bottomY: CGFloat = document.isFlipped ? estimatedBottom : 0
         clip.scroll(to: NSPoint(x: 0, y: topY))
         scroll.reflectScrolledClipView(clip)
         settle()
@@ -645,7 +650,9 @@ final class CodexGroupingVisualTests: XCTestCase {
         let lastStep = try XCTUnwrap(findField("Step 9", in: hosting))
         XCTAssertTrue(lastStep.enclosingScrollView === scroll)
         XCTAssertEqual(lastStep.convert(lastStep.bounds, to: hosting).minX, agentX, accuracy: 1)
-        XCTAssertEqual(clip.bounds.origin.y, bottomY, accuracy: 1)
+        let bottom = max(0, document.bounds.height - clip.bounds.height)
+        let settledBottomY: CGFloat = document.isFlipped ? bottom : 0
+        XCTAssertEqual(clip.bounds.origin.y, settledBottomY, accuracy: 1)
         let middleY = bottom / 2
         func wheelPosition(_ delta: Int32) throws -> CGFloat {
             clip.scroll(to: NSPoint(x: 0, y: middleY))
