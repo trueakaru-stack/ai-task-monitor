@@ -368,38 +368,6 @@ jobs:
           test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD:macos)" = ba25f00b5f243e312a4dbcd8fe33097ae7a45f9c
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/offline-codex-fixture .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/offline-codex-fixture .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
-      - name: Prepare hash-pinned Hermes files for the synthetic suite
-        shell: bash
-        run: |
-          set -euo pipefail
-          task_source="$AITM_TEST_TASK_ROOT/source"
-          task_wheel="$task_source/macos/integrations/ruamel.yaml-0.18.16-py3-none-any.whl"
-          task_checker="$task_source/.github/hermes-xctest-probe/verify-python-wheel.py"
-          task_archive="$AITM_TEST_TASK_ROOT/temp/hermes-upstream.tar.gz"
-          task_fixture="$AITM_TEST_TASK_ROOT/temp/hermes-source"
-          git -C "$task_source" diff --quiet HEAD -- macos .github/hermes-xctest-probe
-          test -f "$task_wheel" && test ! -L "$task_wheel"
-          test -f "$task_checker" && test ! -L "$task_checker"
-          test ! -e "$task_archive" && test ! -L "$task_archive"
-          test ! -e "$task_fixture" && test ! -L "$task_fixture"
-          task_wheel_digest="$(/usr/bin/shasum -a 256 "$task_wheel")"
-          test "${task_wheel_digest%% *}" = 048f26d64245bae57a4f9ef6feb5b552a386830ef7a826f235ffb804c59efbba
-          /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 2 --max-time 180 --max-filesize 134217728 \
-            'https://codeload.github.com/NousResearch/hermes-agent/tar.gz/b200f5bc60e31588ba2cb60e288029c4a54ba5fa' \
-            --output "$task_archive"
-          test -f "$task_archive" && test ! -L "$task_archive"
-          cd "$task_source/macos"
-          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
-            "$AITM_TEST_PYTHON_BIN" -I -S -B integration-tests/Extract-HermesFixture.py "$task_archive" "$task_fixture"
-          test -d "$task_fixture" && test ! -L "$task_fixture"
-          task_python="$AITM_TEST_PYTHON_BIN"
-          task_identity="$(/usr/bin/stat -f '%d:%i:%u:%Lp:%z' "$task_python")"
-          task_digest="$(/usr/bin/shasum -a 256 "$task_python" | /usr/bin/awk '{print $1}')"
-          [[ "$task_digest" =~ ^[a-f0-9]{64}$ ]]
-          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" \
-            /usr/bin/env -i PATH=/usr/bin:/bin "$task_python" -I -S -B "$task_checker" "$AITM_TEST_DENIED_FILE" "$task_wheel" "$task_python"
-          test "$(/usr/bin/stat -f '%d:%i:%u:%Lp:%z' "$task_python")" = "$task_identity"
-          test "$(/usr/bin/shasum -a 256 "$task_python" | /usr/bin/awk '{print $1}')" = "$task_digest"
       - name: Build and verify guarded XCTest and discovery
         id: build
         shell: bash
