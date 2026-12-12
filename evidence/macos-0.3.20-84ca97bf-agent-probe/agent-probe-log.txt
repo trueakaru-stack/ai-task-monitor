@@ -1,0 +1,20 @@
+Extracted from GitHub Actions run 48998235107, job 150708450306.
+The runner used isolated example tasks and the app from the verified 0.3.20 DMG.
+Full job log: https://github.com/trueakaru-stack/ai-task-monitor/actions/runs/48998235107/job/150708450306
+
+2026-12-12T16:33:59.8727400Z capture-helper: before AppKit initialization
+2026-12-12T16:33:59.8728240Z capture-helper: after AppKit initialization
+2026-12-12T16:33:59.8728980Z capture-helper: before CGPreflightScreenCaptureAccess
+2026-12-12T16:33:59.8729840Z capture-helper: after CGPreflightScreenCaptureAccess
+2026-12-12T16:33:59.8730810Z capture-helper: before NSRunningApplication lookup
+2026-12-12T16:33:59.8732710Z capture-helper: after NSRunningApplication lookup
+2026-12-12T16:33:59.8734070Z capture-helper: Accessibility access granted; inspecting only the validated application PID
+2026-12-12T16:33:59.8734850Z capture-helper: Synthetic assistant disclosure expanded on the validated PID
+2026-12-12T16:33:59.8735780Z capture-helper: captured agents-expanded-0.3.20-ru-light.png, 560x700
+2026-12-12T16:33:59.8736550Z capture-helper: Plan scrollbar reported its end; the final stage still requires visual review
+2026-12-12T16:33:59.8737410Z capture-helper: captured agents-bottom-0.3.20-ru-light.png, 560x700
+2026-12-12T16:33:59.8738420Z Captured running-app window: /Users/runner/work/_temp/aitm-card-tests.wtu8hy6Y/temp/aitm-live-app.56vpt6FQ/agents-expanded-0.3.20-ru-light.png
+2026-12-12T16:33:59.8740140Z Captured running-app window: /Users/runner/work/_temp/aitm-card-tests.wtu8hy6Y/temp/aitm-live-app.56vpt6FQ/agents-bottom-0.3.20-ru-light.png
+2026-12-12T16:33:59.8741000Z Inspected image SHA-256: b9e10fedc265bf230a10838b5b7a6ea37d9e633bbfec5f3e18e7cca64e5b7d7e
+2026-12-12T16:33:59.8813270Z Agent probe exit code: 0
+
