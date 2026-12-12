@@ -24,7 +24,7 @@ public sealed class SyntheticPagedDatabase : IDisposable {
 '@
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The application source did not parse.'}
-$names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Codex-Uncertain','Session-File','Codex-Plan','Codex-Activity','Codex-ObservedActivity','Confirm-CodexTerminal','Update-CodexRolloutPaths','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Plan-Progress','Codex-IndexCandidates','Codex-SubagentMetadata','Codex-ReadSubagentMetadata','Codex-UnindexedCandidates','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
+$names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Codex-Uncertain','Session-File','Codex-Plan','Codex-Activity','Codex-ObservedActivity','Confirm-CodexTerminal','Update-CodexRolloutPaths','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Test-CodexBenignTokenSuffix','Codex-LastAgentActivity','Plan-Progress','Codex-IndexCandidates','Codex-SubagentMetadata','Codex-ReadSubagentMetadata','Codex-UnindexedCandidates','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text

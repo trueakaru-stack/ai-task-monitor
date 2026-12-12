@@ -36,7 +36,7 @@ $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[re
 if($errors.Count){throw 'Application source could not be parsed.'}
 $names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Update-CodexRolloutPaths','Confirm-CodexTerminal','Session-File',
  'Codex-Uncertain','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail',
- 'Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Codex-Activity','Group-CodexTasks','Codex-Tasks',
+ 'Codex-ParseLastAgentActivity','Test-CodexBenignTokenSuffix','Codex-LastAgentActivity','Codex-Activity','Group-CodexTasks','Codex-Tasks',
  'Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot','Localized-TaskActivity')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
@@ -83,6 +83,7 @@ $script:sessionDates=@{};$script:unindexedPaths=@{};$script:lifecycleState=@{};$
 $script:codexRolloutPaths=@{};$script:codexObservedStarts=@{};$script:codexTerminalChecks=@{};$script:codexRolloutSnapshot=$null
 $script:lastClaudeTasks=@();$script:lastCodexTasks=@();$script:resolvedLanguage='en';$script:codexCloudModulesAvailable=$false;$script:externalProviderModulesAvailable=$false
 $ClaudeEventFile='';$script:monitorStartedUtc=[DateTime]::UtcNow.AddMinutes(-1)
+$raceFiles=[Collections.Generic.List[string]]::new()
 try{
  $appender=[SyntheticLongAppender]::new($path)
  try{
@@ -148,6 +149,76 @@ try{
  Require ((Localized-TaskActivity $card) -ceq 'Last: Synthetic pipeline heading') 'The prior summary was displayed as a current operation.'
  Require (-not (($snapshot|ConvertTo-Json -Compress -Depth 8) -match 'PRIVATE_THOUGHT')) 'Raw reasoning escaped into the task snapshot.'
 
+ # Recovering an older long proof must inspect records arriving after the
+ # advance and before its lifecycle is used to construct a task card.
+ $originalThreadState=(Get-Item Function:\Thread-State).ScriptBlock
+ $script:syntheticOriginalThreadState=$originalThreadState
+ $originalObserver=$script:codexRecentEventObserver
+ $script:syntheticRaceTarget=''
+ $threadStateProxy={
+  param([string]$requested,[bool]$allowPrior=$false,[bool]$deferPrior=$false)
+  if($requested -ceq $script:syntheticRaceTarget){
+   $item=Get-Item -LiteralPath $script:fixturePaths[$requested]
+   return [PSCustomObject]@{State='unknown';HasStartMarker=$false;AmbiguousTerminal=$false;
+    UpdatedUtc=[DateTime]::UtcNow;ObservedLength=[long]$item.Length;ObservedStamp=$item.LastWriteTimeUtc.Ticks;
+    StartKey='';StartedUtc=[DateTime]::MinValue;LockState='present'}
+  }
+  return (& $script:syntheticOriginalThreadState $requested $allowPrior $deferPrior)
+ }
+ try{
+  Set-Item Function:\Thread-State $threadStateProxy
+  foreach($kind in @('token','terminal','new-turn')){
+   $raceId='synthetic-proof-race-'+$kind;$racePath=Join-Path $sessionsDirectory ($raceId+'.jsonl')
+   $raceFiles.Add($racePath);$script:fixturePaths[$raceId]=$racePath
+   $raceHeader=@{type='session_meta';payload=@{id=$raceId}}|ConvertTo-Json -Compress
+   $raceStart=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_started';turn_id='race-turn'}}|ConvertTo-Json -Compress
+   $raceWriter=[IO.StreamWriter]::new($racePath,$false,$utf8)
+   try{$raceWriter.WriteLine($raceHeader);$raceWriter.WriteLine($raceStart);for($i=0;$i -lt 5;$i++){$raceWriter.WriteLine($padding)};$raceWriter.WriteLine($summary)}finally{$raceWriter.Dispose()}
+   $raceIdentity=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($racePath,$raceId)
+   $raceWatch=[Diagnostics.Stopwatch]::StartNew();$raceProof=$null;$raceBaseline=$null
+   do{
+    $raceBaseline=$originalObserver.Snapshot($raceId,$racePath)
+    $raceProof=$originalObserver.LongLifecycle($raceId,$racePath,$raceIdentity)
+    if($raceBaseline.BaselineReady -and $raceProof.Ready -and $raceProof.TurnId -ceq 'race-turn'){break}
+    Start-Sleep -Milliseconds 20
+   }while($raceWatch.ElapsedMilliseconds -lt 15000)
+   Require ($raceBaseline.BaselineReady -and $raceProof.Ready -and $raceProof.TurnId -ceq 'race-turn') 'The synthetic race proof did not become available.'
+   $token=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='token_count'}}|ConvertTo-Json -Compress
+   $raceTerminal=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_complete';turn_id='race-turn'}}|ConvertTo-Json -Compress
+   $raceNext=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_started';turn_id='race-next'}}|ConvertTo-Json -Compress
+   [IO.File]::AppendAllText($racePath,($token+"`n"),$utf8)
+   $script:syntheticRaceTarget=$raceId;$script:syntheticRaceInjected=$false
+   $script:syntheticRaceLine=switch($kind){'token'{$token}'terminal'{$raceTerminal}'new-turn'{$raceNext}}
+   $proxy=[PSCustomObject]@{Inner=$originalObserver;Proof=$raceProof}
+   $proxy|Add-Member ScriptMethod Snapshot {param($thread,$file) return $this.Inner.Snapshot($thread,$file)}
+   $proxy|Add-Member ScriptMethod LongLifecycle {param($thread,$file,$token) if($thread -ceq $script:syntheticRaceTarget){return $this.Proof};return $this.Inner.LongLifecycle($thread,$file,$token)}
+   $proxy|Add-Member ScriptMethod AdvanceLongSnapshot {
+    param($thread,$file,$token,$proof)
+    $advanced=$this.Inner.AdvanceLongSnapshot($thread,$file,$token,$proof)
+    if($thread -ceq $script:syntheticRaceTarget -and $advanced.Ready -and -not $script:syntheticRaceInjected){
+     [IO.File]::AppendAllText($file,($script:syntheticRaceLine+[string][char]10),$utf8);$script:syntheticRaceInjected=$true
+    }
+    return $advanced
+   }
+   $script:codexRecentEventObserver=$proxy
+   $script:fixtureSessions+=@([PSCustomObject]@{id=$raceId;thread_name='Synthetic race';updated_at='revision'})
+   $cards=@(Codex-Tasks)
+   Require $script:syntheticRaceInjected ('The '+$kind+' suffix was not injected after the proof advance.')
+   $raceCards=@($cards|Where-Object {[string]$_.Id -ceq $raceId})
+   if($kind -ceq 'token'){
+    Require ($raceCards.Count -eq 1 -and $raceCards[0].Active -and $raceCards[0].StartKey -ceq 'turn:race-turn') 'A harmless token hid the proven turn.'
+   }else{
+    Require (@($raceCards|Where-Object {$_.Active -and $_.StartKey -ceq 'turn:race-turn'}).Count -eq 0) ('A '+$kind+' after advance restored the old active turn.')
+   }
+   $script:fixtureSessions=@($script:fixtureSessions|Where-Object {[string]$_.id -cne $raceId})
+   [void]$script:fixturePaths.Remove($raceId);[void]$script:observedCodex.Remove($raceId);[void]$script:codexObservedStarts.Remove($raceId)
+   $script:codexRecentEventObserver=$originalObserver
+  }
+ }finally{
+  $script:syntheticRaceTarget='';$script:codexRecentEventObserver=$originalObserver
+  Set-Item Function:\Thread-State $originalThreadState
+ }
+
  # Warm-start case: the monitor observed this turn while its start was near
  # the tail. Incremental growth keeps the lifecycle cached after the start
  # moves beyond the eight-MiB synchronous activity window.
@@ -197,30 +268,23 @@ try{
  }finally{$appender.Dispose()}
  Require ($null -ne $warmCard) 'A cached long turn lost its fresh nearby heading.'
  Require ((Localized-TaskActivity $warmCard) -ceq 'Last: Synthetic fresh heading') 'A historical heading was presented as current.'
- # Only a proof bound to the current file version, identity and turn may
- # authorize reading a summary whose start lies outside the normal window.
- $verifiedFile=Get-Item -LiteralPath $path
- $script:syntheticLongProof=[PSCustomObject]@{Ready=$true;Lifecycle='task_started';IdentityToken=$identity;TurnId='cached-turn';FileLength=[long]$verifiedFile.Length;LastWriteUtcTicks=$verifiedFile.LastWriteTimeUtc.Ticks}
+ # Only a proof issued by the real observer for the selected source and turn
+ # may authorize a heading beyond the ordinary synchronous window.
  $actualObserver=$script:codexRecentEventObserver
- $fakeObserver=[PSCustomObject]@{}
- $fakeObserver|Add-Member ScriptMethod LongLifecycle {param($thread,$file,$token) return $script:syntheticLongProof}
- $script:codexRecentEventObserver=$fakeObserver
- try{
-  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq 'Synthetic fresh heading') 'A matching long-turn proof did not recover the nearby heading.'
-  $script:syntheticLongProof.IdentityToken='other-identity'
-  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A proof from another file identity was accepted.'
-  $script:syntheticLongProof.IdentityToken=$identity;$script:syntheticLongProof.TurnId='other-turn'
-  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A proof from another turn was accepted.'
-  $script:syntheticLongProof.TurnId='cached-turn';$script:syntheticLongProof.FileLength=[long]$verifiedFile.Length-1
-  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A proof from an older file length was accepted.'
-  $script:syntheticLongProof.FileLength=[long]$verifiedFile.Length;$script:syntheticLongProof.LastWriteUtcTicks=$verifiedFile.LastWriteTimeUtc.Ticks-1
-  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A proof from an older file timestamp was accepted.'
-  $script:syntheticLongProof.LastWriteUtcTicks=$verifiedFile.LastWriteTimeUtc.Ticks;$script:syntheticLongProof.Lifecycle='task_complete'
-  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'A completed turn proof was accepted as active.'
-  $script:syntheticLongProof.Lifecycle='task_started';$script:syntheticLongProof.Ready=$false
-  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null) -ceq '') 'An unfinished proof was accepted.'
-  Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $neighborPath $identity $null) -ceq '') 'A different selected path was accepted.'
- }finally{$script:codexRecentEventObserver=$actualObserver}
+ $watch.Restart();$actualProof=$null
+ do{
+  $actualProof=$actualObserver.LongLifecycle($id,$path,$identity);$verifiedFile=Get-Item -LiteralPath $path
+  if($actualProof.Ready -and $actualProof.TurnId -ceq 'cached-turn' -and
+     [long]$actualProof.FileLength -eq [long]$verifiedFile.Length -and $actualProof.LastWriteUtcTicks -eq $verifiedFile.LastWriteTimeUtc.Ticks){break}
+  Start-Sleep -Milliseconds 80
+ }while($watch.ElapsedMilliseconds -lt 30000)
+ Require ($actualProof.Ready -and $actualProof.TurnId -ceq 'cached-turn' -and [long]$actualProof.FileLength -eq [long]$verifiedFile.Length) 'A matching observer proof was not established.'
+ Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null $actualProof) -ceq 'Synthetic fresh heading') 'A matching long-turn proof did not recover the nearby heading.'
+ Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path 'other-identity' $null $actualProof) -ceq '') 'A proof from another file identity was accepted.'
+ Require ((Codex-LastAgentActivity $id 'turn:other-turn' $path $identity $null $actualProof) -ceq '') 'A proof from another turn was accepted.'
+ Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $neighborPath $identity $null $actualProof) -ceq '') 'A different selected path was accepted.'
+ $fabricated=[PSCustomObject]@{Ready=$true;Lifecycle='task_started';IdentityToken=$identity;TurnId='cached-turn';FileLength=[long]$verifiedFile.Length;LastWriteUtcTicks=$verifiedFile.LastWriteTimeUtc.Ticks;AnchorDigest=$actualProof.AnchorDigest;TailLength=$actualProof.TailLength;TailDigest=$actualProof.TailDigest}
+ Require ((Codex-LastAgentActivity $id 'turn:cached-turn' $path $identity $null $fabricated) -ceq '') 'A fabricated proof was accepted.'
  $cachedComplete=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_complete';turn_id='cached-turn'}}|ConvertTo-Json -Compress
  [IO.File]::AppendAllText($path,($cachedComplete+"`n"),$utf8)
  $watch.Restart();$completed=$false
@@ -244,7 +308,7 @@ try{
  Write-Output ('Synthetic long lifecycle pipeline: cold active chat, honest heading and new-turn isolation passed; append writes='+$continuousWrites+'; elapsed-ms='+$continuousMilliseconds+'.')
 }finally{
  $script:codexRecentEventObserver.Dispose()
- foreach($item in @($path,$sessionIndex,$neighborPath)){if($item -and [IO.File]::Exists($item)){[IO.File]::Delete($item)}}
+ foreach($item in @($path,$sessionIndex,$neighborPath)+@($raceFiles)){if($item -and [IO.File]::Exists($item)){[IO.File]::Delete($item)}}
  foreach($directory in @($sessionsDirectory,$lockDirectory,$fixture)){if([IO.Directory]::Exists($directory)){[IO.Directory]::Delete($directory)}}
 }
 '@

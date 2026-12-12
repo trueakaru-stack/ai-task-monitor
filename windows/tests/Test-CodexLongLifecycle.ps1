@@ -4,7 +4,7 @@ Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -E
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Application source could not be parsed.'}
-$definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity')){
+$definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Test-CodexBenignTokenSuffix')){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw ('Missing function: '+$name)}
  $node.Extent.Text
@@ -32,6 +32,7 @@ foreach($id in $ids){
 }
 $gate=[Threading.AutoResetEvent]::new($false)
 $observer=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($sessions,$gate)
+$script:codexRecentEventObserver=$observer
 function State([string]$id){return $observer.LongLifecycle($id,$paths[$id],$identities[$id])}
 function Advance-One {
  $before=0;foreach($id in $ids){$before += [long](State $id).CheckCount}
@@ -60,16 +61,17 @@ try{
  [IO.File]::AppendAllText($paths[$id],('{"type":"event_msg","payload":'),$utf8)
  Require ((Codex-LastAgentActivity $id ('turn:'+$oldProof.TurnId) $paths[$id] $identities[$id] $null $oldProof) -ceq '') 'A partial append reused the old long-turn heading.'
  for($i=0;$i -lt 8 -and (State $id).CheckCount -le $oldProof.CheckCount;$i++){Advance-One}
- Require (-not (State $id).Ready) 'An incomplete appended record was accepted.'
+ $partial=State $id
+ if($partial.Ready){Require (-not $observer.AdvanceLongSnapshot($id,$paths[$id],$identities[$id],$partial).Ready) 'An incomplete append advanced a previous proof.'}
  [IO.File]::AppendAllText($paths[$id],('{"type":"task_started","turn_id":"synthetic-a-next"}}'+"`n"+$summary+"`n"),$utf8)
  $wanted=[IO.FileInfo]::new($paths[$id]).Length
- for($i=0;$i -lt 20;$i++){$proof=State $id;if($proof.Ready -and $proof.FileLength -eq $wanted){break};Advance-One}
+ for($i=0;$i -lt 600;$i++){$proof=State $id;if($proof.Ready -and $proof.FileLength -eq $wanted){break};Advance-One}
  Require ($proof.Ready -and $proof.TurnId -ceq 'synthetic-a-next' -and $proof.Lifecycle -ceq 'task_started') 'A newer start did not supersede the old turn.'
  Require ((Codex-LastAgentActivity $id 'turn:synthetic-a-next' $paths[$id] $identities[$id] $null $proof) -ceq 'Synthetic current heading') 'The new turn lost its own heading.'
  $id='synthetic-b';$prior=State $id
  [IO.File]::AppendAllText($paths[$id],((Event 'task_complete' ($id+'-first'))+"`n"),$utf8)
  $wanted=[IO.FileInfo]::new($paths[$id]).Length
- for($i=0;$i -lt 20;$i++){$proof=State $id;if($proof.Ready -and $proof.FileLength -eq $wanted){break};Advance-One}
+ for($i=0;$i -lt 600;$i++){$proof=State $id;if($proof.Ready -and $proof.FileLength -eq $wanted){break};Advance-One}
  Require ($proof.Ready -and $proof.Lifecycle -ceq 'task_complete' -and $proof.TurnId -ceq ($id+'-first')) 'A terminal for the current turn was lost.'
  Require ((State 'synthetic-c').Ready -and (State 'synthetic-c').TurnId -ceq 'synthetic-c-first') 'One source changed an unrelated task.'
 
@@ -83,7 +85,7 @@ try{
  for($i=0;$i -lt 30 -and (State $id).BytesScanned -eq 0;$i++){Advance-One}
  Require ((State $id).BytesScanned -gt 0 -and -not (State $id).Ready) 'The synthetic append race did not pause during the scan.'
  [IO.File]::AppendAllText($path,((Event 'task_complete' 'first')+"`n"+(Event 'task_started' 'second')+"`n"+$summary+"`n"),$utf8)
- for($i=0;$i -lt 400;$i++){$proof=State $id;if($proof.Ready){break};Advance-One}
+ for($i=0;$i -lt 1200;$i++){$proof=State $id;if($proof.Ready -and [long]$proof.FileLength -eq [long](Get-Item -LiteralPath $path).Length){break};Advance-One}
  Require ($proof.Ready -and $proof.TurnId -ceq 'second' -and $proof.Lifecycle -ceq 'task_started') 'A racing append published the earlier turn.'
 
  # The same path and metadata must not preserve an old file identity.
@@ -97,7 +99,7 @@ try{
  $oldProof=State $id
  Require ((Codex-LastAgentActivity $id ('turn:'+$oldProof.TurnId) $path $oldIdentity $null $oldProof) -ceq '') 'A replacement reused a previous file proof.'
  $identities[$id]=$newIdentity
- for($i=0;$i -lt 400;$i++){$proof=State $id;if($proof.Ready){break};Advance-One}
+ for($i=0;$i -lt 1600;$i++){$proof=State $id;if($proof.Ready -and $proof.IdentityToken -ceq $newIdentity){break};Advance-One}
  Require ($proof.Ready -and $proof.IdentityToken -ceq $newIdentity) 'The replacement was not independently scanned.'
 
  function Make-LongFixture([string]$name){
@@ -143,9 +145,9 @@ try{
  $writer=[IO.StreamWriter]::new($paths[$id],$true,$utf8)
  try{for($i=0;$i -lt 5;$i++){$writer.WriteLine($padding)};$writer.WriteLine((Event 'task_started' 'after-large-append'));$writer.WriteLine($summary)}finally{$writer.Dispose()}
  for($i=0;$i -lt 100 -and (State $id).CheckCount -le $before.CheckCount;$i++){Advance-One}
- Require (-not (State $id).Ready -and (State $id).BytesScanned -eq 0) 'A large append retained an unbounded older scan.'
- for($i=0;$i -lt 100;$i++){$proof=State $id;if($proof.Ready){break};Advance-One}
- Require ($proof.Ready -and $proof.TurnId -ceq 'after-large-append') 'The reader did not recover after a large append.'
+ Require (-not (State $id).Ready -and (State $id).BytesScanned -ge $before.BytesScanned) 'A large append discarded the verified scan progress.'
+ for($i=0;$i -lt 1600;$i++){$proof=State $id;if($proof.Ready -and $proof.TurnId -ceq 'after-large-append' -and [long]$proof.FileLength -eq [long](Get-Item -LiteralPath $paths[$id]).Length){break};Advance-One}
+ Require ($proof.Ready -and $proof.TurnId -ceq 'after-large-append' -and [long]$proof.FileLength -eq [long](Get-Item -LiteralPath $paths[$id]).Length) 'The reader did not reconcile the new turn after a large append.'
 
  # An oversized record cannot be skipped as if it contained no lifecycle
  # boundary. The reader must withhold the earlier turn instead.
@@ -220,7 +222,8 @@ try{
  $foreign=@{type='event_msg';payload=@{type='task_complete';thread_id='foreign';turn_id='second'}}|ConvertTo-Json -Compress
  [IO.File]::AppendAllText($paths[$id],($foreign+"`n"),$utf8)
  for($i=0;$i -lt 100 -and (State $id).CheckCount -le $oldProof.CheckCount;$i++){Advance-One}
- Require (-not (State $id).Ready) 'A terminal explicitly belonging to another thread was trusted.'
+ $foreignProof=State $id
+ if($foreignProof.Ready){Require (-not $observer.AdvanceLongSnapshot($id,$paths[$id],$identities[$id],$foreignProof).Ready) 'A terminal explicitly belonging to another thread advanced an older proof.'}
  Write-Output 'Synthetic long lifecycle: fair cold scans, append races, partial records, turn transitions, anchors, truncation and replacement passed.'
 }finally{
  $observer.Dispose();$gate.Dispose()

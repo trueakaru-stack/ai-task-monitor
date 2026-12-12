@@ -848,7 +848,7 @@ try{
  $script:codexCloudController=New-CodexCloudController
  $script:codexCloudModulesAvailable=$true
 }catch{}
-$script:currentVersion='0.2.22'
+$script:currentVersion='0.2.23'
 $script:availableUpdate=$null
 $script:dismissedUpdate=''
 $script:updateRequest=$null
@@ -2715,6 +2715,106 @@ function Update-CodexRolloutPaths($snapshot,$sessions) {
  $script:codexRolloutPaths=$next;$script:codexRolloutSnapshot=$snapshot
 }
 
+# A proof covers a sampled complete prefix. Permit a later suffix only when
+# it consists entirely of verified token-count events, which cannot change the
+# task turn, terminal state or the most recent user-facing activity.
+function Test-CodexBenignTokenSuffix([string]$path,[string]$id,[string]$identity,$proof) {
+ $first=$null;$second=$null;$extra=$null;$extraCheck=$null
+ try{
+  $start=[long](Prop $proof 'FileLength' -1);$digest=[string](Prop $proof 'AnchorDigest' '')
+  $tailLength=[long](Prop $proof 'TailLength' 0);$tailDigest=[string](Prop $proof 'TailDigest' '')
+  $turn=[string](Prop $proof 'TurnId' '')
+  if($start -le 0 -or -not $turn -or $digest -cnotmatch '^[0-9A-F]{64}$' -or
+     $tailLength -ne [Math]::Min([long]8388608,$start) -or $tailDigest -cnotmatch '^[0-9A-F]{64}$' -or
+     [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return $false}
+  $sharing=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+  $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,$sharing)
+  try{
+   $end=[long]$stream.Length
+   if($end -lt $start -or $end-$start -gt 2097152){return $false}
+   $anchor=[byte[]]::new([int][Math]::Min([long]256,$start))
+   [void]$stream.Seek($start-$anchor.Length,[IO.SeekOrigin]::Begin);$read=0
+   while($read -lt $anchor.Length){$n=$stream.Read($anchor,$read,$anchor.Length-$read);if($n -le 0){return $false};$read+=$n}
+   $hash=[Security.Cryptography.SHA256]::Create()
+   try{if([BitConverter]::ToString($hash.ComputeHash($anchor)).Replace('-','') -cne $digest){return $false}}finally{$hash.Dispose()}
+   # Recheck the entire proven tail on both sides of the suffix read. Hash
+   # incrementally so this check does not allocate another pair of 8 MiB buffers.
+   $tailMatches={
+    $tailHash=[Security.Cryptography.SHA256]::Create();$block=[byte[]]::new(65536)
+    try{
+     [void]$stream.Seek($start-$tailLength,[IO.SeekOrigin]::Begin);$remaining=$tailLength
+     while($remaining -gt 0){
+      $n=$stream.Read($block,0,[int][Math]::Min([long]$block.Length,$remaining));if($n -le 0){return $false}
+      [void]$tailHash.TransformBlock($block,0,$n,$block,0);$remaining-=$n
+     }
+     [void]$tailHash.TransformFinalBlock([byte[]]::new(0),0,0)
+     return [BitConverter]::ToString($tailHash.Hash).Replace('-','') -ceq $tailDigest
+    }finally{[Array]::Clear($block,0,$block.Length);$tailHash.Dispose()}
+   }
+   if(-not (& $tailMatches)){return $false}
+   $first=[byte[]]::new([int]($end-$start));$second=[byte[]]::new($first.Length)
+   foreach($buffer in @($first,$second)){
+    [void]$stream.Seek($start,[IO.SeekOrigin]::Begin);$read=0
+    while($read -lt $buffer.Length){$n=$stream.Read($buffer,$read,$buffer.Length-$read);if($n -le 0){return $false};$read+=$n}
+   }
+   $hash=[Security.Cryptography.SHA256]::Create()
+   try{
+    if([Convert]::ToBase64String($hash.ComputeHash($first)) -cne [Convert]::ToBase64String($hash.ComputeHash($second))){return $false}
+   }finally{$hash.Dispose()}
+   $tokensOnly={
+    param([byte[]]$bytes)
+    if($bytes.Length -eq 0){return $true}
+    if($bytes[$bytes.Length-1] -ne 10){return $false}
+    $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+    $lines=@($text -split "`n")
+    for($index=0;$index -lt $lines.Count-1;$index++){
+     $line=$lines[$index].TrimEnd([char]13);if(-not $line){return $false}
+     if(-not [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::IsUnambiguousJsonObject($line)){return $false}
+     $event=ConvertFrom-Json -InputObject $line -ErrorAction Stop;$payload=Prop $event 'payload'
+     if([string](Prop $event 'type' '') -cne 'event_msg' -or [string](Prop $payload 'type' '') -cne 'token_count'){return $false}
+     if(($null -ne $payload.PSObject.Properties['thread_id'] -and (Prop $payload 'thread_id') -isnot [string]) -or
+        ($null -ne $payload.PSObject.Properties['turn_id'] -and (Prop $payload 'turn_id') -isnot [string])){return $false}
+     $thread=[string](Prop $payload 'thread_id' '');$eventTurn=[string](Prop $payload 'turn_id' '')
+     if(($thread -and $thread -cne $id) -or ($eventTurn -and $eventTurn -cne $turn)){return $false}
+    }
+    return $true
+   }
+   if(-not (& $tokensOnly $first) -or -not (& $tailMatches)){return $false}
+   # The writer may append while the proven tail is being hashed. Reconcile
+   # a bounded number of complete token-only suffixes without restarting the
+   # expensive tail check on every normal token update.
+   for($pass=0;$pass -lt 4;$pass++){
+    $latest=[long]$stream.Length
+    if($latest -lt $end -or $latest-$start -gt 2097152){return $false}
+    if($latest -eq $end){
+     if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return $false}
+     if([long]$stream.Length -ne $end){continue}
+     return $true
+    }
+    $extra=[byte[]]::new([int]($latest-$end));$extraCheck=[byte[]]::new($extra.Length)
+    foreach($buffer in @($extra,$extraCheck)){
+     [void]$stream.Seek($end,[IO.SeekOrigin]::Begin);$read=0
+     while($read -lt $buffer.Length){$n=$stream.Read($buffer,$read,$buffer.Length-$read);if($n -le 0){return $false};$read+=$n}
+    }
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try{
+     if([Convert]::ToBase64String($hash.ComputeHash($extra)) -cne [Convert]::ToBase64String($hash.ComputeHash($extraCheck))){return $false}
+    }finally{$hash.Dispose()}
+    if(-not (& $tokensOnly $extra)){return $false}
+    [Array]::Clear($extra,0,$extra.Length);[Array]::Clear($extraCheck,0,$extraCheck.Length)
+    $extra=$null;$extraCheck=$null;$end=$latest
+   }
+   return $false
+  }finally{$stream.Dispose()}
+ }catch{return $false}
+ finally{
+  if($null -ne $first){[Array]::Clear($first,0,$first.Length)}
+  if($null -ne $second){[Array]::Clear($second,0,$second.Length)}
+  if($null -ne $extra){[Array]::Clear($extra,0,$extra.Length)}
+  if($null -ne $extraCheck){[Array]::Clear($extraCheck,0,$extraCheck.Length)}
+ }
+}
+
 function Confirm-CodexTerminal([string]$id,$state,[string]$path,[string]$identity='',[bool]$AllowCompletedSequence=$false) {
  if([string](Prop $state 'State' '') -notin @('completed','interrupted')){return $false}
  $reader=Get-Variable -Scope Script -Name codexRolloutReader -ErrorAction SilentlyContinue
@@ -2731,10 +2831,10 @@ function Confirm-CodexTerminal([string]$id,$state,[string]$path,[string]$identit
    if(-not [bool](Prop $prior 'Ready' $false)){return $false}
    $advanced=$observer.Value.AdvanceLongSnapshot($id,$path,$identity,$prior)
    $expected=if([string](Prop $state 'State' '') -ceq 'interrupted'){'turn_aborted'}else{'task_complete'}
-   return [bool](Prop $advanced 'Ready' $false) -and [string](Prop $advanced 'IdentityToken' '') -ceq $identity -and
-    [string](Prop $advanced 'Lifecycle' '') -ceq $expected -and
-    ('turn:'+[string](Prop $advanced 'TurnId' '')) -ceq [string]$state.StartKey -and
-    [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -ceq $identity
+   if(-not [bool](Prop $advanced 'Ready' $false) -or [string](Prop $advanced 'IdentityToken' '') -cne $identity -or
+      [string](Prop $advanced 'Lifecycle' '') -cne $expected -or
+      ('turn:'+[string](Prop $advanced 'TurnId' '')) -cne [string]$state.StartKey){return $false}
+   return (Test-CodexBenignTokenSuffix $path $id $identity $advanced)
   }catch{return $false}
  }
  try{
@@ -2806,7 +2906,10 @@ function Confirm-CodexTerminal([string]$id,$state,[string]$path,[string]$identit
   try{
    $current=Get-Item -LiteralPath $path -ErrorAction Stop
    if([long]$current.Length -eq [long](Prop $state 'ObservedLength' -1) -and [long]$current.LastWriteTimeUtc.Ticks -eq [long](Prop $state 'ObservedStamp' 0) -and
-      [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -ceq $identity){return $true}
+      [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -ceq $identity){
+    $settled=[IO.FileInfo]::new($path)
+    if([long]$settled.Length -eq [long]$current.Length -and $settled.LastWriteTimeUtc.Ticks -eq $current.LastWriteTimeUtc.Ticks){return $true}
+   }
   }catch{}
   if(& $confirmedTerminalSuffix){return $true}
   return $false
@@ -3272,7 +3375,7 @@ function Read-ObservedCodexTail([string]$path,[string]$id,[int]$maxBytes=2097152
  $anchored=$checkpointLength -ge 0
  if($anchored -and ($checkpointLength -le 0 -or $checkpointDigest -cnotmatch '^[0-9A-F]{64}$')){return ''}
  if(($checkpointTailLength -ne 0 -or $checkpointTailDigest) -and
-    (-not $anchored -or $checkpointTailLength -ne [Math]::Min([long]2097152,$checkpointLength) -or $checkpointTailDigest -cnotmatch '^[0-9A-F]{64}$')){return ''}
+    (-not $anchored -or $checkpointTailLength -ne [Math]::Min([long]8388608,$checkpointLength) -or $checkpointTailDigest -cnotmatch '^[0-9A-F]{64}$')){return ''}
  $sharing=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
  $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,$sharing)
  try{
@@ -3440,85 +3543,32 @@ function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expected
  if(-not [string]::Equals($path,$expectedPath,[StringComparison]::OrdinalIgnoreCase)){return ''}
  try{
   if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return ''}
-  if($null -eq (Get-Variable -Scope Script -Name codexLastAgentCache -ErrorAction SilentlyContinue)){$script:codexLastAgentCache=@{}}
-  $length=[long](Prop $version 'FileLength' -1);$written=[long](Prop $version 'LastWriteUtcTicks' 0)
   $before=Get-Item -LiteralPath $path -ErrorAction Stop
-  $cached=$script:codexLastAgentCache[$id]
-  if($null -ne $cached -and -not [bool](Prop $cached 'LongProof' $false) -and $length -ge 0 -and $written -gt 0 -and $cached.StartKey -ceq $startKey -and
-     $cached.Path -ceq $path -and $cached.Identity -ceq $identity -and $cached.Length -eq $length -and $cached.Written -eq $written -and
-     [long]$before.Length -eq $length -and $before.LastWriteTimeUtc.Ticks -eq $written){return [string]$cached.Value}
+  $observer=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
   if($null -eq $longProof -and [long]$before.Length -gt 8388608){
-   # The current turn can have a recent start even when the overall journal
-   # is long. Advance the existing proof through complete new events instead
-   # of requiring the background reader and the writer to stop together.
-   $observer=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
    if($null -ne $observer -and $null -ne $observer.Value){
     try{
      $candidate=$observer.Value.LongLifecycle($id,$path,$identity)
-     if([bool](Prop $candidate 'Ready' $false)){
-      $candidate=$observer.Value.AdvanceLongSnapshot($id,$path,$identity,$candidate)
-      if([bool](Prop $candidate 'Ready' $false) -and [string](Prop $candidate 'IdentityToken' '') -ceq $identity -and
-         [string](Prop $candidate 'Lifecycle' '') -ceq 'task_started' -and [string](Prop $candidate 'TurnId' '') -ceq $turn){
-       $longProof=$candidate;$before=Get-Item -LiteralPath $path -ErrorAction Stop
-      }
-     }
+     if([bool](Prop $candidate 'Ready' $false)){$longProof=$candidate}
     }catch{}
    }
   }
-  $proofMatches=$null -ne $longProof -and [bool](Prop $longProof 'Ready' $false) -and
-   [string](Prop $longProof 'Lifecycle' '') -ceq 'task_started' -and
-   [string](Prop $longProof 'IdentityToken' '') -ceq $identity -and [string](Prop $longProof 'TurnId' '') -ceq $turn
-  $proofLength=[long](Prop $longProof 'FileLength' -1);$proofTicks=[long](Prop $longProof 'LastWriteUtcTicks' 0)
-  $proofDigest=[string](Prop $longProof 'AnchorDigest' '')
-  $hasProofDigest=$null -ne $longProof -and $null -ne $longProof.PSObject.Properties['AnchorDigest']
-  if($proofMatches -and $hasProofDigest -and $proofLength -ne [long]$before.Length){
-   # A later append may contain a new turn, a terminal, or an incomplete
-   # record. Advance the verified lifecycle through that complete delta
-   # before reading its corresponding historical action.
-   $observer=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
+  if($null -ne $longProof){
+   # A file version alone is not proof. Always validate the observer-issued
+   # prefix and its complete delta, even when size and mtime happen to match.
    if($null -eq $observer -or $null -eq $observer.Value){return ''}
    $advanced=$observer.Value.AdvanceLongSnapshot($id,$path,$identity,$longProof)
    if(-not [bool](Prop $advanced 'Ready' $false) -or [string](Prop $advanced 'IdentityToken' '') -cne $identity -or
       [string](Prop $advanced 'Lifecycle' '') -cne 'task_started' -or [string](Prop $advanced 'TurnId' '') -cne $turn){return ''}
-   $longProof=$advanced;$proofLength=[long](Prop $longProof 'FileLength' -1);$proofTicks=[long](Prop $longProof 'LastWriteUtcTicks' 0)
-   $proofDigest=[string](Prop $longProof 'AnchorDigest' '');$before=Get-Item -LiteralPath $path -ErrorAction Stop
-  }
-  $hasProofTail=$null -ne $longProof -and $null -ne $longProof.PSObject.Properties['TailDigest']
-  $proofTailLength=[long](Prop $longProof 'TailLength' 0);$proofTailDigest=[string](Prop $longProof 'TailDigest' '')
-  if($proofMatches -and $hasProofTail -and ($proofTailLength -ne [Math]::Min([long]2097152,$proofLength) -or $proofTailDigest -cnotmatch '^[0-9A-F]{64}$')){return ''}
-  $anchoredProof=$proofMatches -and $proofLength -gt 0 -and $proofLength -le [long]$before.Length -and
-   $proofTicks -gt 0 -and $proofTicks -le $before.LastWriteTimeUtc.Ticks -and $proofDigest -cmatch '^[0-9A-F]{64}$'
-  $verifiedLongTurn=$anchoredProof -or ($proofMatches -and -not $hasProofDigest -and $proofLength -eq [long]$before.Length -and $proofTicks -eq $before.LastWriteTimeUtc.Ticks)
-  if(-not $verifiedLongTurn -and [long]$before.Length -gt 8388608){
-   # A cached active start can outlive the bounded history window. Ask the
-   # existing background reader for a current proof even when lifecycle state
-   # itself did not need recovery; never reuse a completed or different turn.
-   $observer=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
-   if($null -ne $observer -and $null -ne $observer.Value){
-    try{
-     $candidate=$observer.Value.LongLifecycle($id,$path,$identity)
-     $verifiedLongTurn=[bool](Prop $candidate 'Ready' $false) -and
-      [string](Prop $candidate 'Lifecycle' '') -ceq 'task_started' -and
-      [string](Prop $candidate 'IdentityToken' '') -ceq $identity -and
-      [string](Prop $candidate 'TurnId' '') -ceq $turn -and
-      [long](Prop $candidate 'FileLength' -1) -eq [long]$before.Length -and
-      [long](Prop $candidate 'LastWriteUtcTicks' 0) -eq $before.LastWriteTimeUtc.Ticks
-    }catch{}
-   }
-  }
-  if($verifiedLongTurn){
-   # Usually the newest summary is near the end. Try small, stable windows
-   # first so frequent normal appends do not repeatedly invalidate the read.
-   $last=''
-   # Check the complete proof tail but parse the recent windows first: long
-   # tool outputs need not be decoded merely to show a nearby activity.
-   $windows=@(65536,262144,1048576,2097152)
-   foreach($window in $windows){
-    $tail=if($anchoredProof){Read-ObservedCodexTail $path $id $window $true $proofLength $proofDigest $proofTailLength $proofTailDigest}else{Read-ObservedCodexTail $path $id $window $true}
-    if(-not $tail){return ''}
-    $last=Codex-ParseLastAgentActivity ($tail -split "`r?`n") $id $turn $true $true
-    if($last){break}
-   }
+   $proofLength=[long](Prop $advanced 'FileLength' -1);$proofDigest=[string](Prop $advanced 'AnchorDigest' '')
+   $proofTailLength=[long](Prop $advanced 'TailLength' 0);$proofTailDigest=[string](Prop $advanced 'TailDigest' '')
+   if($proofLength -le 0 -or $proofDigest -cnotmatch '^[0-9A-F]{64}$' -or
+      $proofTailLength -ne [Math]::Min([long]8388608,$proofLength) -or $proofTailDigest -cnotmatch '^[0-9A-F]{64}$'){return ''}
+   $tail=Read-ObservedCodexTail $path $id 8388608 $true $proofLength $proofDigest $proofTailLength $proofTailDigest
+   if(-not $tail){return ''}
+   $last=Codex-ParseLastAgentActivity ($tail -split "`r?`n") $id $turn $true $true
+   if(-not (Test-CodexBenignTokenSuffix $path $id $identity $advanced)){return ''}
+   return $last
   }else{
    $tail=Read-ObservedCodexTail $path $id 2097152 $true
    if(-not $tail){return ''}
@@ -3533,12 +3583,8 @@ function Codex-LastAgentActivity([string]$id,[string]$startKey,[string]$expected
    $last=Codex-ParseLastAgentActivity $lines $id $turn $false $true
   }
   $after=Get-Item -LiteralPath $path -ErrorAction Stop
-  if($anchoredProof){
-   if([long]$after.Length -lt $proofLength -or $after.LastWriteTimeUtc.Ticks -lt $proofTicks){return ''}
-  }elseif([long]$before.Length -ne [long]$after.Length -or $before.LastWriteTimeUtc.Ticks -ne $after.LastWriteTimeUtc.Ticks){return ''}
+  if([long]$before.Length -ne [long]$after.Length -or $before.LastWriteTimeUtc.Ticks -ne $after.LastWriteTimeUtc.Ticks){return ''}
   if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return ''}
-  if($script:codexLastAgentCache.Count -ge 256){$script:codexLastAgentCache.Clear()}
-  if(-not $verifiedLongTurn -and $length -ge 0 -and $written -gt 0 -and [long]$after.Length -eq $length -and $after.LastWriteTimeUtc.Ticks -eq $written){$script:codexLastAgentCache[$id]=[PSCustomObject]@{Path=$path;Identity=$identity;StartKey=$startKey;Length=$length;Written=$written;Value=$last}}
   return $last
  }catch{return ''}
 }
@@ -4207,7 +4253,7 @@ function Codex-Tasks {
       }
       if(($currentProof -or ($advancedProof -and [long]$proofFile.Length -ge [long]$candidateProof.FileLength -and
           $proofFile.LastWriteTimeUtc.Ticks -ge [long]$candidateProof.LastWriteUtcTicks)) -and
-         $identityReader::CaptureHeaderIdentity($agentPath,$id) -ceq $agentIdentity){
+         (Test-CodexBenignTokenSuffix $agentPath $id $agentIdentity $candidateProof)){
        $proofLifecycle=[string]$candidateProof.Lifecycle
        $startedTicks=[long](Prop $candidateProof 'StartedUtcTicks' 0)
        $proofStarted=if($startedTicks -ge [DateTime]::MinValue.Ticks -and $startedTicks -le [DateTime]::MaxValue.Ticks){[DateTime]::new($startedTicks,[DateTimeKind]::Utc)}else{[DateTime]::MinValue}
@@ -4553,6 +4599,103 @@ function Preserve-CodexTitle($task,$prior) {
  $task.Title=[string]$prior.Title;$task.TitleGenerated=$false
 }
 
+# A verified lifecycle can move while its last safe summary is being read.
+# A later complete suffix preserves that summary only when it contains no
+# event that could change the selected activity or the turn.
+function Test-CodexRetainedActivitySuffix([string]$path,[string]$id,[string]$identity,$before,$after) {
+ $bytes=$null;$check=$null
+ try{
+  $start=[long](Prop $after 'FromFileLength' -1);$end=[long](Prop $after 'FileLength' -1)
+  $expected=[string](Prop $after 'DeltaDigest' '')
+  if($start -ne [long](Prop $before 'FileLength' -2) -or $end -lt $start -or ($end-$start) -gt 2097152 -or
+     $expected -cnotmatch '^[0-9A-F]{64}$'){return $false}
+  if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return $false}
+  $sharing=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+  $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,$sharing)
+  try{
+   if($stream.Length -lt $end){return $false}
+   $bytes=[byte[]]::new([int]($end-$start));$check=[byte[]]::new($bytes.Length)
+   foreach($buffer in @($bytes,$check)){
+    [void]$stream.Seek($start,[IO.SeekOrigin]::Begin);$read=0
+    while($read -lt $buffer.Length){$n=$stream.Read($buffer,$read,$buffer.Length-$read);if($n -le 0){return $false};$read+=$n}
+   }
+  }finally{$stream.Dispose()}
+  $hash=[Security.Cryptography.SHA256]::Create()
+  try{
+   $digest=[BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','')
+   if($digest -cne $expected -or $digest -cne [BitConverter]::ToString($hash.ComputeHash($check)).Replace('-','')){return $false}
+  }finally{$hash.Dispose()}
+  if($bytes.Length -gt 0){
+   if($bytes[$bytes.Length-1] -ne 10){return $false}
+   $text=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+   # Reject even an otherwise harmless match: the full source path will
+   # select a fresh safe activity once collection has recovered.
+   if($text -match '"(item_completed|agent_message|message|reasoning|agent_reasoning|task_started|turn_started|task_complete|turn_complete|turn_aborted|thread_rolled_back)"'){return $false}
+  }
+  if([AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){return $false}
+  $current=Get-Item -LiteralPath $path -ErrorAction Stop
+  return ([long]$current.Length -eq $end -and $current.LastWriteTimeUtc.Ticks -eq [long](Prop $after 'LastWriteUtcTicks' 0))
+ }catch{return $false}
+ finally{
+  if($null -ne $bytes){[Array]::Clear($bytes,0,$bytes.Length)}
+  if($null -ne $check){[Array]::Clear($check,0,$check.Length)}
+ }
+}
+
+# Only a freshly verified path, file identity and active turn may restore a
+# historical label. Work remains on the source worker; the UI fallback must
+# not start a long file read when that worker is unavailable.
+function Get-CodexRetainedLastActivity($task) {
+ $unavailable=[PSCustomObject]@{State='unavailable';Text=''}
+ try{
+  $worker=Get-Variable -Scope Script -Name workerAppRoot -ErrorAction SilentlyContinue
+  if($null -eq $worker -or -not $worker.Value -or [string](Prop $task 'Provider' '') -cne 'codex' -or
+     [string](Prop $task 'Source' '') -ceq 'Codex Cloud'){return $unavailable}
+  $id=[string](Prop $task 'Id' '');$path=[string](Prop $task 'ActivityPath' '')
+  $identity=[string](Prop $task 'ActivityIdentity' '');$start=[string](Prop $task 'StartKey' '')
+  if(-not $start){$start=[string](Prop $task 'RetainedTerminalStartKey' '')}
+  $last=[string](Prop $task 'TaskLastActivity' '')
+  if(-not $last){$last=[string](Prop $task 'AgentLastActivity' '')}
+  if(-not $id -or -not $path -or -not $identity -or
+     -not $start.StartsWith('turn:',[StringComparison]::Ordinal)){return $unavailable}
+  $selected=Get-Variable -Scope Script -Name codexRolloutPaths -ErrorAction SilentlyContinue
+  $observer=Get-Variable -Scope Script -Name codexRecentEventObserver -ErrorAction SilentlyContinue
+  if($null -eq $selected -or $null -eq $selected.Value -or -not $selected.Value.ContainsKey($id) -or
+     -not [string]::Equals([string]$selected.Value[$id],$path,[StringComparison]::OrdinalIgnoreCase)){
+   return [PSCustomObject]@{State='identity';Text=''}
+  }
+  if($null -eq $observer -or $null -eq $observer.Value){return $unavailable}
+  if(-not [string]::Equals((Session-File $id),$path,[StringComparison]::OrdinalIgnoreCase) -or
+     [AITaskMonitor.CodexObservation.CodexRecentEventObserver]::CaptureHeaderIdentity($path,$id) -cne $identity){
+   return [PSCustomObject]@{State='identity';Text=''}
+  }
+  $turn=$start.Substring(5)
+  $proof=$observer.Value.LongLifecycle($id,$path,$identity)
+  if(-not [bool](Prop $proof 'Ready' $false)){return $unavailable}
+  $proof=$observer.Value.AdvanceLongSnapshot($id,$path,$identity,$proof)
+  if(-not [bool](Prop $proof 'Ready' $false) -or [string](Prop $proof 'IdentityToken' '') -cne $identity){return $unavailable}
+  if([string](Prop $proof 'TurnId' '') -cne $turn){return [PSCustomObject]@{State='changed';Text=''}}
+  if([string](Prop $proof 'Lifecycle' '') -in @('task_complete','turn_aborted')){
+   $terminal=if([string]$proof.Lifecycle -ceq 'turn_aborted'){'interrupted'}else{'completed'}
+   return [PSCustomObject]@{State='ended';Text='';TerminalState=[PSCustomObject]@{State=$terminal;StartKey=$start;ObservedLength=[long]$proof.FileLength;ObservedStamp=[long]$proof.LastWriteUtcTicks}}
+  }
+  if([string](Prop $proof 'Lifecycle' '') -cne 'task_started'){return $unavailable}
+  if(-not $last){return [PSCustomObject]@{State='same';Text=''}}
+  $fresh=Codex-LastAgentActivity $id $start $path $identity $null $proof
+  $after=$observer.Value.AdvanceLongSnapshot($id,$path,$identity,$proof)
+  if(-not [bool](Prop $after 'Ready' $false) -or [string](Prop $after 'IdentityToken' '') -cne $identity){return $unavailable}
+  if([string](Prop $after 'TurnId' '') -cne $turn){return [PSCustomObject]@{State='changed';Text=''}}
+  if([string](Prop $after 'Lifecycle' '') -in @('task_complete','turn_aborted')){
+   $terminal=if([string]$after.Lifecycle -ceq 'turn_aborted'){'interrupted'}else{'completed'}
+   return [PSCustomObject]@{State='ended';Text='';TerminalState=[PSCustomObject]@{State=$terminal;StartKey=$start;ObservedLength=[long]$after.FileLength;ObservedStamp=[long]$after.LastWriteUtcTicks}}
+  }
+  if([string](Prop $after 'Lifecycle' '') -cne 'task_started' -or
+     -not (Test-CodexRetainedActivitySuffix $path $id $identity $proof $after)){return $unavailable}
+  if([string]::IsNullOrWhiteSpace($fresh)){return $unavailable}
+  return [PSCustomObject]@{State='same';Text=$fresh}
+ }catch{return $unavailable}
+}
+
 function Source-Snapshot {
  $codex=@(); $claude=@(); $external=@(); $cloud=@(); $unavailable=New-Object Collections.Generic.List[string]
  $partialConnection=New-Object Collections.Generic.List[string];$partialData=New-Object Collections.Generic.List[string]
@@ -4597,13 +4740,53 @@ function Source-Snapshot {
     if($id -and -not $seenCodex.ContainsKey($id) -and ($null -eq $terminated -or $null -eq $terminated.Value -or -not $terminated.Value.ContainsKey($id))){
      $retained=@(Unconfirmed-Tasks @($task))
      $endings=Get-Variable -Scope Script -Name codexUnconfirmedEndings -ErrorAction SilentlyContinue
+     $identityPending=Get-Variable -Scope Script -Name codexIdentityPending -ErrorAction SilentlyContinue
+     $endingBlocked=$null -ne $endings -and $null -ne $endings.Value -and $endings.Value.ContainsKey($id)
+     $identityBlocked=$null -ne $identityPending -and $null -ne $identityPending.Value -and $identityPending.Value.ContainsKey($id)
+     $recovery=Get-Command Get-CodexRetainedLastActivity -CommandType Function -ErrorAction SilentlyContinue
+     if($retained.Count -gt 0 -and -not $endingBlocked -and -not $identityBlocked -and $null -ne $recovery){
+      $observation=Get-CodexRetainedLastActivity $task
+      $observedState=[string](Prop $observation 'State' '')
+      if($observedState -ceq 'ended'){
+       # Match the normal terminal path, including a later index lookup. A
+       # terminal proof alone cannot rule out a newly started turn.
+       $reader=Get-Variable -Scope Script -Name codexRolloutReader -ErrorAction SilentlyContinue
+       $confirmation=Get-Command Confirm-CodexTerminal -CommandType Function -ErrorAction SilentlyContinue
+       $terminal=Prop $observation 'TerminalState' $null
+       if($null -ne $reader -and $null -ne $reader.Value -and $null -ne $confirmation -and $null -ne $terminal -and
+          (Confirm-CodexTerminal $id $terminal ([string](Prop $task 'ActivityPath' '')) ([string](Prop $task 'ActivityIdentity' '')))){
+        if($null -ne $terminated -and $null -ne $terminated.Value){$terminated.Value[$id]=$true}
+        continue
+       }
+      }
+      if($observedState -in @('ended','changed')){
+       # Keep the chat while the index catches up, without presenting the old
+       # turn or its activity as current. Preserve its key only for rechecking.
+       $priorStart=[string](Prop $task 'RetainedTerminalStartKey' '')
+       if(-not $priorStart){$priorStart=[string](Prop $task 'StartKey' '')}
+       if($null -eq $retained[0].PSObject.Properties['RetainedTerminalStartKey']){$retained[0]|Add-Member NoteProperty RetainedTerminalStartKey $priorStart}
+       else{$retained[0].RetainedTerminalStartKey=$priorStart}
+       if($null -ne $retained[0].PSObject.Properties['StartKey']){$retained[0].StartKey=''}
+       if($null -ne $retained[0].PSObject.Properties['Steps']){$retained[0].Steps=@()}
+      }elseif($observedState -ceq 'same'){
+       $priorStart=[string](Prop $task 'RetainedTerminalStartKey' '')
+       if($priorStart -and $null -ne $retained[0].PSObject.Properties['StartKey']){$retained[0].StartKey=$priorStart}
+       if($null -ne $retained[0].PSObject.Properties['RetainedTerminalStartKey']){$retained[0].RetainedTerminalStartKey=''}
+      }
+      if($observedState -ceq 'identity' -and $null -ne $retained[0].PSObject.Properties['StartKey']){$retained[0].StartKey=''}
+      $last=[string](Prop $observation 'Text' '')
+      if($last){
+       if([string](Prop $task 'TaskLastActivity' '') -and $null -ne $retained[0].PSObject.Properties['TaskLastActivity']){$retained[0].TaskLastActivity=$last}
+       elseif([string](Prop $task 'AgentLastActivity' '') -and $null -ne $retained[0].PSObject.Properties['AgentLastActivity']){$retained[0].AgentLastActivity=$last}
+      }
+     }
      if($retained.Count -gt 0 -and $null -ne $endings -and $null -ne $endings.Value -and $endings.Value.ContainsKey($id)){
       # A past operation is not current activity after an ambiguous ending.
       $retained[0].Activity='Статус не подтверждён'
+      if($null -ne $retained[0].PSObject.Properties['StartKey']){$retained[0].StartKey=''}
       if($null -ne $retained[0].PSObject.Properties['ActivityObserved']){$retained[0].ActivityObserved=$false}
       if($null -ne $retained[0].PSObject.Properties['ActivityIsLast']){$retained[0].ActivityIsLast=$false}
      }
-     $identityPending=Get-Variable -Scope Script -Name codexIdentityPending -ErrorAction SilentlyContinue
      if($retained.Count -gt 0 -and $null -ne $identityPending -and $null -ne $identityPending.Value -and $identityPending.Value.ContainsKey($id)){
        # Retain the already verified assistant classification only as an
        # internal suppression marker while a replacement identity is pending.
@@ -6518,6 +6701,14 @@ function Render-CurrentTasks($tasks,$allTasks) {
  if($focusKey -and $script:relatedAgentButtons.ContainsKey($focusKey)){[void]$script:relatedAgentButtons[$focusKey].Focus()}
 }
 
+function Get-SourceSnapshotForView([bool]$workerActive,[bool]$allowSynchronousFallback) {
+ if($workerActive){return (Receive-SourceSnapshot)}
+ if($allowSynchronousFallback){return (Source-Snapshot)}
+ # The existing Update-View error presentation reports the missing source
+ # worker without collecting potentially large journals on the UI thread.
+ throw 'Source worker unavailable.'
+}
+
 function Update-View {
  try {
   if($PreviewCompactLayoutUiTest -and $script:previewCompactSourceFailure){throw 'Synthetic source collection failure.'}
@@ -6526,7 +6717,10 @@ function Update-View {
    $previewWarning=if($PreviewSourceWarning){@($(if($PreviewWarningProvider -eq 'codex'){'Codex'}else{'DeepSeek Harness'}))}else{@()}
    $previewIncomplete=($PreviewWarningProvider -eq 'codex' -and $PreviewSourceWarning -eq 'partial-data')
    [PSCustomObject]@{Tasks=@();Unavailable=$previewWarning;PartialConnection=$(if($PreviewSourceWarning -in @('partial-connection','partial-both')){$previewWarning}else{@()});PartialData=$(if(-not $previewIncomplete -and $PreviewSourceWarning -in @('partial-data','partial-both')){$previewWarning}else{@()});CodexIncomplete=$previewIncomplete}
-  }elseif($script:sourceWorkerActive){Receive-SourceSnapshot}else{Source-Snapshot}
+  }else{
+   $allowSynchronousFallback=(-not $PreviewSourceWorker -and [bool]$SnapshotFile)
+   Get-SourceSnapshotForView $script:sourceWorkerActive $allowSynchronousFallback
+  }
   $script:compactWorkerError=$false
   $allTasks=@($sourceSnapshot.Tasks)
   $script:sourceErrors=@($sourceSnapshot.Unavailable)
@@ -6936,7 +7130,7 @@ $initialLanguage=if($LanguageOverride){$LanguageOverride}elseif($SnapshotFile -o
 Write-PreviewStartupStage 'worker-before'
 if(($PreviewActiveTasks -lt 0 -and -not $SnapshotFile) -or $PreviewSourceWorker){
  $script:resolvedLanguage=Resolve-Language $initialLanguage
- try{Start-SourceWorker}catch{$script:sourceWorkerActive=$false}
+ try{Start-SourceWorker}catch{$script:sourceWorkerActive=$false;$script:sourceWorkerError=$true}
 }
 Write-PreviewStartupStage 'worker-after'
 Apply-Language $initialLanguage $false

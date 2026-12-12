@@ -5,7 +5,7 @@ $source=Join-Path $PSScriptRoot '..\app\CodexProgress.ps1'
 Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -ErrorAction Stop
 $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'The application source did not parse.'}
-$names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Codex-Uncertain','Update-CodexRolloutPaths','Confirm-CodexTerminal','Session-File','Codex-Plan','Codex-Activity','Codex-ObservedActivity','Plan-Progress','Related-AgentCountAtStep','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
+$names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Codex-Uncertain','Update-CodexRolloutPaths','Test-CodexBenignTokenSuffix','Confirm-CodexTerminal','Session-File','Codex-Plan','Codex-Activity','Codex-ObservedActivity','Plan-Progress','Related-AgentCountAtStep','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
 $definitions=foreach($name in $names){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text

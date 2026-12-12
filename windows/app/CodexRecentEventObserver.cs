@@ -74,6 +74,8 @@ namespace AITaskMonitor.CodexObservation
         private const int MaximumHeader = 65536;
         private const int MaximumLine = 1048576;
         private const int MaximumAppend = 2097152;
+        private const int MaximumProofAdvance = 8388608;
+        private const int ProofTailBytes = 8388608;
         private const int BytesPerPass = 262144;
         private const int AnchorLength = 256;
         private readonly object gate = new object();
@@ -154,7 +156,7 @@ namespace AITaskMonitor.CodexObservation
                     !ValidId(threadId, 128, false) || !String.Equals(threadId, proof.SourceThreadId, StringComparison.Ordinal) ||
                     String.IsNullOrEmpty(identity) || !String.Equals(identity, proof.IdentityToken, StringComparison.Ordinal) ||
                     !ValidTurn(proof.TurnId) || proof.FileLength <= 0 || proof.LastWriteUtcTicks <= 0 ||
-                    proof.TailLength != (int)Math.Min((long)MaximumAppend, proof.FileLength) || String.IsNullOrEmpty(proof.TailDigest) ||
+                    proof.TailLength != (int)Math.Min((long)ProofTailBytes, proof.FileLength) || String.IsNullOrEmpty(proof.TailDigest) ||
                     (proof.Lifecycle != "task_started" && proof.Lifecycle != "task_complete" && proof.Lifecycle != "turn_aborted"))
                     return new LongLifecycleSnapshot();
                 string normalized = Path.GetFullPath(path);
@@ -168,7 +170,7 @@ namespace AITaskMonitor.CodexObservation
                 {
                     FileIdentity before = Identify(handle, normalized);
                     long beforeTicks = DateTime.FromFileTimeUtc(before.WriteStamp).Ticks;
-                    if (before.Length < proof.FileLength || before.Length - proof.FileLength > MaximumAppend ||
+                    if (before.Length < proof.FileLength || before.Length - proof.FileLength > MaximumProofAdvance ||
                         beforeTicks < proof.LastWriteUtcTicks ||
                         (before.Length == proof.FileLength && beforeTicks != proof.LastWriteUtcTicks))
                         return new LongLifecycleSnapshot();
@@ -197,7 +199,7 @@ namespace AITaskMonitor.CodexObservation
                     check = new byte[rangeLength];
                     file.Seek(rangeStart, SeekOrigin.Begin); ReadExactly(file, check);
                     if (!Same(range, check)) return new LongLifecycleSnapshot();
-                    int tailLength = (int)Math.Min((long)MaximumAppend, before.Length);
+                    int tailLength = (int)Math.Min((long)ProofTailBytes, before.Length);
                     string tailDigest = HashBytes(range, rangeLength - tailLength, tailLength);
                     byte[] currentAnchor = ReadAnchor(file, before.Length);
                     VerifyStillSelected(handle, normalized, before);
@@ -959,7 +961,8 @@ namespace AITaskMonitor.CodexObservation
     {
         private const int BlockBytes = 262144;
         private const int MaximumLine = 8388608;
-        private const int MaximumAppend = 2097152;
+        private const int ProofTailBytes = 8388608;
+        private const int MaximumProofBlocks = 4096;
         private const int MaximumEntries = 64;
         private const long MaximumRetainedBytes = 16777216;
         private const int IdleSeconds = 30;
@@ -981,13 +984,25 @@ namespace AITaskMonitor.CodexObservation
             public LongLifecycleSnapshot Result;
         }
 
+        private sealed class ProofBlock
+        {
+            public long Offset;
+            public int Count;
+            public string Digest;
+        }
+
         private sealed class Cursor
         {
             public long End, Position, VerifyPosition, LastLength, LastWrite, Scanned;
+            public long InitialEnd, RecheckPosition, RecheckCutoff, RecheckWrite;
             public byte[] Header, EndAnchor, PositionAnchor, Carry = new byte[0];
             public byte[] ScanHash = new byte[32], VerifyHash = new byte[32];
+            public byte[] RecheckHash = new byte[32];
+            public string RecheckTailDigest;
+            public readonly List<ProofBlock> AppendedBlocks = new List<ProofBlock>();
+            public int RecheckBlock;
             public readonly Dictionary<string, string> Terminals = new Dictionary<string, string>(StringComparer.Ordinal);
-            public bool Found, Verified, Exhausted;
+            public bool Found, Verified, Exhausted, CatchingUp, Rechecking;
             public string Turn = "", Lifecycle = "";
             public long StartedTicks;
         }
@@ -1057,7 +1072,8 @@ namespace AITaskMonitor.CodexObservation
                     foreach (KeyValuePair<string, Entry> item in entries)
                     {
                         if (item.Value.Checked == 0 || item.Value.Requested > item.Value.Checked ||
-                            (item.Value.Cursor != null && !item.Value.Cursor.Exhausted && (!item.Value.Cursor.Found || !item.Value.Cursor.Verified)))
+                            (item.Value.Cursor != null && !item.Value.Cursor.Exhausted &&
+                             (!item.Value.Cursor.Found || !item.Value.Cursor.Verified || item.Value.Cursor.CatchingUp)))
                             ids.Add(item.Key);
                     }
                     if (ids.Count == 0) { worker = null; return; }
@@ -1087,7 +1103,10 @@ namespace AITaskMonitor.CodexObservation
                         if (retained > MaximumRetainedBytes) { cursor = null; result = null; }
                         current.Cursor = cursor;
                         current.Scanned = cursor == null ? 0 : cursor.Scanned;
-                        current.Result = result;
+                        // Keep the last verified prefix while the worker
+                        // checks a later one. Consumers must still advance
+                        // it against the selected file before using it.
+                        if (result != null || cursor == null) current.Result = result;
                         current.Checked = Stopwatch.GetTimestamp();
                         current.Checks++;
                     }
@@ -1110,7 +1129,7 @@ namespace AITaskMonitor.CodexObservation
                     byte[] endAnchor = CodexRecentEventObserver.ReadAnchor(file, before.Length);
                     if (endAnchor.Length == 0 || endAnchor[endAnchor.Length - 1] != 10) return null;
                     CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
-                    cursor = new Cursor { End = before.Length, Position = before.Length, VerifyPosition = before.Length, LastLength = before.Length,
+                    cursor = new Cursor { End = before.Length, InitialEnd = before.Length, Position = before.Length, VerifyPosition = before.Length, LastLength = before.Length,
                         LastWrite = before.WriteStamp, Header = header, EndAnchor = endAnchor, PositionAnchor = endAnchor };
                     return null;
                 }
@@ -1120,7 +1139,6 @@ namespace AITaskMonitor.CodexObservation
                     !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.End)) ||
                     !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
                 { cursor = null; return null; }
-                if (before.Length - cursor.End > MaximumAppend) { cursor = null; return null; }
                 cursor.LastLength = before.Length; cursor.LastWrite = before.WriteStamp;
                 if (cursor.Exhausted) { if (before.Length != cursor.End) cursor = null; return null; }
                 if (!cursor.Found)
@@ -1169,38 +1187,161 @@ namespace AITaskMonitor.CodexObservation
                     }
                     return null;
                 }
+                if (cursor.Rechecking)
+                {
+                    // Recheck the original proof and every appended slice
+                    // before publishing the sampled prefix.
+                    if (cursor.RecheckPosition > cursor.Position)
+                    {
+                        int count = (int)Math.Min(cursor.RecheckPosition - cursor.Position, BlockBytes);
+                        long position = cursor.RecheckPosition - count;
+                        byte[] block = new byte[count], check = new byte[count];
+                        file.Seek(position, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, block);
+                        file.Seek(position, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, check);
+                        if (!CodexRecentEventObserver.Same(block, check)) { cursor = null; return null; }
+                        byte[] next = FoldHash(cursor.RecheckHash, block);
+                        CodexRecentEventObserver.FileIdentity after = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                        if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
+                            !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.RecheckCutoff)) ||
+                            !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
+                        { cursor = null; return null; }
+                        cursor.RecheckHash = next; cursor.RecheckPosition = position;
+                        cursor.LastLength = after.Length; cursor.LastWrite = after.WriteStamp;
+                        if (position == cursor.Position && !CodexRecentEventObserver.Same(cursor.ScanHash, cursor.RecheckHash))
+                        { cursor = null; return null; }
+                        return null;
+                    }
+                    if (cursor.RecheckBlock < cursor.AppendedBlocks.Count)
+                    {
+                        ProofBlock part = cursor.AppendedBlocks[cursor.RecheckBlock];
+                        byte[] block = new byte[part.Count], check = new byte[part.Count];
+                        file.Seek(part.Offset, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, block);
+                        file.Seek(part.Offset, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, check);
+                        if (!CodexRecentEventObserver.Same(block, check) ||
+                            !String.Equals(CodexRecentEventObserver.HashBytes(block), part.Digest, StringComparison.Ordinal))
+                        { cursor = null; return null; }
+                        CodexRecentEventObserver.FileIdentity after = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                        if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
+                            !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.RecheckCutoff)) ||
+                            !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
+                        { cursor = null; return null; }
+                        cursor.RecheckBlock++; cursor.LastLength = after.Length; cursor.LastWrite = after.WriteStamp;
+                        return null;
+                    }
+                    int tailLength = (int)Math.Min((long)ProofTailBytes, cursor.RecheckCutoff);
+                    byte[] proofTail = new byte[tailLength], proofTailCheck = new byte[tailLength];
+                    string tailDigest;
+                    byte[] rebasedHash = new byte[32];
+                    try
+                    {
+                        file.Seek(cursor.RecheckCutoff - tailLength, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, proofTail);
+                        file.Seek(cursor.RecheckCutoff - tailLength, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, proofTailCheck);
+                        if (!CodexRecentEventObserver.Same(proofTail, proofTailCheck)) { cursor = null; return null; }
+                        tailDigest = CodexRecentEventObserver.HashBytes(proofTail);
+                        if (!String.Equals(tailDigest, cursor.RecheckTailDigest, StringComparison.Ordinal))
+                        { cursor = null; return null; }
+                        for (int end = tailLength; end > 0;)
+                        {
+                            int count = Math.Min(BlockBytes, end), position = end - count;
+                            byte[] block = new byte[count];
+                            Buffer.BlockCopy(proofTail, position, block, 0, count);
+                            rebasedHash = FoldHash(rebasedHash, block);
+                            Array.Clear(block, 0, block.Length);
+                            end = position;
+                        }
+                    }
+                    finally { Array.Clear(proofTail, 0, proofTail.Length); Array.Clear(proofTailCheck, 0, proofTailCheck.Length); }
+                    long rebasedPosition = cursor.RecheckCutoff - tailLength;
+                    byte[] rebasedAnchor = CodexRecentEventObserver.ReadAnchor(file, rebasedPosition);
+                    byte[] currentAnchor = CodexRecentEventObserver.ReadAnchor(file, cursor.RecheckCutoff);
+                    CodexRecentEventObserver.FileIdentity final = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                    if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
+                        !CodexRecentEventObserver.Same(cursor.EndAnchor, currentAnchor) ||
+                        !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)) ||
+                        !CodexRecentEventObserver.Same(rebasedAnchor, CodexRecentEventObserver.ReadAnchor(file, rebasedPosition)) ||
+                        !CodexRecentEventObserver.Same(currentAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.RecheckCutoff)))
+                    { cursor = null; return null; }
+                    // The published eight-MiB tail becomes the bounded base
+                    // for the next incremental proof; already verified
+                    // appended blocks need not accumulate for the session.
+                    cursor.InitialEnd = cursor.RecheckCutoff; cursor.Position = rebasedPosition;
+                    cursor.PositionAnchor = rebasedAnchor; cursor.ScanHash = rebasedHash;
+                    cursor.AppendedBlocks.Clear();
+                    cursor.LastLength = final.Length; cursor.LastWrite = final.WriteStamp;
+                    cursor.Rechecking = false; cursor.CatchingUp = false;
+                    return new LongLifecycleSnapshot { Ready = true, IdentityToken = identity, Lifecycle = cursor.Lifecycle, TurnId = cursor.Turn,
+                        StartedUtcTicks = cursor.StartedTicks, FileLength = cursor.RecheckCutoff,
+                        LastWriteUtcTicks = DateTime.FromFileTimeUtc(cursor.RecheckWrite).Ticks,
+                        AnchorDigest = CodexRecentEventObserver.HashBytes(currentAnchor), TailLength = tailLength, TailDigest = tailDigest,
+                        FromFileLength = -1, DeltaDigest = "" };
+                }
+                // A long backward proof can take longer than it takes the
+                // agent to append two MiB. Reconcile complete records in
+                // bounded slices instead of restarting the proof forever.
+                // Never publish while an unread suffix could contain a new
+                // turn or a terminal event.
                 long available = before.Length - cursor.End;
-                byte[] appended = new byte[(int)available]; file.Seek(cursor.End, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, appended);
-                if (appended.Length > 0 && appended[appended.Length - 1] != 10) return null;
+                int countToRead = (int)Math.Min(available, (long)MaximumLine + 1);
+                byte[] chunk = new byte[countToRead];
+                file.Seek(cursor.End, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, chunk);
+                int completeCount = chunk.Length;
+                if (completeCount > 0 && chunk[completeCount - 1] != 10)
+                {
+                    while (completeCount > 0 && chunk[completeCount - 1] != 10) completeCount--;
+                    if (completeCount == 0)
+                    {
+                        if (chunk.Length > MaximumLine) throw new FormatException();
+                        cursor.CatchingUp = false;
+                        return null;
+                    }
+                }
+                byte[] appended = new byte[completeCount];
+                Buffer.BlockCopy(chunk, 0, appended, 0, completeCount);
+                long reconciledEnd = cursor.End + completeCount;
                 string lifecycle = cursor.Lifecycle, turn = cursor.Turn; long started = cursor.StartedTicks;
                 ScanForward(appended, entry.Id, ref lifecycle, ref turn, ref started);
-                byte[] checkAppended = new byte[(int)available]; file.Seek(cursor.End, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, checkAppended);
+                byte[] checkAppended = new byte[completeCount]; file.Seek(cursor.End, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, checkAppended);
                 if (!CodexRecentEventObserver.Same(appended, checkAppended)) { cursor = null; return null; }
-                int tailLength = (int)Math.Min((long)MaximumAppend, before.Length);
-                byte[] proofTail = new byte[tailLength], proofTailCheck = new byte[tailLength];
-                string tailDigest;
-                try
+                int newBlocks = (completeCount + BlockBytes - 1) / BlockBytes;
+                if (newBlocks > MaximumProofBlocks - cursor.AppendedBlocks.Count) { cursor = null; return null; }
+                for (int offset = 0; offset < completeCount; offset += BlockBytes)
                 {
-                    file.Seek(before.Length - tailLength, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, proofTail);
-                    file.Seek(before.Length - tailLength, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, proofTailCheck);
-                    if (!CodexRecentEventObserver.Same(proofTail, proofTailCheck)) { cursor = null; return null; }
-                    tailDigest = CodexRecentEventObserver.HashBytes(proofTail);
+                    int blockCount = Math.Min(BlockBytes, completeCount - offset);
+                    cursor.AppendedBlocks.Add(new ProofBlock { Offset = cursor.End + offset, Count = blockCount,
+                        Digest = CodexRecentEventObserver.HashBytes(appended, offset, blockCount) });
                 }
-                finally { Array.Clear(proofTail, 0, proofTail.Length); Array.Clear(proofTailCheck, 0, proofTailCheck.Length); }
-                byte[] currentAnchor = CodexRecentEventObserver.ReadAnchor(file, before.Length);
-                CodexRecentEventObserver.FileIdentity final = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                byte[] reconciledAnchor = CodexRecentEventObserver.ReadAnchor(file, reconciledEnd);
+                CodexRecentEventObserver.FileIdentity reconciled = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
                 if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
                     !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.End)) ||
                     !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)) ||
-                    !CodexRecentEventObserver.Same(currentAnchor, CodexRecentEventObserver.ReadAnchor(file, before.Length)))
+                    !CodexRecentEventObserver.Same(reconciledAnchor, CodexRecentEventObserver.ReadAnchor(file, reconciledEnd)))
                 { cursor = null; return null; }
                 cursor.Lifecycle = lifecycle; cursor.Turn = turn; cursor.StartedTicks = started;
-                cursor.End = before.Length; cursor.LastLength = final.Length; cursor.LastWrite = final.WriteStamp;
-                cursor.EndAnchor = currentAnchor;
-                return new LongLifecycleSnapshot { Ready = true, IdentityToken = identity, Lifecycle = lifecycle, TurnId = turn,
-                    StartedUtcTicks = started, FileLength = before.Length, LastWriteUtcTicks = DateTime.FromFileTimeUtc(before.WriteStamp).Ticks,
-                    AnchorDigest = CodexRecentEventObserver.HashBytes(currentAnchor), TailLength = tailLength, TailDigest = tailDigest,
-                    FromFileLength = -1, DeltaDigest = "" };
+                cursor.End = reconciledEnd; cursor.LastLength = reconciled.Length; cursor.LastWrite = reconciled.WriteStamp;
+                cursor.EndAnchor = reconciledAnchor;
+                cursor.CatchingUp = reconciledEnd < before.Length;
+                if (cursor.CatchingUp) return null;
+                int recheckTailLength = (int)Math.Min((long)ProofTailBytes, cursor.End);
+                byte[] initialTail = new byte[recheckTailLength], initialTailCheck = new byte[recheckTailLength];
+                try
+                {
+                    file.Seek(cursor.End - recheckTailLength, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, initialTail);
+                    file.Seek(cursor.End - recheckTailLength, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, initialTailCheck);
+                    if (!CodexRecentEventObserver.Same(initialTail, initialTailCheck)) { cursor = null; return null; }
+                    cursor.RecheckTailDigest = CodexRecentEventObserver.HashBytes(initialTail);
+                }
+                finally { Array.Clear(initialTail, 0, initialTail.Length); Array.Clear(initialTailCheck, 0, initialTailCheck.Length); }
+                CodexRecentEventObserver.FileIdentity tailCheck = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
+                if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
+                    !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.End)) ||
+                    !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
+                { cursor = null; return null; }
+                cursor.LastLength = tailCheck.Length; cursor.LastWrite = tailCheck.WriteStamp;
+                cursor.Rechecking = true; cursor.CatchingUp = true;
+                cursor.RecheckCutoff = cursor.End; cursor.RecheckWrite = before.WriteStamp;
+                cursor.RecheckPosition = cursor.InitialEnd; cursor.RecheckHash = new byte[32]; cursor.RecheckBlock = 0;
+                return null;
             }
         }
 

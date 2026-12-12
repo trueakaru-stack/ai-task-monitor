@@ -4,7 +4,7 @@ Add-Type -Path (Join-Path $PSScriptRoot '..\app\CodexRecentEventObserver.cs') -E
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw 'Application source could not be parsed.'}
-$definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Localized-TaskActivity','Localized-CompactTaskActivity','Related-AgentActivity','Task-VisualActive','Get-LoopWarning','Loop-VisualFingerprint','Related-AgentFingerprint','Unconfirmed-Tasks')){
+$definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Test-CodexBenignTokenSuffix','Codex-LastAgentActivity','Localized-TaskActivity','Localized-CompactTaskActivity','Related-AgentActivity','Task-VisualActive','Get-LoopWarning','Loop-VisualFingerprint','Related-AgentFingerprint','Unconfirmed-Tasks')){
  $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
  if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
 }
@@ -103,6 +103,7 @@ if(-not $fixture.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or [
 $path=Join-Path $fixture 'session.jsonl'
 function Session-File([string]$id){if($id -ceq 'agent-one'){return $path};return ''}
 $utf8=[Text.UTF8Encoding]::new($false)
+$observer=$null
 try{
  $meta=@{type='session_meta';payload=@{id='agent-one'}}|ConvertTo-Json -Compress
  $padding=@{type='response_item';payload=@{type='function_call_output';output=('x'*524288)}}|ConvertTo-Json -Compress -Depth 4
@@ -159,24 +160,17 @@ try{
  $terminalProof=[PSCustomObject]@{Ready=$true;Lifecycle='task_complete';IdentityToken=$identity;TurnId='turn-two';FileLength=[long]$file.Length;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks}
  Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $terminalProof) -ceq '') 'A terminal lifecycle proof was accepted as an active turn.'
  $checkpointLength=[long]$file.Length
- $stream=[IO.File]::OpenRead($path)
- try{
-  $anchor=[byte[]]::new([int][Math]::Min(256,$checkpointLength))
-  [void]$stream.Seek($checkpointLength-$anchor.Length,[IO.SeekOrigin]::Begin)
-  if($stream.Read($anchor,0,$anchor.Length) -ne $anchor.Length){throw 'Could not read synthetic checkpoint anchor.'}
-  $checkpointTail=[byte[]]::new([int][Math]::Min(2097152,$checkpointLength))
-  [void]$stream.Seek($checkpointLength-$checkpointTail.Length,[IO.SeekOrigin]::Begin)
-  $read=0;while($read -lt $checkpointTail.Length){$n=$stream.Read($checkpointTail,$read,$checkpointTail.Length-$read);if($n -le 0){throw 'Could not read synthetic checkpoint tail.'};$read+=$n}
- }finally{$stream.Dispose()}
- $hash=[Security.Cryptography.SHA256]::Create()
- try{
-  $checkpointDigest=[BitConverter]::ToString($hash.ComputeHash($anchor)).Replace('-','')
-  $checkpointTailDigest=[BitConverter]::ToString($hash.ComputeHash($checkpointTail)).Replace('-','')
- }finally{$hash.Dispose()}
- $activeProof=[PSCustomObject]@{Ready=$true;Lifecycle='task_started';IdentityToken=$identity;TurnId='turn-two';FileLength=$checkpointLength;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks;AnchorDigest=$checkpointDigest;TailLength=[long]$checkpointTail.Length;TailDigest=$checkpointTailDigest}
- $activeProof.AnchorDigest='invalid'
- Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq '') 'A malformed checkpoint anchor was trusted.'
- $activeProof.AnchorDigest=$checkpointDigest
+ $observer=[AITaskMonitor.CodexObservation.CodexRecentEventObserver]::new($fixture)
+ $script:codexRecentEventObserver=$observer
+ $watch=[Diagnostics.Stopwatch]::StartNew();$activeProof=$null
+ do{
+  $activeProof=$observer.LongLifecycle('agent-one',$path,$identity)
+  if($activeProof.Ready -and $activeProof.TurnId -ceq 'turn-two' -and [long]$activeProof.FileLength -eq $checkpointLength){break}
+  Start-Sleep -Milliseconds 15
+ }while($watch.ElapsedMilliseconds -lt 30000)
+ Require ($activeProof.Ready -and $activeProof.TurnId -ceq 'turn-two' -and [long]$activeProof.FileLength -eq $checkpointLength) 'The synthetic observer did not establish the active checkpoint.'
+ $fakeProof=[PSCustomObject]@{Ready=$true;Lifecycle='task_started';IdentityToken=$identity;TurnId='turn-two';FileLength=$checkpointLength;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks;AnchorDigest=('0'*64);TailLength=[long]$activeProof.TailLength;TailDigest=$activeProof.TailDigest}
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $fakeProof) -ceq '') 'A fabricated checkpoint was trusted.'
  Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq 'Examining the latest evidence') 'A verified active checkpoint lost its action.'
  $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::ReadWrite)
  try{
@@ -187,9 +181,9 @@ try{
  }finally{$stream.Dispose()}
  [IO.File]::AppendAllText($path,'{"type":"event_msg","payload":',$utf8)
  Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq '') 'A checkpoint was trusted across an unverified later append.'
- $activeProof.AnchorDigest='0'*64
- Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq '') 'A checkpoint with a mismatched anchor exposed an action.'
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $fakeProof) -ceq '') 'A checkpoint with a mismatched anchor exposed an action.'
 }finally{
+ if($null -ne $observer){$observer.Dispose()}
  if([IO.File]::Exists($path)){[IO.File]::Delete($path)}
  if([IO.Directory]::Exists($fixture)){[IO.Directory]::Delete($fixture)}
 }

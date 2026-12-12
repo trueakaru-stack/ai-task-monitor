@@ -104,7 +104,7 @@ try{
  [IO.File]::AppendAllText($path,($start+"`n"+$action+"`n"),[Text.UTF8Encoding]::new($false))
  $tokens=$null;$errors=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $workspace 'windows\app\CodexProgress.ps1'),[ref]$tokens,[ref]$errors)
  if($errors.Count){throw 'The application source did not parse.'}
- $definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity','Confirm-CodexTerminal')){
+ $definitions=foreach($name in @('Prop','Codex-TurnStartIndex','Codex-FigmaCompleted','Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Test-CodexBenignTokenSuffix','Codex-LastAgentActivity','Confirm-CodexTerminal')){
   $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
   if($null -eq $node){throw "Missing function: $name"};$node.Extent.Text
  }

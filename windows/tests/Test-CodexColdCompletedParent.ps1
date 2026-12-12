@@ -23,7 +23,7 @@ try{
  if($errors.Count){throw 'Application source could not be parsed.'}
  $names=@('Prop','Lock-State','Find-PriorLifecycle','Read-TailText','Thread-State','Update-CodexRolloutPaths',
   'Confirm-CodexTerminal','Session-File','Codex-Uncertain','Codex-SubagentMetadata','Codex-ReadSubagentMetadata','Codex-TurnStartIndex','Codex-FigmaCompleted',
-  'Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Codex-LastAgentActivity',
+  'Codex-SafeLastText','Read-ObservedCodexTail','Codex-ParseLastAgentActivity','Test-CodexBenignTokenSuffix','Codex-LastAgentActivity',
   'Codex-Activity','Group-CodexTasks','Codex-Tasks','Unconfirmed-Tasks','Preserve-CodexTitle','Source-Snapshot')
  $definitions=foreach($name in $names){
   $node=$ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
