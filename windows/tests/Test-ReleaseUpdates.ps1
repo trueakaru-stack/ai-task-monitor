@@ -60,6 +60,10 @@ $release0220='[{"tag_name":"v0.2.20","draft":false,"prerelease":false,"assets":[
 $upgrade0220=Find-PlatformUpdate $release0220 '0.2.19' 'windows'
 Assert ($null -ne $upgrade0220 -and $upgrade0220.Version -ceq '0.2.20' -and $upgrade0220.Url -ceq 'https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.20/AITaskMonitorSetup-0.2.20.exe') 'Windows 0.2.19 did not select its versioned 0.2.20 installer.'
 Assert ($null -eq (Find-PlatformUpdate $release0220 '0.2.20' 'windows')) 'Windows 0.2.20 offered its own installer as an update.'
+$release0221='[{"tag_name":"v0.2.21","draft":false,"prerelease":false,"assets":[{"name":"AITaskMonitorSetup-0.2.21.exe","browser_download_url":"https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.21/AITaskMonitorSetup-0.2.21.exe"}]}]'
+$upgrade0221=Find-PlatformUpdate $release0221 '0.2.20' 'windows'
+Assert ($null -ne $upgrade0221 -and $upgrade0221.Version -ceq '0.2.21' -and $upgrade0221.Url -ceq 'https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.2.21/AITaskMonitorSetup-0.2.21.exe') 'Windows 0.2.20 did not select its versioned 0.2.21 installer.'
+Assert ($null -eq (Find-PlatformUpdate $release0221 '0.2.21' 'windows')) 'Windows 0.2.21 offered its own installer as an update.'
 $versionSource=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\app\VersionInfo.cs'))
 $currentParsed=ConvertTo-ReleaseVersion $current
 $minimumVersion=ConvertTo-ReleaseVersion '0.2.11'

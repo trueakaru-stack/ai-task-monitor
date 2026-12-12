@@ -848,7 +848,7 @@ try{
  $script:codexCloudController=New-CodexCloudController
  $script:codexCloudModulesAvailable=$true
 }catch{}
-$script:currentVersion='0.2.20'
+$script:currentVersion='0.2.21'
 $script:availableUpdate=$null
 $script:dismissedUpdate=''
 $script:updateRequest=$null
@@ -6506,10 +6506,6 @@ function Update-View {
       [PSCustomObject]@{title=(Preview-Text 'Сравнить итоговые результаты в светлой и тёмной темах приложения' 'Compare the final results in the light and dark application themes');status='pending'}
      )
      if($PreviewPlanNoActiveStep){$rootTask.Steps[1].status='pending'}
-     if($PreviewSharedScrollUiTest){
-      foreach($fixtureTitle in @((Preview-Text 'Проверить загрузку данных' 'Check data loading'),(Preview-Text 'Проверить обработку ошибок' 'Check error handling'),(Preview-Text 'Сверить сохранённые результаты' 'Review saved results'),(Preview-Text 'Проверить итоговый экран' 'Check the final screen'),(Preview-Text 'Завершить проверку' 'Complete the review'))){$rootTask.Steps+=@([PSCustomObject]@{title=$fixtureTitle;status='pending'})}
-      $rootTask.Progress=[int][Math]::Round(100.0/@($rootTask.Steps).Count)
-     }
     }
     if($PreviewRelatedAgentsLongActivity){$rootTask.Activity=Preview-Text 'Проверяю обработку событий, загрузку данных, повторные запросы, сохранение результатов, сообщения об ошибках и отображение состояния на разных экранах приложения' 'Checking event handling, data loading, retries, saved results, error messages and status display across the application screens'}
     if($PreviewRelatedAgentsShowcase){
@@ -6524,6 +6520,13 @@ function Update-View {
      $allTasks[1].Activity=Preview-Text 'Проверяю работу уведомлений' 'Checking notifications'
      $allTasks[1].Steps=@();$allTasks[1].Progress=$null;$allTasks[1].ProgressKind='none'
     }
+    if($PreviewSharedScrollUiTest){
+     if($PreviewRelatedAgentsShowcase){$rootTask.Steps[2].status='pending'}
+     $fixtureTitles=@((Preview-Text 'Проверить загрузку данных' 'Check data loading'),(Preview-Text 'Проверить обработку ошибок' 'Check error handling'),(Preview-Text 'Сверить сохранённые результаты' 'Review saved results'),(Preview-Text 'Проверить итоговый экран' 'Check the final screen'),(Preview-Text 'Завершить проверку' 'Complete the review'))
+     foreach($fixtureTitle in @($fixtureTitles|Select-Object -First (8-@($rootTask.Steps).Count))){$rootTask.Steps+=@([PSCustomObject]@{title=$fixtureTitle;status='pending'})}
+     $done=@($rootTask.Steps|Where-Object {$_.status -eq 'done'}).Count
+     $rootTask.Progress=[int][Math]::Round(100.0*$done/@($rootTask.Steps).Count)
+    }
     $previewTasks=@($rootTask)
     $agentIndex=0
     $previewAgentIds=New-Object 'Collections.Generic.List[string]'
@@ -6536,7 +6539,6 @@ function Update-View {
      if($null -ne $agent.PSObject.Properties['TaskLastActivity']){$agent.TaskLastActivity=''}
      $previewTextIndex=$agentIndex%3
      $agent|Add-Member -MemberType NoteProperty -Name AgentNickname -Value $(if($agentIndex -lt 3){@('Atlas','Boreal','Cedar')[$previewTextIndex]}else{'Synthetic '+($agentIndex+1)}) -Force
-     if($PreviewSharedScrollUiTest){$agent.AgentNickname=@('Atlas','Boreal','Cedar','Curie','Averroes','Noether','Dirac','Lovelace','Turing','Hopper','Euler','Gauss','Faraday','Ada','Fermi','Nash','Bohr','Sagan','Kovalevskaya','Meitner','Feynman','Godel','Kepler','Galileo')[$agentIndex]}
      # Synthetic snapshots represent helpers that were working before a
      # temporarily unavailable source, so their approved count remains visible.
      $agent|Add-Member -MemberType NoteProperty -Name AgentLastKnownActive -Value $true -Force
@@ -6547,6 +6549,7 @@ function Update-View {
       $agent.Activity=@((Preview-Text 'Проверка обработки ошибок' 'Checking error handling'),(Preview-Text 'Проверка загрузки данных' 'Checking data loading'),(Preview-Text 'Сравнение результатов проверок' 'Comparing check results'))[$previewTextIndex]
       $agent.Active=$false;$agent.Status='Статус не подтверждён';$agent.ActivityObserved=$true
      }
+     if($PreviewSharedScrollUiTest){$agent.AgentNickname=@('Curie','Averroes','Noether','Lovelace','Atlas','Boreal','Cedar','Dirac','Turing','Hopper','Euler','Gauss','Faraday','Ada','Fermi','Nash','Bohr','Sagan','Kovalevskaya','Meitner','Feynman','Godel','Kepler','Galileo')[$agentIndex]}
      if($PreviewRelatedAgentsLongActivity -and $agentIndex -eq 0){
       $agent.AgentNickname='Synthetic-agent-with-a-very-long-name-for-truncation'
       $agent.AgentLastActivity=Preview-Text 'Проверка длинного описания последнего действия помощника и сохранения полного текста в подсказке' 'Checking a long agent action and preserving the complete text in its hint'
@@ -7803,7 +7806,7 @@ if ($SnapshotFile) {
    }
    Render-CurrentTasks $script:lastTasks $script:lastAllTasks
    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
-   $steps=@(Prop $previewParent[0] 'Steps' @());$steps[1].status='active'
+   $steps=@(Prop $previewParent[0] 'Steps' @());$previousStepStatus=[string]$steps[1].status;$steps[1].status='active'
    Render-CurrentTasks $script:lastTasks $script:lastAllTasks
    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
    $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
@@ -7817,7 +7820,7 @@ if ($SnapshotFile) {
    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
    $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
    if([Math]::Abs($planScroll.VerticalOffset-$activeOffset) -gt 0.5){throw 'An active-plan refresh lost the scroll position.'}
-   $steps[1].status='pending';Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $steps[1].status=$previousStepStatus;Render-CurrentTasks $script:lastTasks $script:lastAllTasks
    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
    $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
    $agentList=Find-CountPreviewElement $previewSurface 'related-agent-actions'
