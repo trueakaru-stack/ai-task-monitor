@@ -652,8 +652,21 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertEqual(lastStep.convert(lastStep.bounds, to: hosting).minX, agentX, accuracy: 1)
         let bottom = max(0, document.bounds.height - clip.bounds.height)
         let settledBottomY: CGFloat = document.isFlipped ? bottom : 0
+        let scrollKnob = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
+        print("AITM long-plan first motion: estimated=\(estimatedBottom) content=\(document.bounds.height) viewport=\(clip.bounds.height) offset=\(clip.bounds.origin.y) end=\(bottom) knob=\(scrollKnob.doubleValue) lastVisible=\(lastStep.visibleRect.height)/\(lastStep.bounds.height)")
         XCTAssertEqual(clip.bounds.origin.y, settledBottomY, accuracy: 1)
-        let middleY = bottom / 2
+        clip.scroll(to: NSPoint(x: 0, y: settledBottomY))
+        scroll.reflectScrolledClipView(clip)
+        settle()
+        let finalBottom = max(0, document.bounds.height - clip.bounds.height)
+        let finalBottomY: CGFloat = document.isFlipped ? finalBottom : 0
+        let visibleLastStep = try XCTUnwrap(findField("Step 9", in: hosting))
+        print("AITM long-plan second motion: content=\(document.bounds.height) viewport=\(clip.bounds.height) offset=\(clip.bounds.origin.y) end=\(finalBottom) knob=\(scrollKnob.doubleValue) lastVisible=\(visibleLastStep.visibleRect.height)/\(visibleLastStep.bounds.height)")
+        XCTAssertEqual(clip.bounds.origin.y, finalBottomY, accuracy: 1, "The updated bottom must be reachable")
+        XCTAssertGreaterThanOrEqual(visibleLastStep.visibleRect.height, visibleLastStep.bounds.height - 1,
+                                    "The final step must be fully visible at the bottom")
+        XCTAssertEqual(scrollKnob.doubleValue, 1, accuracy: 0.01)
+        let middleY = finalBottom / 2
         func wheelPosition(_ delta: Int32) throws -> CGFloat {
             clip.scroll(to: NSPoint(x: 0, y: middleY))
             scroll.reflectScrolledClipView(clip)

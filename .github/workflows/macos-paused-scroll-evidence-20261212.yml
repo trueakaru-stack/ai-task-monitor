@@ -353,26 +353,28 @@ jobs:
           if AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" /usr/bin/touch "$task_results/probe" >"$AITM_TEST_TASK_ROOT/out" 2>"$AITM_TEST_TASK_ROOT/err"; then
             echo 'Sandbox unexpectedly wrote to host results.' >&2; exit 1
           fi
+          task_failed=0
           for selector in \
             AITaskMonitorTests.CodexGroupingVisualTests \
             AITaskMonitorTests.NativeWindowCaptureTests/testCapturePausedSharedScrollerWhenScreenAccessIsAvailable; do
             task_name="${selector##*/}"
             task_result="$task_results/$task_name.log"
             test ! -e "$task_result" && test ! -L "$task_result"
-            AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" \
+            if AITM_TEST_UI_EVENT=1 AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" \
               "$AITM_TEST_CONTROL_ROOT/run-isolated" /usr/bin/env \
               "DIRHELPER_USER_DIR_SUFFIX=$task_suffix" "RUNNER_TEMP=$AITM_TEST_TASK_ROOT/temp" \
               "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "$selector" \
-              "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$task_result"
+              "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$task_result"; then :; else task_failed=1; fi
             if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$task_result"; then
-              echo "The $task_name verification was skipped." >&2; exit 1
+              echo "The $task_name verification was skipped." >&2; task_failed=1
             fi
-            grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$task_result"
+            if ! grep -Eq 'Executed [1-9][0-9]* tests?, with 0 failures' "$task_result"; then task_failed=1; fi
           done
           for task_capture in paused-top-light paused-bottom-light paused-top-dark paused-bottom-dark; do
             task_matches="$(/usr/bin/find "$AITM_TEST_TASK_ROOT/temp" -path "*/aitm-paused-native-*/$task_capture.png" -type f | /usr/bin/wc -l | /usr/bin/tr -d ' ')"
-            test "$task_matches" = 1
+            if test "$task_matches" != 1; then task_failed=1; fi
           done
+          test "$task_failed" = 0
       - name: Save native paused-scroll captures
         if: ${{ always() && !cancelled() && steps.build.outcome == 'success' && steps.temp_guard.outcome == 'success' }}
         uses: actions/upload-artifact@v4
