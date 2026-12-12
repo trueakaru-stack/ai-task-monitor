@@ -15,13 +15,16 @@ struct CaptureWindow {
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
               env["RUNNER_OS"] == "macOS", env["AITM_MACOS_TEST_SANDBOX"] == "1",
               env["AITM_SYNTHETIC_REQUIRED"] == "1", let tempPath = env["AITM_SYNTHETIC_TEST_ROOT"],
-              let deniedPath = env["AITM_CI_DENIED_FILE"], CommandLine.arguments.count == 6,
+              let deniedPath = env["AITM_CI_DENIED_FILE"], CommandLine.arguments.count == 7,
               let pid = Int32(CommandLine.arguments[1]), pid > 1 else {
             throw CocoaError(.fileReadNoPermission)
         }
         let language = CommandLine.arguments[4]
         let theme = CommandLine.arguments[5]
-        guard ["ru", "en"].contains(language), ["light", "dark"].contains(theme) else {
+        let version = CommandLine.arguments[6]
+        let components = version.split(separator: ".")
+        guard ["ru", "en"].contains(language), ["light", "dark"].contains(theme),
+              components.count == 3, components.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) else {
             throw CocoaError(.fileReadNoPermission)
         }
         let denied = deniedPath.withCString { open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
@@ -80,7 +83,7 @@ struct CaptureWindow {
                       let bytes = bitmap.representation(using: .png, properties: [:]) else {
                     throw CocoaError(.fileWriteUnknown)
                 }
-                let output = root.appendingPathComponent("running-app-window-\(language)-\(theme).png")
+                let output = root.appendingPathComponent("running-app-window-\(version)-\(language)-\(theme).png")
                 let descriptor = output.path.withCString {
                     open($0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
                 }
