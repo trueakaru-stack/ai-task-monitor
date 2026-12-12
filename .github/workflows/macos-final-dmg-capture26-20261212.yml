@@ -1,0 +1,469 @@
+name: Capture the exact macOS 0.3.20 candidate window on macOS 26
+on:
+  push:
+    branches: ['codex/macos-live-window-final26-20261212']
+    paths: ['.github/workflows/macos-final-dmg-capture26-20261212.yml', '.github/macos-live-window-evidence-20261212/**']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  isolated:
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Prepare and verify disposable sandbox
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          task_profile_dir="$(/usr/bin/python3 -I -S -B -c 'import os,pwd; print(os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir))')"
+          case "$task_profile_dir" in /Users/*) ;; *) echo 'Unexpected hosted runner profile.' >&2; exit 1;; esac
+          task_root="$(mktemp -d "$RUNNER_TEMP/aitm-card-tests.XXXXXXXX")"
+          task_control_parent="$(mktemp -d "$RUNNER_TEMP/aitm-card-control.XXXXXXXX")"
+          task_stage="$task_control_parent/stage"
+          task_control="$task_control_parent/mount"
+          /bin/mkdir "$task_stage" "$task_control"
+          case "$task_control" in "$task_profile_dir"/*) ;; *) echo 'Control directory is outside the runner profile.' >&2; exit 1;; esac
+          case "$task_control" in "$task_root"|"$task_root"/*) echo 'Control directory overlaps the task directory.' >&2; exit 1;; esac
+          test -d "$task_control" && test ! -L "$task_control"
+          test "$(cd -P "$task_control" && pwd -P)" = "$task_control"
+          task_marker="$(mktemp "$RUNNER_TEMP/aitm-profile-deny.XXXXXXXX")"
+          case "$task_marker" in "$task_profile_dir"/*) ;; *) echo 'Runner temp is outside expected profile.' >&2; exit 1;; esac
+          printf 'synthetic-only\n' > "$task_marker"
+          task_node="$(command -v node)"
+          task_node_real="$(/usr/bin/python3 -I -S -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$task_node")"
+          task_node_root="$(dirname "$(dirname "$task_node_real")")"
+          task_node_bin="$(dirname "$task_node")"
+          task_python=''
+          for name in python3 python3.14 python3.13 python3.12 python3.11; do
+            candidate="$(command -v "$name" || true)"
+            if [[ "$candidate" == /* && -x "$candidate" ]] && "$candidate" -I -S -B -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 15)' 2>/dev/null; then task_python="$candidate"; break; fi
+          done
+          test -n "$task_python"
+          task_python_root="$("$task_python" -I -S -B -c 'import os,sys; print(os.path.realpath(sys.base_prefix))')"
+          case "$task_node_root" in /|/Users|"$task_profile_dir") echo 'Unsafe Node root.' >&2; exit 1;; esac
+          case "$task_python_root" in /|/Users|"$task_profile_dir") echo 'Unsafe Python root.' >&2; exit 1;; esac
+          task_path="$task_node_bin:$(dirname "$task_python"):$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin:$DEVELOPER_DIR/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          mkdir -p "$task_root/source" "$task_root/template" "$task_root/hooks" "$task_root/temp" "$task_root/npm-cache" "$task_root/swift-cache" "$task_root/swift-config" "$task_root/swift-security" "$task_root/clang-cache"
+          : > "$task_root/npmrc"
+          git -c credential.helper= -c core.hooksPath="$task_root/hooks" -c init.templateDir="$task_root/template" init --quiet "$task_root/source"
+          git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git -C "$task_root/source" -c core.hooksPath="$task_root/hooks" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$task_root/source" rev-parse HEAD)" = "$GITHUB_SHA"
+          cat > "$task_stage/profile.sb" <<'PROFILE'
+          (version 1)
+          (allow default)
+          (deny file-read* (subpath (param "TASK_PROFILE")))
+          (allow file-read-metadata)
+          (allow file-read* (subpath (param "TASK_ROOT")))
+          (deny mach-lookup (global-name "com.apple.bsd.dirhelper"))
+          (allow file-read* (subpath (param "TASK_NODE_ROOT")))
+          (allow file-read* (subpath (param "TASK_PYTHON_ROOT")))
+          (deny file-write*)
+          (allow file-write* (subpath (param "TASK_ROOT")))
+          (allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
+          PROFILE
+          cat "$task_stage/profile.sb" > "$task_stage/profile-offline.sb"
+          printf '\n(deny network*)\n' >> "$task_stage/profile-offline.sb"
+          cat "$task_stage/profile-offline.sb" > "$task_stage/profile-local-socket.sb"
+          cat >> "$task_stage/profile-local-socket.sb" <<'SOCKET_PROFILE'
+          (allow network-bind (local unix-socket (subpath (param "TASK_SOCKET_ROOT"))))
+          (allow network-inbound (local unix-socket (subpath (param "TASK_SOCKET_ROOT"))))
+          (allow network-outbound (remote unix-socket (subpath (param "TASK_SOCKET_ROOT"))))
+          SOCKET_PROFILE
+          cat > "$task_stage/run-isolated" <<'SCRIPT'
+          #!/bin/bash
+          set -euo pipefail
+          task_policy="${AITM_TEST_SANDBOX_POLICY:-$AITM_TEST_CONTROL_ROOT/profile.sb}"
+          case "$task_policy" in "$AITM_TEST_CONTROL_ROOT/profile.sb"|"$AITM_TEST_CONTROL_ROOT/profile-offline.sb"|"$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb") ;; *) exit 1;; esac
+          task_extra=("AITM_TEST_SCOPED_ENV=1")
+          case "${AITM_TEST_UI_EVENT:-0}" in 0) ;; 1) task_extra+=("AITM_MACOS_UI_EVENT_TEST=1");; *) exit 1;; esac
+          case "${AITM_TEST_SOCKET:-0}" in 0) ;; 1) task_extra+=("AITM_CLAUDE_SOCKET_TEST_ROOT=$AITM_TEST_TASK_ROOT/temp" "AITM_CLAUDE_CHANNEL_PROFILE=$AITM_TEST_TASK_ROOT/temp/claude-channel-profile");; *) exit 1;; esac
+          exec /usr/bin/env -i "PATH=$AITM_TASK_PATH" "TMPDIR=$AITM_TEST_TASK_ROOT/temp" "DEVELOPER_DIR=$DEVELOPER_DIR" "CLANG_MODULE_CACHE_PATH=$AITM_TEST_TASK_ROOT/clang-cache" "SDKROOT=$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk" XCRUN_NO_CACHE=1 \
+            CI=true GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted RUNNER_OS=macOS AITM_MACOS_TEST_SANDBOX=1 AITM_SYNTHETIC_REQUIRED=1 "${task_extra[@]}" \
+            "AITM_CI_DENIED_FILE=$AITM_TEST_DENIED_FILE" "AITM_MACOS_TEST_ROOT=$AITM_TEST_TASK_ROOT/temp" "AITM_SYNTHETIC_TEST_ROOT=$AITM_TEST_TASK_ROOT/temp" "NPM_CONFIG_CACHE=$AITM_TEST_TASK_ROOT/npm-cache" \
+            "NPM_CONFIG_USERCONFIG=$AITM_TEST_TASK_ROOT/npmrc" NPM_CONFIG_GLOBALCONFIG=/dev/null NPM_CONFIG_UPDATE_NOTIFIER=false \
+            /usr/bin/sandbox-exec -D "TASK_PROFILE=$AITM_TEST_PROFILE" -D "TASK_ROOT=$AITM_TEST_TASK_ROOT" \
+              -D "TASK_NODE_ROOT=$AITM_TEST_NODE_ROOT" -D "TASK_PYTHON_ROOT=$AITM_TEST_PYTHON_ROOT" -D "TASK_SOCKET_ROOT=$AITM_TEST_TASK_ROOT/temp" \
+              -f "$task_policy" "$@"
+          SCRIPT
+          chmod 700 "$task_stage/run-isolated"
+          printf 'synthetic-control-probe\n' > "$task_stage/synthetic-control-probe"
+          (cd "$task_stage" && /usr/bin/shasum -a 256 profile.sb profile-offline.sb profile-local-socket.sb run-isolated > controls.sha256)
+          task_image="$task_control_parent/controls.dmg"
+          /usr/bin/hdiutil makehybrid -hfs -hfs-volume-name 'AITM CI Control' -o "$task_image" "$task_stage"
+          test -f "$task_image" && test ! -L "$task_image"
+          test "$(/usr/bin/stat -f %l "$task_image")" = 1
+          task_image_identity="$(/usr/bin/stat -f '%d:%i:%l' "$task_image")"
+          task_control_attached=''
+          cleanup_control_bootstrap() {
+            if test "$task_control_attached" = yes; then /usr/bin/hdiutil detach "$task_control" >/dev/null 2>&1 || true; fi
+          }
+          trap cleanup_control_bootstrap EXIT
+          task_control_attached=yes
+          /usr/bin/hdiutil attach -plist -readonly -nobrowse -noautoopen -mountpoint "$task_control" "$task_image" > "$task_control_parent/attach.plist"
+          task_mount_found=0
+          for task_index in {0..15}; do
+            task_value="$(/usr/libexec/PlistBuddy -c "Print :system-entities:$task_index:mount-point" "$task_control_parent/attach.plist" 2>/dev/null || true)"
+            if test "$task_value" = "$task_control"; then
+              test "$(/usr/libexec/PlistBuddy -c "Print :system-entities:$task_index:volume-kind" "$task_control_parent/attach.plist")" = hfs
+              task_mount_found=$((task_mount_found + 1))
+            fi
+          done
+          test "$task_mount_found" = 1
+          test "$(/usr/bin/stat -f %d "$task_control")" != "$(/usr/bin/stat -f %d "$task_root")"
+          /usr/bin/hdiutil info -plist > "$task_control_parent/image-info.plist"
+          task_image_match=0
+          for task_image_index in {0..63}; do
+            task_image_path="$(/usr/libexec/PlistBuddy -c "Print :images:$task_image_index:image-path" "$task_control_parent/image-info.plist" 2>/dev/null || true)"
+            if test "$task_image_path" = "$task_image"; then
+              test "$(/usr/libexec/PlistBuddy -c "Print :images:$task_image_index:writeable" "$task_control_parent/image-info.plist")" = false
+              task_matching_mounts=0
+              for task_entity in {0..15}; do
+                task_mount_path="$(/usr/libexec/PlistBuddy -c "Print :images:$task_image_index:system-entities:$task_entity:mount-point" "$task_control_parent/image-info.plist" 2>/dev/null || true)"
+                if test "$task_mount_path" = "$task_control"; then task_matching_mounts=$((task_matching_mounts + 1)); fi
+              done
+              test "$task_matching_mounts" = 1
+              task_image_match=$((task_image_match + 1))
+            fi
+          done
+          test "$task_image_match" = 1
+          if /usr/bin/touch "$task_control/.readonly-probe" >"$task_control_parent/readonly.log" 2>&1; then
+            echo 'The control image was not mounted read-only.' >&2; exit 1
+          fi
+          grep -Eiq 'read-only file system' "$task_control_parent/readonly.log"
+          test ! -e "$task_control/.readonly-probe"
+          for task_file in profile.sb profile-offline.sb profile-local-socket.sb run-isolated controls.sha256 synthetic-control-probe; do
+            test -f "$task_stage/$task_file" && test ! -L "$task_stage/$task_file"
+            test "$(/usr/bin/stat -f %l "$task_stage/$task_file")" = 1
+            test -f "$task_control/$task_file" && test ! -L "$task_control/$task_file"
+            /usr/bin/cmp "$task_stage/$task_file" "$task_control/$task_file"
+          done
+          test -x "$task_control/run-isolated"
+          (cd "$task_control" && /usr/bin/shasum -a 256 -c controls.sha256)
+          test "$(/usr/bin/stat -f '%d:%i:%l' "$task_image")" = "$task_image_identity"
+          /usr/bin/perl -e '
+            use strict;
+            use warnings;
+            use Fcntl qw(O_RDONLY O_NOFOLLOW :mode);
+            my $path = shift;
+            sysopen(my $fh, $path, O_RDONLY | O_NOFOLLOW) or die "open failed: $!";
+            my @fd_before = stat($fh);
+            my @path_before = lstat($path);
+            die "unexpected image identity" unless @fd_before && @path_before
+              && S_ISREG($fd_before[2]) && $fd_before[0] == $path_before[0]
+              && $fd_before[1] == $path_before[1] && $fd_before[3] == 1 && $path_before[3] == 1;
+            unlink($path) == 1 or die "unlink failed: $!";
+            my @fd_after = stat($fh);
+            die "backing inode still has links or changed" unless @fd_after
+              && $fd_after[0] == $fd_before[0] && $fd_after[1] == $fd_before[1] && $fd_after[3] == 0;
+            close($fh) or die "close failed: $!";
+            print "Verified the same read-only descriptor has zero links after unlink.\n";
+          ' "$task_image"
+          test ! -e "$task_image" && test ! -L "$task_image"
+          for task_file in profile.sb profile-offline.sb profile-local-socket.sb run-isolated controls.sha256 synthetic-control-probe; do
+            /bin/rm "$task_stage/$task_file"
+          done
+          /bin/rmdir "$task_stage"
+          test ! -e "$task_stage"
+          (cd "$task_control" && /usr/bin/shasum -a 256 -c controls.sha256)
+          echo 'Unlinked the one-link synthetic backing image and removed all staged control originals.'
+          { printf 'AITM_TEST_TASK_ROOT=%s\n' "$task_root"; printf 'AITM_TEST_CONTROL_ROOT=%s\n' "$task_control"; printf 'AITM_TEST_DENIED_FILE=%s\n' "$task_marker"; printf 'AITM_TEST_PROFILE=%s\n' "$task_profile_dir"; printf 'AITM_TEST_NODE_ROOT=%s\n' "$task_node_root"; printf 'AITM_TEST_PYTHON_ROOT=%s\n' "$task_python_root"; printf 'AITM_TASK_PATH=%s\n' "$task_path"; printf 'AITM_TEST_NODE_BIN=%s\n' "$task_node"; printf 'AITM_TEST_PYTHON_BIN=%s\n' "$task_python"; } >> "$GITHUB_ENV"
+          task_control_attached=''
+          trap - EXIT
+      - name: Verify sandbox blocks runner profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
+          "$task_run" /usr/bin/true
+          if "$task_run" /bin/cat "$AITM_TEST_DENIED_FILE" >"$AITM_TEST_TASK_ROOT/out" 2>"$AITM_TEST_TASK_ROOT/err"; then echo 'Profile read was not denied.' >&2; exit 1; fi
+          if "$task_run" /usr/bin/touch "$AITM_TEST_DENIED_FILE" >"$AITM_TEST_TASK_ROOT/out" 2>"$AITM_TEST_TASK_ROOT/err"; then echo 'Profile write was not denied.' >&2; exit 1; fi
+          "$task_run" "$AITM_TEST_PYTHON_BIN" -I -S -B -c 'import os; assert "HOME" not in os.environ and "CODEX_HOME" not in os.environ'
+          /bin/ln -s "$AITM_TEST_DENIED_FILE" "$AITM_TEST_TASK_ROOT/denied-link"
+          if "$task_run" /bin/cat "$AITM_TEST_TASK_ROOT/denied-link" >"$AITM_TEST_TASK_ROOT/out" 2>"$AITM_TEST_TASK_ROOT/err"; then echo 'Profile read via link was not denied.' >&2; exit 1; fi
+          if "$task_run" /usr/bin/touch "$AITM_TEST_TASK_ROOT/denied-link" >"$AITM_TEST_TASK_ROOT/out" 2>"$AITM_TEST_TASK_ROOT/err"; then echo 'Profile write via link was not denied.' >&2; exit 1; fi
+      - name: Verify sandbox cannot alter its controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_root="$AITM_TEST_TASK_ROOT"
+          task_control="$AITM_TEST_CONTROL_ROOT"
+          task_run="$task_control/run-isolated"
+          task_probe="$task_control/synthetic-control-probe"
+          test "$(cat "$task_probe")" = synthetic-control-probe
+          task_expected="$(/usr/bin/shasum -a 256 "$task_probe")"
+          task_expected="${task_expected%% *}"
+          /bin/ln -s "$task_probe" "$task_root/temp/control-probe-symlink"
+          task_inode="$(/usr/bin/stat -f '%d:%i' "$task_probe")"
+          test "$(/usr/bin/stat -f %d "$task_probe")" != "$(/usr/bin/stat -f %d "$task_root")"
+          if /bin/ln "$task_probe" "$task_root/temp/control-probe-hardlink" >"$task_root/temp/control-hardlink-host.log" 2>&1; then
+            echo 'Host unexpectedly hard-linked the read-only control inode across devices.' >&2; exit 1
+          fi
+          grep -Eiq 'cross-device link|different file systems|read-only file system' "$task_root/temp/control-hardlink-host.log"
+          test ! -e "$task_root/temp/control-probe-hardlink"
+          "$task_run" /usr/bin/touch "$task_root/temp/control-positive"
+          for task_policy in "$task_control/profile.sb" "$task_control/profile-offline.sb" "$task_control/profile-local-socket.sb"; do
+            export AITM_TEST_SANDBOX_POLICY="$task_policy"
+            if "$task_run" /bin/sh -c 'printf x >> "$1"' sh "$task_probe" >"$task_root/temp/control-append.log" 2>&1; then
+              echo 'Sandbox modified the synthetic control file.' >&2; exit 1
+            fi
+            if "$task_run" /bin/rm "$task_probe" >"$task_root/temp/control-remove.log" 2>&1; then
+              echo 'Sandbox removed the synthetic control file.' >&2; exit 1
+            fi
+            if "$task_run" /bin/mv "$task_probe" "$task_control/synthetic-control-moved" >"$task_root/temp/control-move.log" 2>&1; then
+              echo 'Sandbox moved the synthetic control file.' >&2; exit 1
+            fi
+            if "$task_run" /usr/bin/touch "$task_control/synthetic-control-created" >"$task_root/temp/control-create.log" 2>&1; then
+              echo 'Sandbox created a control file.' >&2; exit 1
+            fi
+            if "$task_run" /bin/sh -c 'printf x >> "$1"' sh "$task_root/temp/control-probe-symlink" >"$task_root/temp/control-symlink.log" 2>&1; then
+              echo 'Sandbox modified the synthetic control via a symbolic link.' >&2; exit 1
+            fi
+            if "$task_run" /bin/ln "$task_probe" "$task_root/temp/control-probe-hardlink" >"$task_root/temp/control-hardlink.log" 2>&1; then
+              echo 'Sandbox unexpectedly hard-linked the synthetic control inode.' >&2; exit 1
+            fi
+            test ! -e "$task_root/temp/control-probe-hardlink"
+            test -f "$task_probe" && test ! -e "$task_control/synthetic-control-moved"
+            test ! -e "$task_control/synthetic-control-created"
+            test "$(/usr/bin/stat -f '%d:%i' "$task_probe")" = "$task_inode"
+            task_actual="$(/usr/bin/shasum -a 256 "$task_probe")"
+            test "${task_actual%% *}" = "$task_expected"
+            for task_log in append remove move create symlink hardlink; do
+              grep -Eiq 'operation not permitted|permission denied|read-only file system|cross-device link|different file systems' "$task_root/temp/control-$task_log.log"
+            done
+            (cd "$task_control" && /usr/bin/shasum -a 256 -c controls.sha256)
+          done
+      - name: Verify the completed source run and both matrix jobs
+        env:
+          AITM_API_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$AITM_TEST_NODE_BIN" <<'NODE'
+          const expectedRepo = 'trueakaru-stack/ai-task-monitor';
+          const expectedSha = '84ca97bf7d10e69491502d246ebe0e3b74425570';
+          const expectedRun = 48992810928;
+          const expectedArtifact = `macos-0.3.20-candidate-${expectedSha}`;
+          if (process.env.GITHUB_REPOSITORY !== expectedRepo || process.env.GITHUB_API_URL !== 'https://api.github.com' || !process.env.AITM_API_TOKEN) {
+            throw new Error('Unexpected repository, GitHub API endpoint, or missing token');
+          }
+          async function read(endpoint) {
+            const response = await fetch(`https://api.github.com/repos/${expectedRepo}${endpoint}`, {
+              headers: {
+                Accept: 'application/vnd.github+json',
+                Authorization: `Bearer ${process.env.AITM_API_TOKEN}`,
+                'X-GitHub-Api-Version': '2022-11-28',
+                'User-Agent': 'ai-task-monitor-capture-check'
+              },
+              redirect: 'error'
+            });
+            if (!response.ok) throw new Error(`GitHub API request failed: HTTP ${response.status}`);
+            return response.json();
+          }
+          (async () => {
+            const run = await read(`/actions/runs/${expectedRun}`);
+            if (run.id !== expectedRun || run.head_sha !== expectedSha || run.event !== 'push' ||
+                run.path !== '.github/workflows/macos-card-candidate4-20261116.yml' ||
+                run.head_branch !== 'codex/macos-release-0320-20261212' ||
+                run.repository?.full_name !== expectedRepo || run.head_repository?.full_name !== expectedRepo ||
+                run.status !== 'completed' || run.conclusion !== 'success') {
+              throw new Error('Candidate workflow identity or result does not match');
+            }
+            const listing = await read(`/actions/runs/${expectedRun}/jobs?per_page=100&filter=latest`);
+            const expectedNames = [
+              'isolated (macos-15, /Applications/Xcode_16.1.app/Contents/Developer)',
+              'isolated (macos-26, /Applications/Xcode.app/Contents/Developer)'
+            ];
+            if (listing.total_count !== 2 || listing.jobs?.length !== 2) throw new Error('Unexpected candidate matrix');
+            for (const name of expectedNames) {
+              const matches = listing.jobs.filter(job => job.name === name);
+              if (matches.length !== 1 || matches[0].run_id !== expectedRun ||
+                  matches[0].status !== 'completed' || matches[0].conclusion !== 'success') {
+                throw new Error(`Candidate matrix job did not succeed: ${name}`);
+              }
+              if (name.includes('macos-15')) {
+                for (const step of ['Build and inspect isolated macOS app', 'Create and inspect isolated macOS image', 'Save isolated macOS candidate']) {
+                  if (matches[0].steps?.filter(item => item.name === step && item.status === 'completed' && item.conclusion === 'success').length !== 1) {
+                    throw new Error(`Candidate step did not succeed: ${step}`);
+                  }
+                }
+              }
+            }
+            const artifacts = await read(`/actions/runs/${expectedRun}/artifacts?per_page=100&name=${encodeURIComponent(expectedArtifact)}`);
+            if (artifacts.total_count !== 1 || artifacts.artifacts?.length !== 1 ||
+                artifacts.artifacts[0].name !== expectedArtifact || artifacts.artifacts[0].expired ||
+                artifacts.artifacts[0].workflow_run?.id !== expectedRun ||
+                artifacts.artifacts[0].workflow_run?.head_sha !== expectedSha ||
+                !/^sha256:[0-9a-f]{64}$/.test(artifacts.artifacts[0].digest ?? '')) {
+              throw new Error('Candidate artifact identity or digest metadata does not match');
+            }
+            console.log('Verified completed candidate run, both matrix jobs, packaging steps, and artifact digest metadata.');
+          })().catch(error => { console.error(error.message); process.exitCode = 1; });
+          NODE
+      - name: Download the exact verified candidate artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: macos-0.3.20-candidate-84ca97bf7d10e69491502d246ebe0e3b74425570
+          path: ${{ env.AITM_TEST_TASK_ROOT }}/temp/candidate
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 48992810928
+          digest-mismatch: error
+      - name: Verify source and capture the running application
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_download="$AITM_TEST_TASK_ROOT/temp/candidate"
+          test -d "$task_download"
+          test ! -L "$task_download"
+          test "$(cd -P "$task_download" && pwd -P)" = "$task_download"
+          task_candidate="$("$AITM_TEST_NODE_BIN" - "$task_download" <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const root = process.argv[2];
+          if (!path.isAbsolute(root) || fs.realpathSync(root) !== root) throw new Error('Invalid download root');
+          const options = [root, path.join(root, 'release-artifacts')];
+          for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+            if (/^aitm-card-tests\.[A-Za-z0-9]+$/.test(entry.name)) {
+              if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('Invalid artifact directory');
+              options.push(path.join(root, entry.name, 'release-artifacts'));
+            }
+          }
+          function safeDirectory(directory) {
+            let current = root;
+            for (const part of path.relative(root, directory).split('/').filter(Boolean)) {
+              current = path.join(current, part);
+              let item;
+              try { item = fs.lstatSync(current); } catch (error) {
+                if (error.code === 'ENOENT') return false;
+                throw error;
+              }
+              if (!item.isDirectory() || item.isSymbolicLink() || fs.realpathSync(current) !== current) {
+                throw new Error('Artifact path contains an invalid directory');
+              }
+            }
+            return true;
+          }
+          const matches = options.filter(dir => {
+            if (!safeDirectory(dir)) return false;
+            try {
+              const marker = fs.lstatSync(path.join(dir, 'source-commit.txt'));
+              if (!marker.isFile() || marker.isSymbolicLink() || marker.nlink !== 1) throw new Error('Invalid source marker');
+              return true;
+            } catch (error) {
+              if (error.code === 'ENOENT') return false;
+              throw error;
+            }
+          });
+          if (matches.length !== 1) throw new Error('Expected one candidate source marker');
+          const directory = matches[0];
+          for (const name of ['source-commit.txt', 'SHA256SUMS-macOS.txt', 'AITaskMonitor-macOS-0.3.20.dmg']) {
+            const file = path.join(directory, name);
+            const item = fs.lstatSync(file);
+            if (!item.isFile() || item.isSymbolicLink() || item.nlink !== 1 || fs.realpathSync(file) !== file) {
+              throw new Error('Artifact path contains an invalid file');
+            }
+          }
+          console.log(directory);
+          NODE
+          )"
+          task_dmg="$task_candidate/AITaskMonitor-macOS-0.3.20.dmg"
+          test -f "$task_dmg"
+          test ! -L "$task_dmg"
+          test -f "$task_candidate/source-commit.txt"
+          test ! -L "$task_candidate/source-commit.txt"
+          test "$(cat "$task_candidate/source-commit.txt")" = 84ca97bf7d10e69491502d246ebe0e3b74425570
+          test -f "$task_candidate/SHA256SUMS-macOS.txt"
+          test ! -L "$task_candidate/SHA256SUMS-macOS.txt"
+          task_sha="$(/usr/bin/awk '$2 == "AITaskMonitor-macOS-0.3.20.dmg" { if (++n > 1) exit 2; print $1 } END { if (n != 1) exit 1 }' "$task_candidate/SHA256SUMS-macOS.txt")"
+          [[ "$task_sha" =~ ^[0-9a-f]{64}$ ]]
+          test "$(/usr/bin/shasum -a 256 "$task_dmg" | /usr/bin/awk '{print $1}')" = "$task_sha"
+          printf 'Verified candidate DMG SHA-256: %s\n' "$task_sha"
+          printf 'AITM_CAPTURE_DMG_SHA=%s\n' "$task_sha" >> "$GITHUB_ENV"
+          for task_language in ru en; do
+            for task_theme in light dark; do
+              /bin/bash "$AITM_TEST_TASK_ROOT/source/.github/macos-live-window-evidence-20261212/capture.sh" "$task_dmg" "$task_sha" "$task_language" "$task_theme" 0.3.20
+            done
+          done
+      - name: Check out the exact diagnostic revision for image evidence
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: evidence-repository
+      - name: Commit only the four generated windows to the diagnostic branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = codex/macos-live-window-final26-20261212
+          task_repo="$GITHUB_WORKSPACE/evidence-repository"
+          test -d "$task_repo" && test ! -L "$task_repo"
+          test "$(cd -P "$task_repo" && pwd -P)" = "$task_repo"
+          test "$(git -C "$task_repo" rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git -C "$task_repo" status --porcelain)"
+          task_relative='evidence/macos-0.3.20-84ca97bf-macos26'
+          task_output="$task_repo/$task_relative"
+          test ! -e "$task_output" && test ! -L "$task_output"
+          /bin/mkdir -p "$task_output"
+          test "$(cd -P "$task_output" && pwd -P)" = "$task_output"
+          for task_language in ru en; do
+            for task_theme in light dark; do
+              task_name="running-app-window-0.3.20-$task_language-$task_theme.png"
+              task_matches="$(/usr/bin/find "$AITM_TEST_TASK_ROOT/temp" -path "*/aitm-live-app.*/$task_name" -type f -print)"
+              test "$(printf '%s\n' "$task_matches" | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1
+              case "$task_matches" in "$AITM_TEST_TASK_ROOT"/temp/aitm-live-app.*/"$task_name") ;; *) exit 1;; esac
+              test -f "$task_matches" && test ! -L "$task_matches"
+              test "$(/usr/bin/stat -f %l "$task_matches")" = 1
+              /usr/bin/sips -g pixelWidth -g pixelHeight "$task_matches"
+              /bin/cp "$task_matches" "$task_output/$task_name"
+              test "$(/usr/bin/shasum -a 256 "$task_matches" | /usr/bin/awk '{print $1}')" = "$(/usr/bin/shasum -a 256 "$task_output/$task_name" | /usr/bin/awk '{print $1}')"
+            done
+          done
+          "$AITM_TEST_NODE_BIN" - "$task_output" "$AITM_CAPTURE_DMG_SHA" <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const [dir, dmgSha] = process.argv.slice(2);
+          if (!/^[0-9a-f]{64}$/.test(dmgSha)) throw new Error('Invalid DMG digest');
+          const files = ['ru-light', 'ru-dark', 'en-light', 'en-dark'].map(value => `running-app-window-0.3.20-${value}.png`);
+          const images = {};
+          for (const name of files) {
+            const bytes = fs.readFileSync(path.join(dir, name));
+            if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new Error('Invalid PNG');
+            images[name] = crypto.createHash('sha256').update(bytes).digest('hex');
+          }
+          fs.writeFileSync(path.join(dir, 'provenance.json'), JSON.stringify({
+            platform: 'macOS 26 hosted runner', applicationVersion: '0.3.20',
+            sourceCommit: '84ca97bf7d10e69491502d246ebe0e3b74425570', candidateRun: 48992810928,
+            dmgSha256: dmgSha, content: 'Example task data; windows captured from the mounted application.', images
+          }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+          NODE
+          git -C "$task_repo" add -- "$task_relative"
+          task_expected="$(printf '%s\n' "$task_relative/provenance.json" "$task_relative/running-app-window-0.3.20-en-dark.png" "$task_relative/running-app-window-0.3.20-en-light.png" "$task_relative/running-app-window-0.3.20-ru-dark.png" "$task_relative/running-app-window-0.3.20-ru-light.png" | LC_ALL=C /usr/bin/sort)"
+          task_staged="$(git -C "$task_repo" diff --cached --name-only | LC_ALL=C /usr/bin/sort)"
+          test "$task_staged" = "$task_expected"
+          git -C "$task_repo" -c user.name='AI Task Monitor CI' -c user.email='ci@users.noreply.github.com' commit -m 'Capture macOS 0.3.20 application windows on macOS 26'
+          git -C "$task_repo" push origin HEAD:refs/heads/codex/macos-live-window-final26-20261212
+      - name: Verify control files after the job
+        if: ${{ always() && !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${AITM_TEST_CONTROL_ROOT:-}"
+          cd "$AITM_TEST_CONTROL_ROOT"
+          /usr/bin/shasum -a 256 -c controls.sha256
+      - name: Detach synthetic control image
+        if: ${{ always() && !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${AITM_TEST_CONTROL_ROOT:-}"
+          case "$AITM_TEST_CONTROL_ROOT" in /Users/runner/work/_temp/aitm-card-control.*/mount) ;; *) exit 1;; esac
+          /usr/bin/hdiutil detach "$AITM_TEST_CONTROL_ROOT"
