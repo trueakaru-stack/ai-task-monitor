@@ -22,6 +22,12 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
+      - name: Stop feedback visual checks until isolation is repaired
+        id: feedback_safety
+        shell: bash
+        run: |
+          echo '::error::The legacy feedback visual checks are blocked until profile isolation is verified. No feedback tests or previews ran.'
+          exit 1
       - uses: actions/checkout@v4
       - name: Checkout pinned baseline for the same diagnostic
         uses: actions/checkout@v4
@@ -41,7 +47,7 @@ jobs:
           export AITM_FEEDBACK_BASELINE=1
           swift test --filter FeedbackAlignmentTests
       - name: Test feedback copy button on disposable runner
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.feedback_safety.outcome == 'success' }}
         working-directory: macos
         run: |
           set -euo pipefail
@@ -52,11 +58,11 @@ jobs:
           export AITM_FEEDBACK_SYNTHETIC_CI=1
           swift test --filter FeedbackAlignmentTests
       - name: Render synthetic settings previews
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.feedback_safety.outcome == 'success' }}
         working-directory: macos
         run: swift run AITaskMonitor --render-previews "$RUNNER_TEMP/aitm-feedback-previews"
       - name: Upload feedback previews
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.feedback_safety.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: macos-feedback-previews
