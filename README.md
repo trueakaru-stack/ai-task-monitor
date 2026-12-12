@@ -64,8 +64,8 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 | Развёрнуто / Expanded | Компактно / Compact |
 | --- | --- |
-| ![Windows 0.2.21, развёрнуто, светлая тема](screenshots/windows-0.2.21-ru-light-expanded.png) | ![Windows 0.2.21, компактно, светлая тема](screenshots/windows-0.2.21-ru-light-compact.png) |
-| ![Windows 0.2.21, развёрнуто, тёмная тема](screenshots/windows-0.2.21-ru-dark-expanded.png) | ![Windows 0.2.21, компактно, тёмная тема](screenshots/windows-0.2.21-ru-dark-compact.png) |
+| ![Windows 0.2.21, установленное приложение, светлая тема](screenshots/windows-0.2.21-ru-light-installed.png) | ![Windows 0.2.21, компактно, светлая тема](screenshots/windows-0.2.21-ru-light-compact.png) |
+| ![Windows 0.2.21, установленное приложение, тёмная тема](screenshots/windows-0.2.21-ru-dark-installed.png) | ![Windows 0.2.21, компактно, тёмная тема](screenshots/windows-0.2.21-ru-dark-compact.png) |
 
 #### English / Английский
 
@@ -79,9 +79,9 @@ The [project license](LICENSE) allows free use, including internal business use,
 | ![Windows, светлая тема](screenshots/windows-0.2.21-ru-light-paused.png) | ![Windows, тёмная тема](screenshots/windows-0.2.21-ru-dark-paused.png) |
 | ![Windows, shared scrolling, light](screenshots/windows-0.2.21-en-light-paused.png) | ![Windows, shared scrolling, dark](screenshots/windows-0.2.21-en-dark-paused.png) |
 
-Названия задач и действия приведены для примера. Изображения получены из WPF-превью приложения на Windows.
+Названия задач и действия приведены для примера. Русские кадры развёрнутого окна сняты с установленного приложения; остальные изображения получены из WPF-превью Windows-версии.
 
-Task titles and activities are examples. The images are WPF previews of the app on Windows.
+Task titles and activities are examples. The Russian expanded views show the installed app; the other images are Windows WPF previews.
 
 ### Windows 0.2.20
 
