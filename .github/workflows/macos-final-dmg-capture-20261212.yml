@@ -321,14 +321,68 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          task_candidate="$AITM_TEST_TASK_ROOT/temp/candidate"
-          test -d "$task_candidate" && test ! -L "$task_candidate"
-          test "$(cd -P "$task_candidate" && pwd -P)" = "$task_candidate"
+          task_download="$AITM_TEST_TASK_ROOT/temp/candidate"
+          test -d "$task_download"
+          test ! -L "$task_download"
+          test "$(cd -P "$task_download" && pwd -P)" = "$task_download"
+          task_candidate="$("$AITM_TEST_NODE_BIN" - "$task_download" <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const root = process.argv[2];
+          if (!path.isAbsolute(root) || fs.realpathSync(root) !== root) throw new Error('Invalid download root');
+          const options = [root, path.join(root, 'release-artifacts')];
+          for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+            if (/^aitm-card-tests\.[A-Za-z0-9]+$/.test(entry.name)) {
+              if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('Invalid artifact directory');
+              options.push(path.join(root, entry.name, 'release-artifacts'));
+            }
+          }
+          function safeDirectory(directory) {
+            let current = root;
+            for (const part of path.relative(root, directory).split('/').filter(Boolean)) {
+              current = path.join(current, part);
+              let item;
+              try { item = fs.lstatSync(current); } catch (error) {
+                if (error.code === 'ENOENT') return false;
+                throw error;
+              }
+              if (!item.isDirectory() || item.isSymbolicLink() || fs.realpathSync(current) !== current) {
+                throw new Error('Artifact path contains an invalid directory');
+              }
+            }
+            return true;
+          }
+          const matches = options.filter(dir => {
+            if (!safeDirectory(dir)) return false;
+            try {
+              const marker = fs.lstatSync(path.join(dir, 'source-commit.txt'));
+              if (!marker.isFile() || marker.isSymbolicLink() || marker.nlink !== 1) throw new Error('Invalid source marker');
+              return true;
+            } catch (error) {
+              if (error.code === 'ENOENT') return false;
+              throw error;
+            }
+          });
+          if (matches.length !== 1) throw new Error('Expected one candidate source marker');
+          const directory = matches[0];
+          for (const name of ['source-commit.txt', 'SHA256SUMS-macOS.txt', 'AITaskMonitor-macOS-0.3.20.dmg']) {
+            const file = path.join(directory, name);
+            const item = fs.lstatSync(file);
+            if (!item.isFile() || item.isSymbolicLink() || item.nlink !== 1 || fs.realpathSync(file) !== file) {
+              throw new Error('Artifact path contains an invalid file');
+            }
+          }
+          console.log(directory);
+          NODE
+          )"
           task_dmg="$task_candidate/AITaskMonitor-macOS-0.3.20.dmg"
-          test -f "$task_dmg" && test ! -L "$task_dmg"
-          test -f "$task_candidate/source-commit.txt" && test ! -L "$task_candidate/source-commit.txt"
+          test -f "$task_dmg"
+          test ! -L "$task_dmg"
+          test -f "$task_candidate/source-commit.txt"
+          test ! -L "$task_candidate/source-commit.txt"
           test "$(cat "$task_candidate/source-commit.txt")" = 84ca97bf7d10e69491502d246ebe0e3b74425570
-          test -f "$task_candidate/SHA256SUMS-macOS.txt" && test ! -L "$task_candidate/SHA256SUMS-macOS.txt"
+          test -f "$task_candidate/SHA256SUMS-macOS.txt"
+          test ! -L "$task_candidate/SHA256SUMS-macOS.txt"
           task_sha="$(/usr/bin/awk '$2 == "AITaskMonitor-macOS-0.3.20.dmg" { if (++n > 1) exit 2; print $1 } END { if (n != 1) exit 1 }' "$task_candidate/SHA256SUMS-macOS.txt")"
           [[ "$task_sha" =~ ^[0-9a-f]{64}$ ]]
           test "$(/usr/bin/shasum -a 256 "$task_dmg" | /usr/bin/awk '{print $1}')" = "$task_sha"
