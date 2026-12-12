@@ -7770,10 +7770,10 @@ if ($SnapshotFile) {
    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
    $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
    if([Math]::Abs($planScroll.VerticalOffset-$manualOffset) -gt 0.5){throw 'Restoring the agent count lost the scroll position.'}
-   $savedStatus=(Get-Item Function:script:Related-AgentStatus).ScriptBlock
+   $savedStatus=(Get-Item Function:Related-AgentStatus).ScriptBlock
    $statusWarningKey='codex:'+[string](Prop $allAgents[$allAgents.Count-1] 'Id' '')
    try {
-    Set-Item Function:script:Related-AgentStatus -Value {param($task) 'Fixture status'}
+    Set-Item Function:Related-AgentStatus -Value {param($task) 'Fixture status'}
     Render-CurrentTasks $script:lastTasks $script:lastAllTasks
     $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
     $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
@@ -7796,7 +7796,7 @@ if ($SnapshotFile) {
     if($planScroll.VerticalOffset -gt 0.5){throw 'A repeated warning with a status label overrode manual scrolling.'}
    } finally {
     [void]$script:diagnosticRuntime.LoopStates.Remove($statusWarningKey)
-    Set-Item Function:script:Related-AgentStatus -Value $savedStatus
+    Set-Item Function:Related-AgentStatus -Value $savedStatus
    }
    Render-CurrentTasks $script:lastTasks $script:lastAllTasks
    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
