@@ -1,7 +1,7 @@
 name: Synthetic macOS task race
 on:
   push:
-    branches: ['codex/macos-taskstore-8a3dd4-20261213']
+    branches: ['codex/macos-group-stability-5354f6-20261213']
     paths: ['.github/workflows/macos-activity-regression-20261212.yml', '.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
 permissions:
   contents: read
@@ -61,9 +61,9 @@ jobs:
           mkdir -p "$task_root/source" "$task_root/template" "$task_root/hooks" "$task_root/temp" "$task_root/npm-cache" "$task_root/swift-cache" "$task_root/swift-config" "$task_root/swift-security" "$task_root/clang-cache"
           : > "$task_root/npmrc"
           git -c credential.helper= -c core.hooksPath="$task_root/hooks" -c init.templateDir="$task_root/template" init --quiet "$task_root/source"
-          git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "8a3dd4fdbaf16b1c83e54bc889e521a42f33bb36"
+          git -C "$task_root/source" -c credential.helper= -c core.hooksPath="$task_root/hooks" fetch --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "5354f673571ffd14369940a78a58cc5b0541bb5d"
           git -C "$task_root/source" -c core.hooksPath="$task_root/hooks" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$task_root/source" rev-parse HEAD)" = "8a3dd4fdbaf16b1c83e54bc889e521a42f33bb36"
+          test "$(git -C "$task_root/source" rev-parse HEAD)" = "5354f673571ffd14369940a78a58cc5b0541bb5d"
           cat > "$task_stage/profile.sb" <<'PROFILE'
           (version 1)
           (allow default)
@@ -320,8 +320,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "8a3dd4fdbaf16b1c83e54bc889e521a42f33bb36"
-          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse 'HEAD^{tree}')" = "3f1640737c915d2cd3e2239641675fad6a2c9154"
+          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "5354f673571ffd14369940a78a58cc5b0541bb5d"
+          test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse 'HEAD^{tree}')" = "381bbf814b7b83d91f26c0e6d3494e392683c545"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
       - name: Build synthetic regression tests
@@ -347,7 +347,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for method in testChangedLongParentKeepsChildAndIndependentGroup testTaskStoreKeepsPreviouslyGroupedNeighborsWhenParentChangesAfterSnapshot; do
+          for method in testChangedLongParentKeepsChildAndIndependentGroup testTaskStoreKeepsPreviouslyGroupedNeighborsWhenParentChangesAfterSnapshot testUnchangedGroupBindingRejectsConflictingSnapshots; do
             log="$AITM_TEST_TASK_ROOT/codex-activity-$method.log"
             AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.CodexExecDiscoveryTests/$method" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
             if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo "The synthetic race test was skipped: $method" >&2; exit 1; fi
