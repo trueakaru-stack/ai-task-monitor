@@ -140,9 +140,12 @@ struct CodexTaskReader {
     private let appendFingerprints = CodexAppendFingerprintCache()
     private let afterDiscoveryForTests: (() -> Void)?
     private let beforeTerminalRecheckForTests: (() -> Void)?
+    private let beforeIndexedAttributesForTests: ((String) -> Void)?
+    private let afterIndexedMetadataForTests: ((String) -> Void)?
     private let afterIndexedAttributesForTests: ((String) -> Void)?
     private let afterSnapshotForTests: ((CodexTaskSnapshot) -> Void)?
     private let afterUnindexedTailForTests: ((String) -> Void)?
+    private let afterUnindexedRecordForTests: ((String) -> Void)?
     private let beforeUnindexedTerminalRecheckForTests: ((String) -> Void)?
     private let afterAgentProofSelectionForTests: (() -> Void)?
     private let beforeSubagentMetadataLoadForTests: ((String) -> Void)?
@@ -158,9 +161,12 @@ struct CodexTaskReader {
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
+         beforeIndexedAttributesForTests: ((String) -> Void)? = nil,
+         afterIndexedMetadataForTests: ((String) -> Void)? = nil,
          afterIndexedAttributesForTests: ((String) -> Void)? = nil,
          afterSnapshotForTests: ((CodexTaskSnapshot) -> Void)? = nil,
          afterUnindexedTailForTests: ((String) -> Void)? = nil,
+         afterUnindexedRecordForTests: ((String) -> Void)? = nil,
          beforeUnindexedTerminalRecheckForTests: ((String) -> Void)? = nil,
          afterAgentProofSelectionForTests: (() -> Void)? = nil,
          beforeSubagentMetadataLoadForTests: ((String) -> Void)? = nil,
@@ -175,9 +181,12 @@ struct CodexTaskReader {
          beforeStandaloneChildProofForTests: ((String) -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
+        self.beforeIndexedAttributesForTests = beforeIndexedAttributesForTests
+        self.afterIndexedMetadataForTests = afterIndexedMetadataForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
         self.afterSnapshotForTests = afterSnapshotForTests
         self.afterUnindexedTailForTests = afterUnindexedTailForTests
+        self.afterUnindexedRecordForTests = afterUnindexedRecordForTests
         self.beforeUnindexedTerminalRecheckForTests = beforeUnindexedTerminalRecheckForTests
         self.afterAgentProofSelectionForTests = afterAgentProofSelectionForTests
         self.beforeSubagentMetadataLoadForTests = beforeSubagentMetadataLoadForTests
@@ -254,6 +263,8 @@ struct CodexTaskReader {
         var visibleMetadataStamps: [String: CodexSubagentMetadataWorker.Stamp] = [:]
         var visibleAgentStamps: [String: AgentProofStamp] = [:]
         var continuityCandidates: [String: ContinuityCandidate] = [:]
+        var checkedLongFiles: [String: (file: URL, stamp: AgentProofStamp, turn: String,
+                                       anchor: LongTurnAnchor)] = [:]
         var candidateSubagentTitles: [String: CandidateSubagentTitle] = [:]
         var indexedEndings: [String: (file: URL, identity: TerminalFileIdentity, startKey: String, interrupted: Bool, toolEvents: [CodexToolEvent]?, activity: CodexTerminalActivity?)] = [:]
         result.isPartial = indexFailure != nil || discovered.isPartial || extra.isPartial || extraFiles.isPartial
@@ -266,9 +277,12 @@ struct CodexTaskReader {
         var recognizedUnindexedSource = false
         // The two source classes have separate budgets so one cannot starve
         // the other. Both loops rotate before applying their per-file quota.
-        var indexedLongTurnBudget = 8_388_608
-        var unindexedLongTurnBudget = 8_388_608
-        for sessionID in longTurnCache.ordered(Array(sessions.keys), group: 0) {
+        // Long-turn slices are verified by reading them twice. Account for
+        // both physical reads while keeping source classes independent.
+        var indexedLongTurnBudget = 16_777_216
+        var unindexedLongTurnBudget = 16_777_216
+        let indexedOrder = longTurnCache.ordered(Array(sessions.keys), group: 0)
+        for (position, sessionID) in indexedOrder.enumerated() {
             guard let session = sessions[sessionID] else { continue }
             let id = session.string("id")
             let title = session.string("thread_name")
@@ -280,15 +294,29 @@ struct CodexTaskReader {
                 result.isPartial = true
                 continue
             }
-            let attributes = try fileManager.attributesOfItem(atPath: file.path)
-            guard let modified = attributes[.modificationDate] as? Date else { throw CocoaError(.fileReadUnknown) }
-            guard let expectedStamp = CodexSubagentMetadataWorker.Stamp(attributes) else {
+            let shouldCheckAgentStamp = visibleAgentStamps.count < 2_048
+            let beforeAgentStamp = shouldCheckAgentStamp ? (try? agentProofStamp(file)) : nil
+            beforeIndexedAttributesForTests?(id)
+            guard let attributes = try? fileManager.attributesOfItem(atPath: file.path),
+                  let expectedStamp = CodexSubagentMetadataWorker.Stamp(attributes) else {
                 result.isPartial = true
                 continue
             }
+            afterIndexedMetadataForTests?(id)
             let expectedAgentStamp: AgentProofStamp?
-            if visibleAgentStamps.count < 2_048 { expectedAgentStamp = try? agentProofStamp(file) }
+            if shouldCheckAgentStamp { expectedAgentStamp = try? agentProofStamp(file) }
             else { expectedAgentStamp = nil }
+            if shouldCheckAgentStamp {
+                guard let beforeAgentStamp, let expectedAgentStamp,
+                      beforeAgentStamp == expectedAgentStamp,
+                      expectedAgentStamp.device == expectedStamp.device,
+                      expectedAgentStamp.inode == expectedStamp.inode,
+                      expectedAgentStamp.size == expectedStamp.size else {
+                    result.isPartial = true
+                    continue
+                }
+            }
+            let modified = expectedStamp.modified
             afterIndexedAttributesForTests?(id)
             if let recovered {
                 guard recovered.path == file.standardizedFileURL.path,
@@ -335,12 +363,19 @@ struct CodexTaskReader {
                 if let proof = expectedAgentStamp, proof.device == expectedStamp.device,
                    proof.inode == expectedStamp.inode, proof.size == size,
                    let digest = verifiedTitleHeaderDigest(file, id: id, expected: expectedStamp) {
+                    let remaining = max(1, indexedOrder.count - position)
+                    var allowance = min(indexedLongTurnBudget, max(1_048_576, indexedLongTurnBudget / remaining))
+                    let initialAllowance = allowance
                     longEvidence = try? readLongTurn(file, id: id, stamp: proof, headerDigest: digest, tail: tail,
-                                                     budget: &indexedLongTurnBudget)
+                                                     budget: &allowance)
+                    indexedLongTurnBudget -= initialAllowance - allowance
                 }
                 if let longEvidence {
                     state = longEvidence.state
                     historyKnown = true
+                    if let stamp = longEvidence.checkedStamp, let anchor = longEvidence.checkedAnchor {
+                        checkedLongFiles[id] = (file, stamp, state.turnID, anchor)
+                    }
                 } else {
                     // Do not promote an older cached state while the range is
                     // being checked or has just failed a rewrite check.
@@ -349,7 +384,9 @@ struct CodexTaskReader {
                 }
             }
             if state.sawStart { historyKnown = true }
-            try? lifecycleCache.store(for: file, attributes: attributes, state: state, scannedPrior: historyKnown)
+            if longEvidence == nil {
+                try? lifecycleCache.store(for: file, attributes: attributes, state: state, scannedPrior: historyKnown)
+            }
             if let fresh, (state.terminal || !state.running || state.turnID != fresh.turnID) {
                 result.isPartial = true
                 continue
@@ -525,11 +562,13 @@ struct CodexTaskReader {
                 updatedAt: hint.modified, isUnconfirmed: true, planConfirmed: false, titleIsFallback: !hasTitle
             ))
         }
-        for id in longTurnCache.ordered(Array(extra.ids), group: 1) {
+        let unindexedOrder = longTurnCache.ordered(Array(extra.ids), group: 1)
+        for (position, id) in unindexedOrder.enumerated() {
             let available = extraFiles.didHitLimit ? extra.fastFiles : extraFiles.files
             guard let file = available[id] else { continue }
             do {
                 guard let record = try readUnindexedSession(file, id: id) else { continue }
+                afterUnindexedRecordForTests?(id)
                 guard let attributes = try? fileManager.attributesOfItem(atPath: file.path),
                       let stamp = CodexSubagentMetadataWorker.Stamp(attributes),
                       stamp.device == record.device, stamp.inode == record.inode,
@@ -554,10 +593,17 @@ struct CodexTaskReader {
                     let proof = AgentProofStamp(device: record.device, inode: record.inode, size: record.size,
                         modifiedSeconds: record.modifiedSeconds, modifiedNanoseconds: record.modifiedNanoseconds,
                         changedSeconds: record.changedSeconds, changedNanoseconds: record.changedNanoseconds)
+                    let remaining = max(1, unindexedOrder.count - position)
+                    var allowance = min(unindexedLongTurnBudget, max(1_048_576, unindexedLongTurnBudget / remaining))
+                    let initialAllowance = allowance
                     longEvidence = try? readLongTurn(file, id: id, stamp: proof, headerDigest: record.headerDigest, tail: record.tail,
-                                                     budget: &unindexedLongTurnBudget)
+                                                     budget: &allowance)
+                    unindexedLongTurnBudget -= initialAllowance - allowance
                     guard let longEvidence else { result.isPartial = true; continue }
                     state = longEvidence.state
+                    if let stamp = longEvidence.checkedStamp, let anchor = longEvidence.checkedAnchor {
+                        checkedLongFiles[id] = (file, stamp, state.turnID, anchor)
+                    }
                 }
                 if state.sawStart, record.tail.utf8.last == 0x0a {
                     let proof = AgentProofStamp(device: record.device, inode: record.inode, size: record.size,
@@ -967,6 +1013,95 @@ struct CodexTaskReader {
         }
         result.tasks.sort { $0.updatedAt > $1.updatedAt }
         afterSnapshotForTests?(result)
+        // The rest of the snapshot can take long enough for a writer to append.
+        // Recheck a bounded suffix and the previously verified anchor rather
+        // than discarding a still-running task for every harmless token update.
+        // Rotate the budget so a busy file cannot indefinitely starve a neighbor.
+        var staleLongIDs = Set<String>()
+        var finalRecheckBudget = 8_388_608
+        let finalRecheckOrder = longTurnCache.ordered(Array(checkedLongFiles.keys), group: 2)
+        for id in finalRecheckOrder {
+            guard let checked = checkedLongFiles[id],
+                  let current = try? agentProofStamp(checked.file) else {
+                staleLongIDs.insert(id.lowercased())
+                continue
+            }
+            if current == checked.stamp { continue }
+            guard current.extends(checked.stamp), current.size > checked.stamp.size,
+                  finalRecheckBudget >= checked.anchor.count else {
+                staleLongIDs.insert(id.lowercased())
+                continue
+            }
+            var suffixBudget = min(262_144, finalRecheckBudget - checked.anchor.count)
+            let suffixAllowance = suffixBudget
+            guard let (end, activity, hasActivity) = try? checkedLongAppend(
+                checked.file, id: id, turn: checked.turn, after: checked.stamp, budget: &suffixBudget
+            ) else {
+                finalRecheckBudget -= suffixAllowance - suffixBudget
+                staleLongIDs.insert(id.lowercased())
+                continue
+            }
+            finalRecheckBudget -= suffixAllowance - suffixBudget
+            finalRecheckBudget -= checked.anchor.count
+            guard let anchor = try? readColdChunk(checked.file, expected: end,
+                    offset: checked.anchor.offset, maximumBytes: checked.anchor.count),
+                  anchor.count == checked.anchor.count,
+                  Data(SHA256.hash(data: anchor)) == checked.anchor.digest,
+                  let attributes = try? fileManager.attributesOfItem(atPath: checked.file.path),
+                  let visible = CodexSubagentMetadataWorker.Stamp(attributes),
+                  visible.device == end.device, visible.inode == end.inode, visible.size == end.size,
+                  verifiedTitleHeaderDigest(checked.file, id: id, expected: visible) == checked.anchor.headerDigest,
+                  (try? agentProofStamp(checked.file)) == end else {
+                staleLongIDs.insert(id.lowercased())
+                continue
+            }
+            if hasActivity, let index = result.tasks.firstIndex(where: { $0.id == id }) {
+                result.tasks[index].lastKnownActivity = activity
+            }
+        }
+        if !staleLongIDs.isEmpty {
+            var affectedProofIDs = staleLongIDs
+            var grew = true
+            while grew {
+                grew = false
+                for (child, parent) in result.subagentParents where affectedProofIDs.contains(parent.lowercased()) {
+                    if affectedProofIDs.insert(child.lowercased()).inserted { grew = true }
+                }
+                for (child, proof) in result.verifiedAgentIdentities {
+                    if let parent = proof.parentID, affectedProofIDs.contains(parent.lowercased()),
+                       affectedProofIDs.insert(child.lowercased()).inserted { grew = true }
+                }
+            }
+            result.tasks.removeAll { staleLongIDs.contains($0.id.lowercased()) }
+            result.terminalIDs = Set(result.terminalIDs.filter { !staleLongIDs.contains($0.lowercased()) })
+            result.interruptedIDs = Set(result.interruptedIDs.filter { !staleLongIDs.contains($0.lowercased()) })
+            result.terminalEvidence = result.terminalEvidence.filter { !staleLongIDs.contains($0.key.lowercased()) }
+            result.terminalActivities = result.terminalActivities.filter { !staleLongIDs.contains($0.key.lowercased()) }
+            result.toolEvents = result.toolEvents.filter { !staleLongIDs.contains($0.key.lowercased()) }
+            result.verifiedActivityFiles = result.verifiedActivityFiles.filter { !staleLongIDs.contains($0.key.lowercased()) }
+            result.subagentCandidates = Set(result.subagentCandidates.filter { !staleLongIDs.contains($0.lowercased()) })
+            result.subagentTitles = result.subagentTitles.filter { !staleLongIDs.contains($0.key.lowercased()) }
+            result.subagentParents = result.subagentParents.filter {
+                !affectedProofIDs.contains($0.key.lowercased()) && !affectedProofIDs.contains($0.value.lowercased())
+            }
+            result.confirmedSubagentRoots = Set(result.confirmedSubagentRoots.filter {
+                !affectedProofIDs.contains($0.lowercased())
+            })
+            result.verifiedAgentIdentities = result.verifiedAgentIdentities.filter {
+                !affectedProofIDs.contains($0.key.lowercased())
+            }
+            result.verifiedAppendProofs = result.verifiedAppendProofs.filter {
+                !affectedProofIDs.contains($0.key.lowercased())
+            }
+            result.selectedAgentProofIDs = Set(result.selectedAgentProofIDs.filter {
+                !affectedProofIDs.contains($0.lowercased())
+            })
+            result.selectedStandaloneChildProofIDs = Set(result.selectedStandaloneChildProofIDs.filter {
+                !affectedProofIDs.contains($0.lowercased())
+            })
+            result.isPartial = true
+            result.agentIdentityPartial = true
+        }
         return result
     }
 
@@ -1968,12 +2103,21 @@ struct CodexTaskReader {
         }
     }
 
+    private struct LongTurnAnchor {
+        let offset: UInt64
+        let count: Int
+        let digest: Data
+        let headerDigest: Data
+    }
+
     private struct LongTurnEvidence {
         let state: CodexLifecycleState
         let interrupted: Bool?
         let lastAvailableActivity: String?
         var appendedActivity: String?
         var appendedContainsActivity = false
+        var checkedStamp: AgentProofStamp? = nil
+        var checkedAnchor: LongTurnAnchor? = nil
     }
 
     /// Searches backward from the end and then verifies the selected chunks
@@ -2031,7 +2175,7 @@ struct CodexTaskReader {
         private let lock = NSLock()
         private var entries: [String: Entry] = [:]
         private var clock: UInt64 = 0
-        private var rotations = [0, 0]
+        private var rotations = [0, 0, 0]
 
         func ordered(_ ids: [String], group: Int) -> [String] {
             lock.lock(); defer { lock.unlock() }
@@ -2095,6 +2239,9 @@ struct CodexTaskReader {
         func advance(id: String, file: URL, stamp: AgentProofStamp, headerDigest: Data,
                      budget: inout Int, read: (UInt64, Int) throws -> Data) throws -> LongTurnEvidence? {
             lock.lock(); defer { lock.unlock() }
+            // Do not create or refresh an entry if no chunk can be read.
+            // Otherwise empty requests can evict progressing sessions.
+            guard budget >= 2 else { return nil }
             guard headerDigest.count == 32 else { entries.removeValue(forKey: id); return nil }
             var entry = entries[id]
             if let old = entry,
@@ -2182,7 +2329,9 @@ struct CodexTaskReader {
                     current.checkHash = SHA256()
                     current.checkDigest = digest(current.hash)
                 }
-                var checkAllowance = current.initialCheckComplete ? min(quota, 1_048_576) : quota
+                let pending = Int(min(UInt64(262_144), stamp.size - min(stamp.size, current.offset)))
+                let appendReserve = current.initialCheckComplete ? min(quota, pending) : 0
+                var checkAllowance = current.initialCheckComplete ? min(quota - appendReserve, 1_048_576) : quota
                 while current.checkOffset < current.checkLimit,
                       let part = try readPart(offset: current.checkOffset, limit: current.checkLimit, allowance: checkAllowance) {
                     current.checkHash.update(data: part)
@@ -2353,7 +2502,7 @@ struct CodexTaskReader {
                   let current = try? agentProofStamp(file) else { return false }
             return allowAppend ? current.extends(stamp) : current == stamp
         }
-        guard headerMatches() else { return nil }
+        guard headerMatches(allowAppend: true) else { return nil }
         // Unindexed tails are 256 KiB; use their inner portion so a UTF-8
         // character split at the tail's leading edge cannot alter the proof.
         let checkpointCount = Int(min(stamp.size, 131_072))
@@ -2364,13 +2513,17 @@ struct CodexTaskReader {
         // Reserve the two later checkpoint reads before the cache uses its quota.
         budget -= checkpointCount * 2
         let checkpointDigest = Data(SHA256.hash(data: checkpoint))
+        // Keep room to validate a small suffix that arrives during the scan.
+        let suffixReserve = min(262_144, budget / 8)
+        var cacheBudget = budget - suffixReserve
         let maybeEvidence = try longTurnCache.advance(id: id, file: file, stamp: stamp,
-            headerDigest: headerDigest, budget: &budget) { offset, count in
+            headerDigest: headerDigest, budget: &cacheBudget) { offset, count in
                 let part = try readColdChunk(file, expected: stamp, offset: offset, maximumBytes: count,
                                              allowConcurrentAppend: true)
                 afterLongChunkReadForTests?(id, part.count)
                 return part
             }
+        budget = cacheBudget + suffixReserve
         guard var evidence = maybeEvidence, headerMatches(allowAppend: true) else { return nil }
         let rechecked = try readColdChunk(file, expected: stamp, offset: checkpointOffset,
                                          maximumBytes: checkpointCount, allowConcurrentAppend: true)
@@ -2380,7 +2533,11 @@ struct CodexTaskReader {
               headerMatches(allowAppend: true), (try? agentProofStamp(file)) == end else { return nil }
         evidence.appendedActivity = suffixActivity
         evidence.appendedContainsActivity = hasActivity
+        evidence.checkedStamp = end
+        evidence.checkedAnchor = LongTurnAnchor(offset: checkpointOffset, count: checkpointCount,
+                                               digest: checkpointDigest, headerDigest: headerDigest)
         afterLongTurnProofForTests?(id)
+        guard (try? agentProofStamp(file)) == end else { return nil }
         return evidence
     }
 
