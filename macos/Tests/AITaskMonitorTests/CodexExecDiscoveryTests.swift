@@ -2152,6 +2152,150 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertEqual(task.displayedActivity, "Last: Synthetic detail")
     }
 
+    func testDisappearingIndexedFileDoesNotDiscardNeighbor() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try indexRows(root, [(first, "First"), (second, "Second")])
+        let missing = try rollout(root, fileID: first, source: "cli")
+        _ = try rollout(root, fileID: second, source: "cli")
+        var injected = false
+        var failure: Error?
+        let reader = CodexTaskReader(codexHome: root, beforeIndexedAttributesForTests: { id in
+            guard id == self.first, !injected else { return }
+            injected = true
+            do { try FileManager.default.removeItem(at: missing) } catch { failure = error }
+        })
+        defer { reader.waitForAmbiguousObservationForTests() }
+        let snapshot = try reader.readSnapshot()
+        XCTAssertTrue(injected)
+        XCTAssertNil(failure)
+        XCTAssertTrue(snapshot.isPartial)
+        XCTAssertFalse(snapshot.tasks.contains { $0.id == first })
+        XCTAssertTrue(snapshot.tasks.contains { $0.id == second })
+    }
+
+    func testChangedLongParentKeepsChildAndIndependentGroup() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let otherChild = "019127f4-35ae-7c73-9e72-a10123456781"
+        try indexRows(root, [(first, "Parent"), (second, "Independent")])
+        let parentFile = try rollout(root, fileID: first, source: "cli")
+        try appendLongTurnFiller(to: parentFile, lines: 80)
+        try append("agent_reasoning", to: parentFile)
+        _ = try rollout(root, fileID: second, source: "cli")
+        try subagentRollout(root, id: revision, parent: first)
+        try subagentRollout(root, id: otherChild, parent: second)
+
+        var armed = false
+        var sawParentProof = false
+        var injected = false
+        var failure: Error?
+        let reader = CodexTaskReader(codexHome: root, afterUnindexedRecordForTests: { id in
+            guard armed, sawParentProof, id == self.revision, !injected else { return }
+            injected = true
+            do { try self.append("task_complete", to: parentFile) } catch { failure = error }
+        }, afterLongTurnProofForTests: { id in
+            if id == self.first { sawParentProof = true }
+        })
+        defer { reader.waitForAmbiguousObservationForTests() }
+        var snapshot = try reader.readSnapshot()
+        for _ in 0..<48 {
+            if snapshot.verifiedAgentIdentities[first]?.isRoot == true,
+               snapshot.verifiedAgentIdentities[revision]?.parentID == first,
+               snapshot.verifiedAgentIdentities[second]?.isRoot == true,
+               snapshot.verifiedAgentIdentities[otherChild]?.parentID == second { break }
+            reader.waitForAmbiguousObservationForTests()
+            snapshot = try reader.readSnapshot(previouslyObserved: [first, second, revision, otherChild])
+        }
+        XCTAssertEqual(snapshot.verifiedAgentIdentities[revision]?.parentID, first)
+        XCTAssertEqual(snapshot.verifiedAgentIdentities[otherChild]?.parentID, second)
+        guard snapshot.verifiedAgentIdentities[revision]?.parentID == first,
+              snapshot.verifiedAgentIdentities[otherChild]?.parentID == second else { return }
+        sawParentProof = false
+        armed = true
+        let raced = try reader.readSnapshot(previouslyObserved: [first, second, revision, otherChild])
+        armed = false
+        XCTAssertTrue(injected)
+        XCTAssertNil(failure)
+        XCTAssertTrue(raced.isPartial)
+        XCTAssertFalse(raced.tasks.contains { $0.id == first })
+        XCTAssertFalse(raced.terminalIDs.contains(first))
+        XCTAssertNil(raced.subagentParents[revision])
+        XCTAssertNil(raced.verifiedAgentIdentities[revision])
+        XCTAssertTrue(raced.tasks.contains { $0.id == revision })
+        XCTAssertTrue(raced.tasks.contains { $0.id == second })
+        XCTAssertTrue(raced.tasks.contains { $0.id == otherChild })
+        XCTAssertEqual(raced.verifiedAgentIdentities[otherChild]?.parentID, second)
+        var retention = CodexAgentRetention()
+        let groups = retention.observe(tasks: raced.tasks, identities: raced.verifiedAgentIdentities)
+        let projection = CodexTaskGrouping.makeRetainedProjection(raced.tasks, groups: groups.groups,
+            titles: raced.subagentTitles, verifiedChildren: raced.verifiedAgentIdentities)
+        XCTAssertTrue(projection.tasks.contains { $0.id == revision })
+        XCTAssertTrue(projection.tasks.contains { $0.id == second })
+
+        var ended = false
+        for _ in 0..<48 {
+            reader.waitForAmbiguousObservationForTests()
+            let next = try reader.readSnapshot(previouslyObserved: [first, second, revision, otherChild])
+            XCTAssertTrue(next.tasks.contains { $0.id == second })
+            if next.terminalIDs.contains(first) { ended = true; break }
+        }
+        XCTAssertTrue(ended)
+    }
+
+    func testLongTurnBoundaryAfterProofDoesNotPublishOldTask() throws {
+        for scenario in ["terminal", "new-turn"] {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try indexRows(root, [(first, "First"), (second, "Independent")])
+            let file = try rollout(root, fileID: first, source: "cli")
+            try appendLongTurnFiller(to: file, lines: 80)
+            try append("agent_reasoning", to: file)
+            _ = try rollout(root, fileID: second, source: "cli")
+            var armed = false
+            var injected = false
+            var failure: Error?
+            let reader = CodexTaskReader(codexHome: root, afterLongTurnProofForTests: { id in
+                guard armed, id == self.first else { return }
+                armed = false
+                injected = true
+                do {
+                    try self.append("task_complete", to: file)
+                    if scenario == "new-turn" { try self.append("task_started", to: file, turn: "new-turn") }
+                } catch { failure = error }
+            })
+            defer { reader.waitForAmbiguousObservationForTests() }
+            var ready = false
+            for _ in 0..<32 {
+                let snapshot = try reader.readSnapshot(previouslyObserved: [first, second])
+                if snapshot.tasks.contains(where: { $0.id == first }) { ready = true; break }
+            }
+            XCTAssertTrue(ready, scenario)
+            guard ready else { continue }
+            armed = true
+            let raced = try reader.readSnapshot(previouslyObserved: [first, second])
+            XCTAssertTrue(injected, scenario)
+            XCTAssertNil(failure)
+            XCTAssertTrue(raced.isPartial)
+            XCTAssertFalse(raced.tasks.contains { $0.id == first && $0.startKey == "turn:fixture-turn" })
+            XCTAssertFalse(raced.terminalIDs.contains(first))
+            XCTAssertTrue(raced.tasks.contains { $0.id == second })
+
+            var recovered = false
+            for _ in 0..<32 {
+                let next = try reader.readSnapshot(previouslyObserved: [first, second])
+                XCTAssertTrue(next.tasks.contains { $0.id == second })
+                if scenario == "terminal" && next.terminalIDs.contains(first) { recovered = true; break }
+                if scenario == "new-turn" && next.tasks.contains(where: { $0.id == first && $0.startKey == "turn:new-turn" }) {
+                    XCTAssertFalse(next.terminalIDs.contains(first))
+                    recovered = true
+                    break
+                }
+            }
+            XCTAssertTrue(recovered, scenario)
+        }
+    }
+
     func testIndexedLongTurnKeepsActivityWhenAppendPrecedesProof() throws {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }
@@ -2190,9 +2334,14 @@ final class CodexExecDiscoveryTests: XCTestCase {
             armed = true
             for _ in 0..<5 {
                 let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
-                let task = try XCTUnwrap(snapshot.tasks.first { $0.id == first }, point)
-                XCTAssertEqual(task.startKey, "turn:fixture-turn", point)
-                XCTAssertEqual(task.displayedActivity, "Last: Synthetic detail", point)
+                if point == "between-stamps" {
+                    XCTAssertNil(snapshot.tasks.first { $0.id == first }, point)
+                    XCTAssertTrue(snapshot.isPartial, point)
+                } else {
+                    let task = try XCTUnwrap(snapshot.tasks.first { $0.id == first }, point)
+                    XCTAssertEqual(task.startKey, "turn:fixture-turn", point)
+                    XCTAssertEqual(task.displayedActivity, "Last: Synthetic detail", point)
+                }
             }
             armed = false
             XCTAssertEqual(appendCount, 5, point)
@@ -2233,9 +2382,8 @@ final class CodexExecDiscoveryTests: XCTestCase {
         armed = true
         for _ in 0..<5 {
             let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
-            let task = try XCTUnwrap(snapshot.tasks.first { $0.id == first })
-            XCTAssertEqual(task.startKey, "turn:fixture-turn")
-            XCTAssertEqual(task.displayedActivity, "Last: Synthetic detail")
+            XCTAssertNil(snapshot.tasks.first { $0.id == first })
+            XCTAssertTrue(snapshot.isPartial)
         }
         armed = false
         XCTAssertEqual(appendCount, 5)
