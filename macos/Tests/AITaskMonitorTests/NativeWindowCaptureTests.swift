@@ -395,4 +395,104 @@ final class NativeWindowCaptureTests: XCTestCase {
             }
         }
     }
+
+    @available(macOS 14.0, *)
+    @MainActor
+    func testCapturePausedSharedScrollerWhenScreenAccessIsAvailable() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["GITHUB_ACTIONS"] == "true", environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+              environment["RUNNER_OS"] == "macOS", environment["AITM_MACOS_TEST_SANDBOX"] == "1",
+              environment["AITM_SYNTHETIC_REQUIRED"] == "1" else {
+            throw XCTSkip("Native capture is restricted to the isolated hosted Mac runner")
+        }
+        let output = try claudeSyntheticDirectory(prefix: "aitm-paused-native-")
+        guard CGPreflightScreenCaptureAccess() else {
+            throw XCTSkip("Screen Recording permission is unavailable; no permission was requested")
+        }
+        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        AppLanguage.previewOverride = .ru
+        defer { AppLanguage.previewOverride = nil }
+        let names = ["Curie", "Averroes", "Noether", "Atlas", "Boreal", "Cedar",
+                     "Dirac", "Lovelace", "Turing", "Keller", "Sartre", "Mendel"]
+        let actions = ["Проверка источника событий", "Проверка загрузки данных", "Сравнение результатов",
+                       "Анализ обработки ошибок", "Проверка повторных запросов", "Проверка настроек",
+                       "Анализ журнала событий", "Проверка отображения", "Сверка состояний",
+                       "Проверка уведомлений", "Анализ доступности", "Подготовка итогов"]
+        let agents = names.enumerated().map { index, name in
+            CodexAgentDetail(id: "agent-\(index)", title: name, activity: actions[index],
+                             isActive: true, isUnconfirmed: false)
+        }
+        let stages = ["Изучить источник событий", "Проверить загрузку данных", "Проверить обработку событий",
+                      "Сравнить результаты", "Проверить обработку ошибок", "Проверить повторные запросы",
+                      "Проверить уведомления", "Подготовить отчёт", "Сохранить результаты"]
+        let task = MonitoredTask(id: "task-1", provider: .codex, title: "Проверка загрузки событий",
+            activity: "Проверяю обработку событий", isActive: true, progress: 33, progressKind: .exact,
+            steps: stages.enumerated().map { index, name in
+                TaskStep(id: "stage-\(index)", title: name, status: index < 3 ? .done : .pending)
+            }, updatedAt: .distantPast, codexAgentCount: agents.count, codexAgents: agents)
+        let second = MonitoredTask(id: "task-2", provider: .claude, title: "Обновить настройки уведомлений",
+            activity: "Проверяю работу уведомлений", isActive: true, progress: nil, progressKind: .none,
+            steps: [], updatedAt: .distantPast)
+        let store = TaskStore(codexReader: CodexTaskReader(codexHome: output.appendingPathComponent("missing-codex")),
+                              claudeReader: ClaudeTaskReader(eventFile: output.appendingPathComponent("missing-claude")),
+                              previewTasks: [task, second])
+        store.toggleCodexGroup(task.id)
+        let host = NSHostingView(rootView: RootView().environmentObject(store))
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 560, height: 700),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func findPlanScroll(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.verticalScroller is OverlayScrollerProbe.PlanScroller {
+                return scroll
+            }
+            return view.subviews.lazy.compactMap { findPlanScroll(in: $0) }.first
+        }
+        func capture(_ name: String) async throws {
+            let available = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard window.windowNumber > 0, let ownWindow = available.windows.first(where: {
+                $0.windowID == CGWindowID(window.windowNumber) &&
+                    $0.owningApplication?.processID == ProcessInfo.processInfo.processIdentifier
+            }) else { throw XCTSkip("The isolated runner did not expose this test process's own window") }
+            let filter = SCContentFilter(desktopIndependentWindow: ownWindow)
+            let configuration = SCStreamConfiguration()
+            let scale = window.screen?.backingScaleFactor ?? 1
+            configuration.width = max(1, Int(window.frame.width * scale))
+            configuration.height = max(1, Int(window.frame.height * scale))
+            configuration.showsCursor = false
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try codexAtomicFixtureWrite(png, to: output.appendingPathComponent(name))
+        }
+        for (label, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            window.appearance = NSAppearance(named: appearance)
+            try await Task.sleep(nanoseconds: 900_000_000)
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let scroll = try XCTUnwrap(findPlanScroll(in: host))
+            let document = try XCTUnwrap(scroll.documentView)
+            let bottom = document.bounds.height - scroll.contentView.bounds.height
+            XCTAssertGreaterThan(bottom, 1)
+            let scroller = try XCTUnwrap(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
+            for wantsBottom in [false, true] {
+                let y: CGFloat = document.isFlipped == wantsBottom ? bottom : 0
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                try await Task.sleep(nanoseconds: 400_000_000)
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                XCTAssertTrue(scroller.isEnabled)
+                XCTAssertLessThan(scroller.knobProportion, 1)
+                XCTAssertEqual(scroller.doubleValue, wantsBottom ? 1 : 0, accuracy: 0.01)
+                try await capture("paused-\(wantsBottom ? "bottom" : "top")-\(label).png")
+            }
+        }
+    }
 }
