@@ -7777,8 +7777,11 @@ if ($SnapshotFile) {
     Render-CurrentTasks $script:lastTasks $script:lastAllTasks
     $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
     $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+    $statusAgents=Find-CountPreviewElement $previewSurface 'related-agent-actions'
+    $statusLabels=@($statusAgents.Parent.Children|Where-Object {$_ -is [Windows.Controls.TextBlock] -and $_.Tag -ceq 'related-agent-status'})
     if([Math]::Abs($planScroll.VerticalOffset-$manualOffset) -gt 0.5 -or
-       [double]$planScroll.Tag.MinimumExtent -gt $planScroll.ExtentHeight+0.5 -or [bool]$planScroll.Tag.Pending){throw 'A status label prevented restoring the paused scroll position.'}
+       [double]$planScroll.Tag.MinimumExtent -gt $planScroll.ExtentHeight+0.5 -or [bool]$planScroll.Tag.Pending -or
+       $statusLabels.Count -ne 1 -or $planScroll.ExtentHeight -le ([double]$planScroll.Tag.MinimumExtent+1)){throw 'A status label prevented restoring the paused scroll position.'}
     if($null -eq $script:diagnosticRuntime){throw 'The status warning fixture is unavailable.'}
     $script:diagnosticRuntime.LoopStates[$statusWarningKey]=[PSCustomObject]@{Warning=$true;Dismissed=$false;Threshold=5;WindowMinutes=10;VerifiedSource=$false;WarningId='preview-status-warning'}
     Render-CurrentTasks $script:lastTasks $script:lastAllTasks
