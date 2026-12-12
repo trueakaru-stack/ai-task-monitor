@@ -477,6 +477,7 @@ final class CodexGroupingVisualTests: XCTestCase {
         let pausedDocument = try XCTUnwrap(pausedScroll.documentView)
         let pausedBottom = max(0, pausedDocument.bounds.height - pausedScroll.contentView.bounds.height)
         XCTAssertGreaterThan(pausedBottom, 1, "The expanded paused task must overflow its shared viewport")
+        print("AITM paused initial: document=\(pausedDocument.bounds.height) viewport=\(pausedScroll.contentView.bounds.height) offset=\(pausedScroll.contentView.bounds.origin.y) flipped=\(pausedDocument.isFlipped) bottom=\(pausedBottom)")
         let pausedTopY: CGFloat = pausedDocument.isFlipped ? 0 : pausedBottom
         let pausedBottomY: CGFloat = pausedDocument.isFlipped ? pausedBottom : 0
         pausedScroll.contentView.scroll(to: NSPoint(x: 0, y: pausedTopY))
@@ -505,10 +506,16 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertTrue(pausedScroller.isEnabled)
         XCTAssertLessThan(pausedScroller.knobProportion, 1)
 
+        let pausedBeforeRefresh = pausedScroll.contentView.bounds.origin.y
+        print("AITM paused before refresh: document=\(pausedDocument.bounds.height) viewport=\(pausedScroll.contentView.bounds.height) offset=\(pausedBeforeRefresh) requested=\(pausedBottomY) knob=\(pausedScroller.doubleValue)")
         store.testReplacePreviewTasks([paused])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         hosting.layoutSubtreeIfNeeded()
         let pausedRefreshed = try XCTUnwrap(scrollViews(in: hosting).first)
+        let refreshedPausedDocument = try XCTUnwrap(pausedRefreshed.documentView)
+        print("AITM paused after refresh: document=\(refreshedPausedDocument.bounds.height) viewport=\(pausedRefreshed.contentView.bounds.height) offset=\(pausedRefreshed.contentView.bounds.origin.y) sameView=\(pausedRefreshed === pausedScroll)")
+        XCTAssertEqual(pausedRefreshed.contentView.bounds.origin.y, pausedBeforeRefresh, accuracy: 1,
+                       "Refreshing a paused plan must preserve its observed scroll position")
         XCTAssertEqual(pausedRefreshed.contentView.bounds.origin.y, pausedBottomY, accuracy: 1,
                        "Refreshing a paused plan must preserve its scroll position")
         store.testReplacePreviewTasks([task])
