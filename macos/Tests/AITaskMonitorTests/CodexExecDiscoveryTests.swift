@@ -2111,6 +2111,47 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertEqual(result?.lastKnownActivity, "Synthetic detail")
     }
 
+    func testLongTurnKeepsVerifiedActivityWhenARecordArrivesDuringRead() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let observedSince = Date().addingTimeInterval(-5)
+        try index(root, id: first)
+        let file = try rollout(root, fileID: first, source: "cli")
+        try appendLongTurnFiller(to: file, lines: 80)
+        try append("agent_reasoning", to: file)
+
+        var armed = false
+        var appendError: Error?
+        let reader = CodexTaskReader(codexHome: root, afterLongChunkReadForTests: { id, _ in
+            guard id == self.first, armed else { return }
+            armed = false
+            do { try self.append("token_count", to: file) } catch { appendError = error }
+        })
+        defer { reader.waitForAmbiguousObservationForTests() }
+        var initial: MonitoredTask?
+        for _ in 0..<32 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+            if let task = snapshot.tasks.first(where: { $0.id == first }),
+               task.displayedActivity == "Last: Synthetic detail" {
+                initial = task
+                break
+            }
+        }
+        XCTAssertNotNil(initial, "The long-turn proof must be established before the append race")
+        guard initial != nil else { return }
+
+        armed = true
+        let raced = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+        XCTAssertFalse(armed, "The append must happen during the long-turn read")
+        XCTAssertNil(appendError)
+        let task = try XCTUnwrap(raced.tasks.first { $0.id == first },
+            "A benign append must not remove an already verified task")
+        XCTAssertEqual(task.startKey, "turn:fixture-turn")
+        XCTAssertEqual(task.displayedActivity, "Last: Synthetic detail")
+    }
+
     func testGrowingLongTurnMakesProgressAndUsesNewTurn() throws {
         let root = try makeRoot()
         let observedSince = Date().addingTimeInterval(-5)
