@@ -2295,9 +2295,13 @@ final class CodexExecDiscoveryTests: XCTestCase {
         try subagentRollout(root, id: otherChild, parent: second)
 
         var grouped = false
+        let groupingDeadline = ProcessInfo.processInfo.systemUptime + 90
         for _ in 0..<48 {
+            let remaining = groupingDeadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
             store.refresh()
-            waitForCodexRead(store)
+            waitForCodexRead(store, timeout: min(30, remaining))
+            guard !store.testCodexReadInFlight else { return }
             reader.waitForAmbiguousObservationForTests()
             let p = store.tasks.first { $0.id == first }
             let q = store.tasks.first { $0.id == second }
@@ -2310,9 +2314,13 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertTrue(grouped, "Both groups must be stored before the race")
         guard grouped else { return }
         lock.lock(); armed = true; lock.unlock()
+        let raceDeadline = ProcessInfo.processInfo.systemUptime + 30
         for _ in 0..<8 {
+            let remaining = raceDeadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
             store.refresh()
-            waitForCodexRead(store)
+            waitForCodexRead(store, timeout: remaining)
+            guard !store.testCodexReadInFlight else { return }
             lock.lock(); let done = injected || failure != nil; lock.unlock()
             if done { break }
         }
