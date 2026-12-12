@@ -58,6 +58,31 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 ## Скриншоты / Screenshots
 
+### Windows 0.2.21
+
+#### Русский / Russian
+
+| Развёрнуто / Expanded | Компактно / Compact |
+| --- | --- |
+| ![Windows 0.2.21, развёрнуто, светлая тема](screenshots/windows-0.2.21-ru-light-expanded.png) | ![Windows 0.2.21, компактно, светлая тема](screenshots/windows-0.2.21-ru-light-compact.png) |
+| ![Windows 0.2.21, развёрнуто, тёмная тема](screenshots/windows-0.2.21-ru-dark-expanded.png) | ![Windows 0.2.21, компактно, тёмная тема](screenshots/windows-0.2.21-ru-dark-compact.png) |
+
+#### English / Английский
+
+| Expanded / Развёрнуто | Compact / Компактно |
+| --- | --- |
+| ![Windows 0.2.21 expanded, light](screenshots/windows-0.2.21-en-light-expanded.png) | ![Windows 0.2.21 compact, light](screenshots/windows-0.2.21-en-light-compact.png) |
+| ![Windows 0.2.21 expanded, dark](screenshots/windows-0.2.21-en-dark-expanded.png) | ![Windows 0.2.21 compact, dark](screenshots/windows-0.2.21-en-dark-compact.png) |
+
+| Общая прокрутка этапов и помощников / Shared plan and assistant scrolling | |
+| --- | --- |
+| ![Windows, светлая тема](screenshots/windows-0.2.21-ru-light-paused.png) | ![Windows, тёмная тема](screenshots/windows-0.2.21-ru-dark-paused.png) |
+| ![Windows, shared scrolling, light](screenshots/windows-0.2.21-en-light-paused.png) | ![Windows, shared scrolling, dark](screenshots/windows-0.2.21-en-dark-paused.png) |
+
+Названия задач и действия приведены для примера. Изображения получены из WPF-превью приложения на Windows.
+
+Task titles and activities are examples. The images are WPF previews of the app on Windows.
+
 ### Windows 0.2.20
 
 #### Русский / Russian
