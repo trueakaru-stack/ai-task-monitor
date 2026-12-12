@@ -9,6 +9,7 @@ import ScreenCaptureKit
 @available(macOS 14.0, *)
 @main
 struct CaptureWindow {
+    @MainActor
     static func main() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
@@ -24,6 +25,8 @@ struct CaptureWindow {
         let temp = URL(fileURLWithPath: tempPath, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
         let root = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true).standardizedFileURL
         let expected = URL(fileURLWithPath: CommandLine.arguments[3]).standardizedFileURL.resolvingSymlinksInPath()
+        _ = NSApplication.shared
+        NSApplication.shared.setActivationPolicy(.prohibited)
         guard root == root.resolvingSymlinksInPath(), root.deletingLastPathComponent() == temp,
               root.lastPathComponent.hasPrefix("aitm-live-app."),
               expected.path.hasPrefix(root.path + "/"), CGPreflightScreenCaptureAccess() else {
