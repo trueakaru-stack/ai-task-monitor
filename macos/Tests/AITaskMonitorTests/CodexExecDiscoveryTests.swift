@@ -2152,6 +2152,161 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertEqual(task.displayedActivity, "Last: Synthetic detail")
     }
 
+    func testIndexedLongTurnKeepsActivityWhenAppendPrecedesProof() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        for point in ["between-stamps", "after-stamps"] {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let observedSince = Date().addingTimeInterval(-5)
+            try index(root, id: first)
+            let file = try rollout(root, fileID: first, source: "cli")
+            try appendLongTurnFiller(to: file, lines: 80)
+            try append("agent_reasoning", to: file)
+            var armed = false
+            var appendCount = 0
+            var appendError: Error?
+            let inject: (String) -> Void = { id in
+                guard armed, id == self.first else { return }
+                do {
+                    try self.append("token_count", to: file)
+                    appendCount += 1
+                } catch { appendError = error }
+            }
+            let reader = CodexTaskReader(codexHome: root,
+                afterIndexedMetadataForTests: point == "between-stamps" ? inject : nil,
+                afterIndexedAttributesForTests: point == "after-stamps" ? inject : nil)
+            defer { reader.waitForAmbiguousObservationForTests() }
+            var verified = false
+            for _ in 0..<32 {
+                let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+                if snapshot.tasks.first(where: { $0.id == first })?.displayedActivity == "Last: Synthetic detail" {
+                    verified = true
+                    break
+                }
+            }
+            XCTAssertTrue(verified, point)
+            guard verified else { continue }
+            armed = true
+            for _ in 0..<5 {
+                let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+                let task = try XCTUnwrap(snapshot.tasks.first { $0.id == first }, point)
+                XCTAssertEqual(task.startKey, "turn:fixture-turn", point)
+                XCTAssertEqual(task.displayedActivity, "Last: Synthetic detail", point)
+            }
+            armed = false
+            XCTAssertEqual(appendCount, 5, point)
+            XCTAssertNil(appendError)
+        }
+    }
+
+    func testUnindexedLongTurnKeepsActivityWhenAppendPrecedesProof() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let observedSince = Date().addingTimeInterval(-5)
+        let file = try rollout(root, fileID: first)
+        try appendLongTurnFiller(to: file, lines: 6)
+        try append("agent_reasoning", to: file)
+        var armed = false
+        var appendCount = 0
+        var appendError: Error?
+        let reader = CodexTaskReader(codexHome: root, afterUnindexedRecordForTests: { id in
+            guard armed, id == self.first else { return }
+            do {
+                try self.append("token_count", to: file)
+                appendCount += 1
+            } catch { appendError = error }
+        })
+        defer { reader.waitForAmbiguousObservationForTests() }
+        var verified = false
+        for _ in 0..<32 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+            if snapshot.tasks.first(where: { $0.id == first })?.displayedActivity == "Last: Synthetic detail" {
+                verified = true
+                break
+            }
+        }
+        XCTAssertTrue(verified)
+        guard verified else { return }
+        armed = true
+        for _ in 0..<5 {
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+            let task = try XCTUnwrap(snapshot.tasks.first { $0.id == first })
+            XCTAssertEqual(task.startKey, "turn:fixture-turn")
+            XCTAssertEqual(task.displayedActivity, "Last: Synthetic detail")
+        }
+        armed = false
+        XCTAssertEqual(appendCount, 5)
+        XCTAssertNil(appendError)
+    }
+
+    func testLongTurnBeforeProofRejectsBoundariesAndReplacement() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let cases = [("between-stamps", "terminal"), ("between-stamps", "replacement"),
+                     ("after-stamps", "new-turn"), ("after-stamps", "partial"),
+                     ("unindexed", "terminal"), ("unindexed", "new-turn"),
+                     ("unindexed", "partial"), ("unindexed", "replacement")]
+        for (point, scenario) in cases {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let observedSince = Date().addingTimeInterval(-5)
+            if point != "unindexed" { try index(root, id: first) }
+            let file = try rollout(root, fileID: first, source: point == "unindexed" ? "exec" : "cli")
+            try appendLongTurnFiller(to: file, lines: point == "unindexed" ? 6 : 80)
+            try append("agent_reasoning", to: file)
+            var armed = false
+            var mutationError: Error?
+            let inject: (String) -> Void = { id in
+                guard armed, id == self.first else { return }
+                armed = false
+                do {
+                    switch scenario {
+                    case "terminal":
+                        try self.append("task_complete", to: file)
+                    case "new-turn":
+                        try self.append("task_complete", to: file)
+                        try self.append("task_started", to: file, turn: "new-turn")
+                    case "partial":
+                        let handle = try FileHandle(forWritingTo: file)
+                        defer { try? handle.close() }
+                        try handle.seekToEnd()
+                        try handle.write(contentsOf: Data("{\"type\":\"event_msg\",\"payload\":".utf8))
+                    default:
+                        let parked = root.appendingPathComponent("parked-synthetic-rollout")
+                        try FileManager.default.moveItem(at: file, to: parked)
+                        _ = try self.rollout(root, fileID: self.first,
+                                             source: point == "unindexed" ? "exec" : "cli")
+                    }
+                } catch { mutationError = error }
+            }
+            let reader = CodexTaskReader(codexHome: root,
+                afterIndexedMetadataForTests: point == "between-stamps" ? inject : nil,
+                afterIndexedAttributesForTests: point == "after-stamps" ? inject : nil,
+                afterUnindexedRecordForTests: point == "unindexed" ? inject : nil)
+            defer { reader.waitForAmbiguousObservationForTests() }
+            var verified = false
+            for _ in 0..<32 {
+                let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+                if snapshot.tasks.first(where: { $0.id == first })?.displayedActivity == "Last: Synthetic detail" {
+                    verified = true
+                    break
+                }
+            }
+            XCTAssertTrue(verified, "\(point): \(scenario)")
+            guard verified else { continue }
+            armed = true
+            let snapshot = try reader.readSnapshot(observedSince: observedSince, previouslyObserved: [first])
+            XCTAssertFalse(armed, "\(point): \(scenario)")
+            XCTAssertNil(mutationError)
+            let visible = snapshot.tasks.first { $0.id == first }?.displayedActivity ?? ""
+            XCTAssertFalse(visible.contains("Synthetic detail"), "\(point): \(scenario)")
+            if scenario == "new-turn" { XCTAssertFalse(snapshot.terminalIDs.contains(first)) }
+        }
+    }
+
     func testLongTurnShowsSafeActivityAppendedDuringRead() throws {
         AppLanguage.previewOverride = .en
         defer { AppLanguage.previewOverride = nil }

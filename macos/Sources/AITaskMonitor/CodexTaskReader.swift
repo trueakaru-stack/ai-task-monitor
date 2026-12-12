@@ -140,9 +140,11 @@ struct CodexTaskReader {
     private let appendFingerprints = CodexAppendFingerprintCache()
     private let afterDiscoveryForTests: (() -> Void)?
     private let beforeTerminalRecheckForTests: (() -> Void)?
+    private let afterIndexedMetadataForTests: ((String) -> Void)?
     private let afterIndexedAttributesForTests: ((String) -> Void)?
     private let afterSnapshotForTests: ((CodexTaskSnapshot) -> Void)?
     private let afterUnindexedTailForTests: ((String) -> Void)?
+    private let afterUnindexedRecordForTests: ((String) -> Void)?
     private let beforeUnindexedTerminalRecheckForTests: ((String) -> Void)?
     private let afterAgentProofSelectionForTests: (() -> Void)?
     private let beforeSubagentMetadataLoadForTests: ((String) -> Void)?
@@ -158,9 +160,11 @@ struct CodexTaskReader {
 
     init(codexHome: URL? = nil, afterDiscoveryForTests: (() -> Void)? = nil,
          beforeTerminalRecheckForTests: (() -> Void)? = nil,
+         afterIndexedMetadataForTests: ((String) -> Void)? = nil,
          afterIndexedAttributesForTests: ((String) -> Void)? = nil,
          afterSnapshotForTests: ((CodexTaskSnapshot) -> Void)? = nil,
          afterUnindexedTailForTests: ((String) -> Void)? = nil,
+         afterUnindexedRecordForTests: ((String) -> Void)? = nil,
          beforeUnindexedTerminalRecheckForTests: ((String) -> Void)? = nil,
          afterAgentProofSelectionForTests: (() -> Void)? = nil,
          beforeSubagentMetadataLoadForTests: ((String) -> Void)? = nil,
@@ -175,9 +179,11 @@ struct CodexTaskReader {
          beforeStandaloneChildProofForTests: ((String) -> Void)? = nil) {
         self.afterDiscoveryForTests = afterDiscoveryForTests
         self.beforeTerminalRecheckForTests = beforeTerminalRecheckForTests
+        self.afterIndexedMetadataForTests = afterIndexedMetadataForTests
         self.afterIndexedAttributesForTests = afterIndexedAttributesForTests
         self.afterSnapshotForTests = afterSnapshotForTests
         self.afterUnindexedTailForTests = afterUnindexedTailForTests
+        self.afterUnindexedRecordForTests = afterUnindexedRecordForTests
         self.beforeUnindexedTerminalRecheckForTests = beforeUnindexedTerminalRecheckForTests
         self.afterAgentProofSelectionForTests = afterAgentProofSelectionForTests
         self.beforeSubagentMetadataLoadForTests = beforeSubagentMetadataLoadForTests
@@ -280,15 +286,38 @@ struct CodexTaskReader {
                 result.isPartial = true
                 continue
             }
-            let attributes = try fileManager.attributesOfItem(atPath: file.path)
-            guard let modified = attributes[.modificationDate] as? Date else { throw CocoaError(.fileReadUnknown) }
+            var attributes = try fileManager.attributesOfItem(atPath: file.path)
+            guard let initialStamp = CodexSubagentMetadataWorker.Stamp(attributes) else {
+                result.isPartial = true
+                continue
+            }
+            afterIndexedMetadataForTests?(id)
+            let expectedAgentStamp: AgentProofStamp?
+            if visibleAgentStamps.count < 2_048 { expectedAgentStamp = try? agentProofStamp(file) }
+            else { expectedAgentStamp = nil }
+            // For a long turn only, a later fstat may supply a consistent
+            // prefix. The long-turn path below must then validate its suffix.
+            var adoptedLongPrefix = false
+            if let proof = expectedAgentStamp, proof.device == initialStamp.device,
+               proof.inode == initialStamp.inode, initialStamp.size > 4_194_304,
+               proof.size > initialStamp.size {
+                let observed = Date(timeIntervalSince1970: Double(proof.modifiedSeconds) +
+                                    Double(proof.modifiedNanoseconds) / 1_000_000_000)
+                if observed >= initialStamp.modified {
+                    attributes[.size] = NSNumber(value: proof.size)
+                    attributes[.modificationDate] = observed
+                    adoptedLongPrefix = true
+                }
+            }
+            if let proof = expectedAgentStamp, proof.size != initialStamp.size && !adoptedLongPrefix {
+                result.isPartial = true
+                continue
+            }
             guard let expectedStamp = CodexSubagentMetadataWorker.Stamp(attributes) else {
                 result.isPartial = true
                 continue
             }
-            let expectedAgentStamp: AgentProofStamp?
-            if visibleAgentStamps.count < 2_048 { expectedAgentStamp = try? agentProofStamp(file) }
-            else { expectedAgentStamp = nil }
+            let modified = expectedStamp.modified
             afterIndexedAttributesForTests?(id)
             if let recovered {
                 guard recovered.path == file.standardizedFileURL.path,
@@ -331,7 +360,7 @@ struct CodexTaskReader {
             let currentSince = previouslyObserved.contains(id) ? nil : observedSince
             let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
             var longEvidence: LongTurnEvidence?
-            if !state.sawStart && size > UInt64(tailLimit) {
+            if (!state.sawStart || adoptedLongPrefix) && size > UInt64(tailLimit) {
                 if let proof = expectedAgentStamp, proof.device == expectedStamp.device,
                    proof.inode == expectedStamp.inode, proof.size == size,
                    let digest = verifiedTitleHeaderDigest(file, id: id, expected: expectedStamp) {
@@ -530,10 +559,29 @@ struct CodexTaskReader {
             guard let file = available[id] else { continue }
             do {
                 guard let record = try readUnindexedSession(file, id: id) else { continue }
-                guard let attributes = try? fileManager.attributesOfItem(atPath: file.path),
-                      let stamp = CodexSubagentMetadataWorker.Stamp(attributes),
-                      stamp.device == record.device, stamp.inode == record.inode,
-                      stamp.size == record.size, unindexedFileUnchanged(record, at: file) else {
+                afterUnindexedRecordForTests?(id)
+                guard var attributes = try? fileManager.attributesOfItem(atPath: file.path),
+                      let visible = CodexSubagentMetadataWorker.Stamp(attributes),
+                      visible.device == record.device, visible.inode == record.inode,
+                      let current = try? agentProofStamp(file) else {
+                    result.isPartial = true
+                    continue
+                }
+                let proof = AgentProofStamp(device: record.device, inode: record.inode, size: record.size,
+                    modifiedSeconds: record.modifiedSeconds, modifiedNanoseconds: record.modifiedNanoseconds,
+                    changedSeconds: record.changedSeconds, changedNanoseconds: record.changedNanoseconds)
+                let initialState = CodexLifecycleState.parse(record.tail, sessionID: id)
+                if current != proof {
+                    // Only a long-turn proof validates the suffix before it
+                    // publishes this older unindexed snapshot.
+                    guard record.truncated, !initialState.sawStart, current.extends(proof) else {
+                        result.isPartial = true
+                        continue
+                    }
+                }
+                attributes[.size] = NSNumber(value: record.size)
+                attributes[.modificationDate] = record.modified
+                guard let stamp = CodexSubagentMetadataWorker.Stamp(attributes) else {
                     result.isPartial = true
                     continue
                 }
@@ -546,7 +594,7 @@ struct CodexTaskReader {
                     case .unknown: result.isPartial = true; continue
                     }
                 }
-                var state = CodexLifecycleState.parse(record.tail, sessionID: id)
+                var state = initialState
                 var longEvidence: LongTurnEvidence?
                 // A bounded tail without its start cannot establish which turn a
                 // later event belongs to. Keep the existing card uncertain.
@@ -2353,7 +2401,7 @@ struct CodexTaskReader {
                   let current = try? agentProofStamp(file) else { return false }
             return allowAppend ? current.extends(stamp) : current == stamp
         }
-        guard headerMatches() else { return nil }
+        guard headerMatches(allowAppend: true) else { return nil }
         // Unindexed tails are 256 KiB; use their inner portion so a UTF-8
         // character split at the tail's leading edge cannot alter the proof.
         let checkpointCount = Int(min(stamp.size, 131_072))
