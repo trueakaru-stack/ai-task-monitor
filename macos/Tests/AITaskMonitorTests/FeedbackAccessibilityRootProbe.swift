@@ -44,7 +44,9 @@ final class FeedbackAccessibilityRootProbe: XCTestCase {
                 let role = item.accessibilityRole()?.rawValue ?? "<none>"
                 let itemLabel = item.accessibilityLabel() ?? item.accessibilityTitle() ?? "<none>"
                 print("Synthetic \(control) AX depth=\(depth) role=\(role) control=\(itemLabel == label) children=\(children.count)")
-                if itemLabel == label { found.append(item) }
+                // This isolated AppKit window has exactly one button; the
+                // window exposes its AX proxy rather than the raw NSButton.
+                if control == "AppKit" ? role == "AXButton" : itemLabel == label { found.append(item) }
                 for child in children { collect(child, depth: depth + 1) }
             }
             collect(NSApp as Any)
