@@ -96,10 +96,12 @@ $script:codexRecentEventObserver|Add-Member ScriptMethod LifecyclePrefix {param(
 }
 $script:fixtureLongProofEnabled=$false;$script:fixtureDeepParent='';$script:fixtureLongProofRequests=0;$script:fixtureRealLongRequests=0
 $script:codexRecentEventObserver|Add-Member ScriptMethod LongLifecycle {param($id,$path,$identity)
- if(-not $script:fixtureLongProofEnabled -or $id -cne $script:fixtureDeepParent){$script:fixtureRealLongRequests++;return $script:fixturePrefixObserver.LongLifecycle($id,$path,$identity)}
- $script:fixtureLongProofRequests++
- $file=Get-Item -LiteralPath $path
- return [PSCustomObject]@{Ready=$true;IdentityToken=$identity;TurnId='deep-turn';Lifecycle='task_complete';FileLength=$file.Length;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks;StartedUtcTicks=([DateTime]::UtcNow.AddMinutes(-5).Ticks)}
+ if($script:fixtureLongProofEnabled -and $id -ceq $script:fixtureDeepParent){$script:fixtureLongProofRequests++}
+ else{$script:fixtureRealLongRequests++}
+ return $script:fixturePrefixObserver.LongLifecycle($id,$path,$identity)
+}
+$script:codexRecentEventObserver|Add-Member ScriptMethod AdvanceLongSnapshot {param($id,$path,$identity,$proof)
+ return $script:fixturePrefixObserver.AdvanceLongSnapshot($id,$path,$identity,$proof)
 }
 $script:codexRootEvidenceReader=[PSCustomObject]@{}
 $script:codexRootEvidenceReader|Add-Member ScriptMethod Snapshot {param($id,$path,$identity) return [PSCustomObject]@{Complete=$true;RootsAgree=$true}}
@@ -150,12 +152,19 @@ try{
  $script:fixtureReferences[$deepChild]=[PSCustomObject]@{ParentThreadId=$deepParent;AgentNickname='Deep';IdentityToken=$deepChildIdentity;EdgeStatus='open'}
  $script:fixtureSessions+=@([PSCustomObject]@{id=$deepParent;thread_name='Synthetic deep parent';updated_at='old'},[PSCustomObject]@{id=$deepChild;thread_name='Synthetic deep child';updated_at='old'})
  $script:fixtureDeepParent=$deepParent;$script:fixtureLongProofEnabled=$true;$deepSettled=$false
- for($i=0;$i -lt 25;$i++){
+ $deepWatch=[Diagnostics.Stopwatch]::StartNew()
+ do{
   $deep=Source-Snapshot
   if(@($deep.Tasks|Where-Object {[string]$_.Id -in @($deepParent,$deepChild)}).Count -eq 0 -and
      @($deep.Tasks|Where-Object {[string]$_.Id -ceq $neighbor -and $_.Active}).Count -eq 1 -and
      $script:codexTerminated.ContainsKey($deepParent) -and $script:fixtureLongProofRequests -gt 0){$deepSettled=$true;break}
   Start-Sleep -Milliseconds 80
+ }while($deepWatch.ElapsedMilliseconds -lt 30000)
+ if($deepSettled){
+  $deepProof=$script:fixturePrefixObserver.LongLifecycle($deepParent,$deepPath,$deepIdentity)
+  Require ([bool]$deepProof.Ready -and [string]$deepProof.IdentityToken -ceq $deepIdentity -and
+   [string]$deepProof.Lifecycle -ceq 'task_complete' -and [string]$deepProof.TurnId -ceq 'deep-turn' -and
+   [bool]$script:fixturePrefixObserver.AdvanceLongSnapshot($deepParent,$deepPath,$deepIdentity,$deepProof).Ready) 'The completed parent lacked an observer-issued lifecycle proof.'
  }
  if(-not $deepSettled){if($coldFailure){$coldFailure+=' | '};$coldFailure+='A deeply completed parent was not resolved through background lifecycle evidence.'}
  $script:fixtureLongProofEnabled=$false
