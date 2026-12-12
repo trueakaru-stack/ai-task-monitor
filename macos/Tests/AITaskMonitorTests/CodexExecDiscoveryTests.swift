@@ -2243,6 +2243,79 @@ final class CodexExecDiscoveryTests: XCTestCase {
         XCTAssertTrue(ended)
     }
 
+    @MainActor
+    func testTaskStoreKeepsPreviouslyGroupedNeighborsWhenParentChangesAfterSnapshot() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let otherChild = "019127f4-35ae-7c73-9e72-a10123456781"
+        let parentFile = root.appendingPathComponent("sessions/2026/11/16").appendingPathComponent(rolloutName(first))
+        let lock = NSLock()
+        var armed = false
+        var injected = false
+        var failure: Error?
+        let reader = CodexTaskReader(codexHome: root, afterSnapshotForTests: { snapshot in
+            lock.lock()
+            let shouldInject = armed && snapshot.tasks.contains(where: { $0.id == self.first }) &&
+                snapshot.tasks.contains(where: { $0.id == self.revision })
+            if shouldInject { armed = false }
+            lock.unlock()
+            guard shouldInject else { return }
+            do {
+                let handle = try FileHandle(forWritingTo: parentFile)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: Data("{\"type\":\"event_msg\"".utf8))
+                lock.lock(); injected = true; lock.unlock()
+            } catch {
+                lock.lock(); failure = error; lock.unlock()
+            }
+        })
+        defer { reader.waitForAmbiguousObservationForTests() }
+        let store = TaskStore(codexReader: reader,
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("unused")),
+                              previewTasks: [])
+        Thread.sleep(forTimeInterval: 0.02)
+        try indexRows(root, [(first, "Parent"), (second, "Independent")])
+        _ = try rollout(root, fileID: first, source: "cli")
+        try appendLongTurnFiller(to: parentFile, lines: 80)
+        try append("agent_reasoning", to: parentFile)
+        _ = try rollout(root, fileID: second, source: "cli")
+        try subagentRollout(root, id: revision, parent: first)
+        try subagentRollout(root, id: otherChild, parent: second)
+
+        var grouped = false
+        for _ in 0..<48 {
+            store.refresh()
+            waitForCodexRead(store)
+            reader.waitForAmbiguousObservationForTests()
+            let p = store.tasks.first { $0.id == first }
+            let q = store.tasks.first { $0.id == second }
+            if p?.codexAgents?.contains(where: { $0.id == revision }) == true,
+               q?.codexAgents?.contains(where: { $0.id == otherChild }) == true {
+                grouped = true
+                break
+            }
+        }
+        XCTAssertTrue(grouped, "Both groups must be stored before the race")
+        guard grouped else { return }
+        lock.lock(); armed = true; lock.unlock()
+        for _ in 0..<8 {
+            store.refresh()
+            waitForCodexRead(store)
+            lock.lock(); let done = injected || failure != nil; lock.unlock()
+            if done { break }
+        }
+        lock.lock(); let didInject = injected; let mutationFailure = failure; lock.unlock()
+        XCTAssertTrue(didInject)
+        XCTAssertNil(mutationFailure)
+        let p = try XCTUnwrap(store.tasks.first { $0.id == first })
+        let q = try XCTUnwrap(store.tasks.first { $0.id == second })
+        XCTAssertTrue(p.codexAgents?.contains(where: { $0.id == revision }) == true)
+        XCTAssertTrue(q.codexAgents?.contains(where: { $0.id == otherChild }) == true)
+        XCTAssertFalse(store.tasks.contains { $0.id == revision || $0.id == otherChild })
+        XCTAssertFalse(store.compactTasks.contains { $0.id == revision || $0.id == otherChild })
+    }
+
     func testLongTurnBoundaryAfterProofDoesNotPublishOldTask() throws {
         for scenario in ["terminal", "new-turn"] {
             let root = try makeRoot()
@@ -2293,6 +2366,129 @@ final class CodexExecDiscoveryTests: XCTestCase {
                 }
             }
             XCTAssertTrue(recovered, scenario)
+        }
+    }
+
+    func testLongTurnSurvivesBenignAppendsAfterSnapshot() throws {
+        AppLanguage.previewOverride = .en
+        defer { AppLanguage.previewOverride = nil }
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try indexRows(root, [(first, "First"), (second, "Independent")])
+        let file = try rollout(root, fileID: first, source: "cli")
+        try appendLongTurnFiller(to: file, lines: 80)
+        try append("agent_reasoning", to: file)
+        _ = try rollout(root, fileID: second, source: "cli")
+        var armed = false
+        var count = 0
+        var failure: Error?
+        let reader = CodexTaskReader(codexHome: root, afterSnapshotForTests: { snapshot in
+            guard armed, snapshot.tasks.contains(where: { $0.id == self.first }) else { return }
+            do {
+                if count == 2 {
+                    let row: [String: Any] = ["type": "event_msg", "payload": ["type": "agent_reasoning",
+                        "turn_id": "fixture-turn", "text": "**Fresh synthetic activity**\nPRIVATE_SYNTHETIC_REASONING"]]
+                    var data = try JSONSerialization.data(withJSONObject: row)
+                    data.append(0x0a)
+                    let handle = try FileHandle(forWritingTo: file)
+                    defer { try? handle.close() }
+                    try handle.seekToEnd()
+                    try handle.write(contentsOf: data)
+                } else {
+                    try self.append("token_count", to: file)
+                }
+                count += 1
+            } catch { failure = error }
+        })
+        defer { reader.waitForAmbiguousObservationForTests() }
+        var ready = false
+        for _ in 0..<32 {
+            let snapshot = try reader.readSnapshot(previouslyObserved: [first, second])
+            if snapshot.tasks.first(where: { $0.id == first })?.displayedActivity == "Last: Synthetic detail" {
+                ready = true
+                break
+            }
+        }
+        XCTAssertTrue(ready)
+        guard ready else { return }
+        armed = true
+        for round in 0..<5 {
+            let snapshot = try reader.readSnapshot(previouslyObserved: [first, second])
+            let task = try XCTUnwrap(snapshot.tasks.first { $0.id == first })
+            XCTAssertEqual(task.startKey, "turn:fixture-turn")
+            XCTAssertEqual(task.displayedActivity, round < 2 ? "Last: Synthetic detail" : "Last: Fresh synthetic activity")
+            XCTAssertFalse(task.displayedActivity.contains("PRIVATE_SYNTHETIC_REASONING"))
+            XCTAssertTrue(snapshot.tasks.contains { $0.id == second })
+            XCTAssertFalse(snapshot.terminalIDs.contains(first))
+        }
+        armed = false
+        XCTAssertEqual(count, 5)
+        XCTAssertNil(failure)
+        let next = try reader.readSnapshot(previouslyObserved: [first, second])
+        XCTAssertEqual(next.tasks.first { $0.id == first }?.displayedActivity, "Last: Fresh synthetic activity")
+        XCTAssertTrue(next.tasks.contains { $0.id == second })
+    }
+
+    func testLongTurnRejectsUnsafeAppendsAfterSnapshot() throws {
+        for scenario in ["terminal", "new-turn", "partial", "replacement", "wrong-turn", "rewrite-anchor"] {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            try indexRows(root, [(first, "First"), (second, "Independent")])
+            let file = try rollout(root, fileID: first, source: "cli")
+            try appendLongTurnFiller(to: file, lines: 80)
+            try append("agent_reasoning", to: file)
+            _ = try rollout(root, fileID: second, source: "cli")
+            var armed = false
+            var injected = false
+            var failure: Error?
+            let reader = CodexTaskReader(codexHome: root, afterSnapshotForTests: { snapshot in
+                guard armed, snapshot.tasks.contains(where: { $0.id == self.first }) else { return }
+                armed = false
+                injected = true
+                do {
+                    switch scenario {
+                    case "terminal":
+                        try self.append("task_complete", to: file)
+                    case "new-turn":
+                        try self.append("task_complete", to: file)
+                        try self.append("task_started", to: file, turn: "new-turn")
+                    case "partial":
+                        let handle = try FileHandle(forWritingTo: file)
+                        defer { try? handle.close() }
+                        try handle.seekToEnd()
+                        try handle.write(contentsOf: Data("{\"type\":\"event_msg\"".utf8))
+                    case "replacement":
+                        let parked = root.appendingPathComponent("parked-synthetic-rollout")
+                        try FileManager.default.moveItem(at: file, to: parked)
+                        _ = try self.rollout(root, fileID: self.first, source: "cli")
+                    case "wrong-turn":
+                        try self.append("agent_reasoning", to: file, turn: "other-turn")
+                    default:
+                        let size = try XCTUnwrap((FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.uint64Value)
+                        let handle = try FileHandle(forWritingTo: file)
+                        try handle.seek(toOffset: size - 2)
+                        try handle.write(contentsOf: Data([0x20]))
+                        try handle.close()
+                        try self.append("token_count", to: file)
+                    }
+                } catch { failure = error }
+            })
+            defer { reader.waitForAmbiguousObservationForTests() }
+            var ready = false
+            for _ in 0..<32 {
+                let snapshot = try reader.readSnapshot(previouslyObserved: [first, second])
+                if snapshot.tasks.contains(where: { $0.id == first }) { ready = true; break }
+            }
+            XCTAssertTrue(ready, scenario)
+            guard ready else { continue }
+            armed = true
+            let raced = try reader.readSnapshot(previouslyObserved: [first, second])
+            XCTAssertTrue(injected, scenario)
+            XCTAssertNil(failure)
+            XCTAssertTrue(raced.isPartial, scenario)
+            XCTAssertFalse(raced.tasks.contains { $0.id == first }, scenario)
+            XCTAssertFalse(raced.terminalIDs.contains(first), scenario)
+            XCTAssertTrue(raced.tasks.contains { $0.id == second }, scenario)
         }
     }
 
