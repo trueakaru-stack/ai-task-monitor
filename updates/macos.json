@@ -1,13 +1,13 @@
 [
   {
-    "tag_name": "v0.3.19",
+    "tag_name": "v0.3.20",
     "draft": false,
     "prerelease": false,
     "assets": [
       {
-        "name": "AITaskMonitor-macOS-0.3.19.dmg",
-        "browser_download_url": "https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.3.19/AITaskMonitor-macOS-0.3.19.dmg",
-        "digest": "sha256:d4e1f0c5d538903ddb1c853a37c2b5befe3bcf1dbf8c03633013631bb6b8c7b5"
+        "name": "AITaskMonitor-macOS-0.3.20.dmg",
+        "browser_download_url": "https://github.com/trueakaru-stack/ai-task-monitor/releases/download/v0.3.20/AITaskMonitor-macOS-0.3.20.dmg",
+        "digest": "sha256:b9e10fedc265bf230a10838b5b7a6ea37d9e633bbfec5f3e18e7cca64e5b7d7e"
       }
     ]
   }
