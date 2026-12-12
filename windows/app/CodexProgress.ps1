@@ -49,6 +49,7 @@
  [switch]$PreviewRelatedAgents,
  [ValidateRange(0,24)][int]$PreviewRelatedAgentCount = 3,
  [switch]$PreviewAgentCountUiTest,
+ [switch]$PreviewSharedScrollUiTest,
  [ValidateRange(-1,23)][int]$PreviewAgentCountWarningIndex = -1,
  [switch]$PreviewRelatedAgentsUiTest,
  [switch]$PreviewRelatedAgentsExpanded,
@@ -183,6 +184,7 @@ if($PreviewRootLastActivity -and ($PreviewActiveTasks -lt 1 -or -not $PreviewOff
 if(($PreviewPlanLongSteps -or $PreviewPlanStepUiTest -or $PreviewPlanScrollBottom -or $PreviewPlanScrollTop) -and (-not $PreviewRelatedAgents -or $CompactMode -or -not $PreviewOffscreen -or -not $SnapshotFile)){throw 'Plan step previews require an isolated expanded synthetic task.'}
 if(($PreviewPlanScrollBottom -and $PreviewPlanScrollTop) -or (($PreviewPlanScrollBottom -or $PreviewPlanScrollTop) -and -not $PreviewRelatedAgentsExpanded)){throw 'The plan scroll preview requires one position and an expanded agent list.'}
 if($PreviewPlanNoActiveStep -and -not $PreviewPlanLongSteps){throw 'The no-active-step preview requires synthetic plan steps.'}
+if($PreviewSharedScrollUiTest -and (-not $PreviewAgentCountUiTest -or -not $PreviewPlanNoActiveStep -or -not $PreviewRelatedAgentsExpanded -or $PreviewRelatedAgentCount -lt 6 -or $CompactMode)){throw 'Shared-scroll checks require a hosted expanded plan with multiple agents and no active step.'}
 if($PreviewSourceWorker){
  if(-not $PreviewOffscreen -or -not $SnapshotFile -or -not $PreferencesFile -or -not $DiagnosticDirectory -or -not $ClaudeEventFile -or -not $PreviewSourceFixtureRoot -or $PreviewActiveTasks -lt 1){throw 'A source worker preview requires isolated synthetic files.'}
  $fixtureRoot=[IO.Path]::GetFullPath($PreviewSourceFixtureRoot).TrimEnd('\')
@@ -5143,7 +5145,11 @@ function Restore-PendingTaskScroll($view) {
     $view.ExtentHeight+0.5 -lt [double](Prop $state 'MinimumExtent' 0)){return}
  $offset=[double]$state.Offset
  if([string](Prop $state 'Kind' '') -eq 'plan' -and -not [bool](Prop $state 'Restored' $false) -and [int](Prop $state 'WarningIndex' -1) -ge 0){
-  $offset=([double]$state.ActiveIndex*22)+[Math]::Max(0,(([int]$state.WarningIndex+2)*22)-$view.ViewportHeight)
+  if([bool](Prop $state 'AgentPrefix' $false)){
+   $offset=[Math]::Max(0,5+(([int]$state.WarningIndex+1)*22)-$view.ViewportHeight)
+  }else{
+   $offset=([double]$state.ActiveIndex*22)+[Math]::Max(0,(([int]$state.WarningIndex+2)*22)-$view.ViewportHeight)
+  }
  }
  $state.Offset=[Math]::Max(0,[Math]::Min($offset,$view.ScrollableHeight))
  if([Math]::Abs($view.VerticalOffset-[double]$state.Offset) -le 0.5){$state.Pending=$false;return}
@@ -5157,9 +5163,16 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
   $empty.Margin=New-Object Windows.Thickness(0,11,0,0); $container.Children.Add($empty)|Out-Null
   return
  }
- $scroll = New-Object Windows.Controls.ScrollViewer; $scroll.Height=110; $scroll.Margin=New-Object Windows.Thickness(0,11,0,0); $scroll.VerticalScrollBarVisibility='Auto'; $scroll.HorizontalScrollBarVisibility="Disabled"
+ $agentsAtTitle=$null -ne $task -and -not (Related-AgentCountAtStep $task)
+ $agentPrefix=$agentsAtTitle -and $script:relatedAgentsExpanded.ContainsKey([string](Prop $task 'Id' '')) -and @(Prop $task 'RelatedAgents' @()).Count -gt 0
+ $scroll = New-Object Windows.Controls.ScrollViewer; $scroll.Height=110+$(if($agentsAtTitle){Related-ContentHeight $task}else{0}); $scroll.Margin=New-Object Windows.Thickness(0,11,0,0); $scroll.VerticalScrollBarVisibility='Auto'; $scroll.HorizontalScrollBarVisibility="Disabled"
  [Windows.Automation.AutomationProperties]::SetAutomationId($scroll,'plan-steps-scroll')
  $rail = New-Object Windows.Controls.StackPanel
+ if($agentsAtTitle){
+  $agentDetails=New-Object Windows.Controls.StackPanel;$agentDetails.Margin=New-Object Windows.Thickness(($script:planMarkerColumnWidth+$script:planTextInset),5,0,0)
+  Add-RelatedAgentContent $agentDetails $task $false $true
+  if($agentDetails.Children.Count -gt 0){$rail.Children.Add($agentDetails)|Out-Null}
+ }
  $activeIndex=-1; $pendingIndex=-1; $stepIndex=0
  foreach ($step in $all) {
   $row=New-Object Windows.Controls.Grid; $row.Height=22
@@ -5198,7 +5211,7 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
   $stepIndex++
  }
  $focusIndex=if($activeIndex -ge 0){$activeIndex}elseif($pendingIndex -ge 0){$pendingIndex}else{[Math]::Max(0,$all.Count-2)}
-  $focusOffset=[double]($focusIndex*22);$baseOffset=$focusOffset;$warningIndex=-1;$restored=$false;$warnings=@()
+  $focusOffset=if($agentPrefix){[double]0}else{[double]($focusIndex*22)};$baseOffset=$focusOffset;$warningIndex=-1;$restored=$false;$warnings=@()
   $taskId=if($null -ne $task){[string](Prop $task 'Id' '')}else{''}
   $startKey=if($null -ne $task){[string](Prop $task 'StartKey' '')}else{''}
   $provider=if($null -ne $task){[string](Prop $task 'Provider' '')}else{''}
@@ -5206,9 +5219,10 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
   $sourceIdentity=if($null -ne $task){[string](Prop $task 'ActivityIdentity' '')}else{''}
   $expanded=$taskId -and $script:relatedAgentsExpanded.ContainsKey($taskId)
   $minimumExtent=[double]($all.Count*22)
-  if($activeIndex -ge 0 -and -not $hidePlanState -and $null -ne $task -and
-     (Related-AgentCountAtStep $task) -and $expanded){
+  if($agentPrefix -or ($activeIndex -ge 0 -and -not $hidePlanState -and $null -ne $task -and
+     (Related-AgentCountAtStep $task) -and $expanded)){
    $minimumExtent+=[double](@(Prop $task 'RelatedAgents' @()).Count*22)
+   if($agentPrefix){$minimumExtent+=10}
    $warnings=@(Related-LoopWarnings $task)
    if($warnings.Count -gt 0){$warningIndex=[int]$warnings[0].Index}
   }
@@ -5233,8 +5247,8 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
       [string]$previous.SourceIdentity -ceq $sourceIdentity){
     $previousAutoPending=[bool]$previous.Pending -and [bool]$previous.AutoFocus
     $baseOffset=if($previousAutoPending){[double]$previous.BaseOffset}else{[double]$previous.Offset}
-    $canRestore=$sameViewport -and [int]$previous.ActiveIndex -eq $activeIndex -and [string]$previous.PlanKey -ceq $planKey -and [bool]$previous.Expanded -eq [bool]$expanded
-    if(-not $canRestore){$baseOffset=[double]($focusIndex*22)}
+    $canRestore=$sameViewport -and [int]$previous.ActiveIndex -eq $activeIndex -and [string]$previous.PlanKey -ceq $planKey -and [bool]$previous.Expanded -eq [bool]$expanded -and [bool](Prop $previous 'AgentPrefix' $false) -eq [bool]$agentPrefix
+    if(-not $canRestore){$baseOffset=if($agentPrefix){[double]0}else{[double]($focusIndex*22)}}
     if($newWarnings.Count -eq 0 -and $canRestore){
      $focusOffset=$baseOffset;$restored=$true
      if($previousAutoPending){
@@ -5244,9 +5258,11 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
     }
     }
   }
-  if(-not $restored -and $warningIndex -ge 0){$focusOffset=[double]($focusIndex*22)+[Math]::Max(0,(($warningIndex+2)*22)-$scroll.Height)}
+  if(-not $restored -and $warningIndex -ge 0){
+   $focusOffset=if($agentPrefix){[Math]::Max(0,5+(($warningIndex+1)*22)-$scroll.Height)}else{[double]($focusIndex*22)+[Math]::Max(0,(($warningIndex+2)*22)-$scroll.Height)}
+  }
   $focusWarningKey=if($warningIndex -ge 0){[string](@($warnings | Where-Object {[int]$_.Index -eq $warningIndex})[0].Key)}else{''}
-  $scroll.Tag=[PSCustomObject]@{Kind='plan';TaskId=$taskId;StartKey=$startKey;Provider=$provider;SourcePath=$sourcePath;SourceIdentity=$sourceIdentity;ActiveIndex=$activeIndex;PlanKey=$planKey;WarningKeys=$warningKeys;FocusWarningKey=$focusWarningKey;WarningIndex=$warningIndex;Expanded=[bool]$expanded;Offset=$focusOffset;BaseOffset=$baseOffset;AutoFocus=(-not $restored -and $warningIndex -ge 0);MinimumExtent=$minimumExtent;Restored=$restored;Loaded=$false;Pending=$true}
+  $scroll.Tag=[PSCustomObject]@{Kind='plan';TaskId=$taskId;StartKey=$startKey;Provider=$provider;SourcePath=$sourcePath;SourceIdentity=$sourceIdentity;ActiveIndex=$activeIndex;AgentPrefix=[bool]$agentPrefix;PlanKey=$planKey;WarningKeys=$warningKeys;FocusWarningKey=$focusWarningKey;WarningIndex=$warningIndex;Expanded=[bool]$expanded;Offset=$focusOffset;BaseOffset=$baseOffset;AutoFocus=(-not $restored -and $warningIndex -ge 0);MinimumExtent=$minimumExtent;Restored=$restored;Loaded=$false;Pending=$true}
   if($taskId){
    if($null -eq (Get-Variable -Scope Script -Name planScrollViewers -ErrorAction SilentlyContinue)){$script:planScrollViewers=[Collections.Hashtable]::new([StringComparer]::Ordinal)}
    $script:planScrollViewers[$taskId]=$scroll
@@ -5543,7 +5559,7 @@ function Add-Card($task) {
  $progressLabel=Progress-Label $task
  $percent=Text $progressLabel 16 $script:palette.Primary "SemiBold"; $percent.Height=22; $percent.VerticalAlignment="Top"; if($task.ProgressKind -eq "approximate"){$percent.ToolTip=Tr "Приблизительная оценка"}; [Windows.Controls.Grid]::SetColumn($percent,1)
  $header.Children.Add($titleStack)|Out-Null; $header.Children.Add($percent)|Out-Null; $stack.Children.Add($header)|Out-Null
- if(-not (Related-AgentCountAtStep $task)){
+ if($stepCount -eq 0 -and -not (Related-AgentCountAtStep $task)){
   $relatedDetails=New-Object Windows.Controls.StackPanel;$relatedDetails.Margin=New-Object Windows.Thickness(($script:planMarkerColumnWidth+$script:planTextInset),0,0,0)
   Add-RelatedAgentContent $relatedDetails $task
   if($relatedDetails.Children.Count -gt 0){$stack.Children.Add($relatedDetails)|Out-Null}
@@ -6373,7 +6389,7 @@ function Render-CurrentTasks($tasks,$allTasks) {
    $view=$entry.Value;$state=$view.Tag
    if($null -eq $state -or $null -eq $state.PSObject.Properties['StartKey']){continue}
    $offset=if([bool]$state.Loaded -and -not [bool]$state.Pending){[double]$view.VerticalOffset}else{[double]$state.Offset}
-   $previousScrolls[[string]$entry.Key]=[PSCustomObject]@{StartKey=[string]$state.StartKey;Provider=[string]$state.Provider;SourcePath=[string]$state.SourcePath;SourceIdentity=[string]$state.SourceIdentity;ActiveIndex=[int]$state.ActiveIndex;PlanKey=[string]$state.PlanKey;WarningKeys=[string[]]@($state.WarningKeys);FocusWarningKey=[string]$state.FocusWarningKey;WarningIndex=[int]$state.WarningIndex;Expanded=[bool]$state.Expanded;Offset=$offset;BaseOffset=[double]$state.BaseOffset;AutoFocus=[bool]$state.AutoFocus;Pending=[bool]$state.Pending;Restored=[bool]$state.Restored}
+   $previousScrolls[[string]$entry.Key]=[PSCustomObject]@{StartKey=[string]$state.StartKey;Provider=[string]$state.Provider;SourcePath=[string]$state.SourcePath;SourceIdentity=[string]$state.SourceIdentity;ActiveIndex=[int]$state.ActiveIndex;AgentPrefix=[bool](Prop $state 'AgentPrefix' $false);PlanKey=[string]$state.PlanKey;WarningKeys=[string[]]@($state.WarningKeys);FocusWarningKey=[string]$state.FocusWarningKey;WarningIndex=[int]$state.WarningIndex;Expanded=[bool]$state.Expanded;Offset=$offset;BaseOffset=[double]$state.BaseOffset;AutoFocus=[bool]$state.AutoFocus;Pending=[bool]$state.Pending;Restored=[bool]$state.Restored}
   }
  }
  $script:planScrollPositions=$previousScrolls;$script:planScrollViewers=[Collections.Hashtable]::new([StringComparer]::Ordinal)
@@ -6483,6 +6499,10 @@ function Update-View {
       [PSCustomObject]@{title=(Preview-Text 'Сравнить итоговые результаты в светлой и тёмной темах приложения' 'Compare the final results in the light and dark application themes');status='pending'}
      )
      if($PreviewPlanNoActiveStep){$rootTask.Steps[1].status='pending'}
+     if($PreviewSharedScrollUiTest){
+      foreach($fixtureTitle in @((Preview-Text 'Проверить загрузку данных' 'Check data loading'),(Preview-Text 'Проверить обработку ошибок' 'Check error handling'),(Preview-Text 'Сверить сохранённые результаты' 'Review saved results'),(Preview-Text 'Проверить итоговый экран' 'Check the final screen'),(Preview-Text 'Завершить проверку' 'Complete the review'))){$rootTask.Steps+=@([PSCustomObject]@{title=$fixtureTitle;status='pending'})}
+      $rootTask.Progress=[int][Math]::Round(100.0/@($rootTask.Steps).Count)
+     }
     }
     if($PreviewRelatedAgentsLongActivity){$rootTask.Activity=Preview-Text 'Проверяю обработку событий, загрузку данных, повторные запросы, сохранение результатов, сообщения об ошибках и отображение состояния на разных экранах приложения' 'Checking event handling, data loading, retries, saved results, error messages and status display across the application screens'}
     if($PreviewRelatedAgentsShowcase){
@@ -6509,6 +6529,7 @@ function Update-View {
      if($null -ne $agent.PSObject.Properties['TaskLastActivity']){$agent.TaskLastActivity=''}
      $previewTextIndex=$agentIndex%3
      $agent|Add-Member -MemberType NoteProperty -Name AgentNickname -Value $(if($agentIndex -lt 3){@('Atlas','Boreal','Cedar')[$previewTextIndex]}else{'Synthetic '+($agentIndex+1)}) -Force
+     if($PreviewSharedScrollUiTest){$agent.AgentNickname=@('Atlas','Boreal','Cedar','Curie','Averroes','Noether','Dirac','Lovelace','Turing','Hopper','Euler','Gauss','Faraday','Ada','Fermi','Nash','Bohr','Sagan','Kovalevskaya','Meitner','Feynman','Godel','Kepler','Galileo')[$agentIndex]}
      # Synthetic snapshots represent helpers that were working before a
      # temporarily unavailable source, so their approved count remains visible.
      $agent|Add-Member -MemberType NoteProperty -Name AgentLastKnownActive -Value $true -Force
@@ -7382,8 +7403,8 @@ if ($SnapshotFile) {
     if($agentList.Margin.Top -ne 0 -or $agentList.Margin.Bottom -ne 5 -or [Math]::Abs(($afterGap-$beforeGap)-5) -gt 0.5){throw 'The expanded plan agent list is not closer to its own step than to the next step.'}
     Write-Output ('Expanded plan agent gaps: before='+[Math]::Round($beforeGap,2)+' px; after='+[Math]::Round($afterGap,2)+' px.')
    }else{
-    $agentScroll=Find-PlanPreviewElement $tasksPanel 'related-agent-actions'
-    if($null -eq $agentScroll -or $agentScroll.Margin.Top -ne 5 -or $agentScroll.Margin.Bottom -ne 0){throw 'Agent spacing changed when there is no active plan step.'}
+    $agentList=Find-PlanPreviewElement $tasksPanel 'related-agent-actions'
+    if($agentList -isnot [Windows.Controls.StackPanel] -or $agentList.Margin.Top -ne 0 -or $agentList.Margin.Bottom -ne 5 -or $agentList.Parent.Margin.Top -ne 5){throw 'Agent spacing changed when there is no active plan step.'}
    }
   }
   function Find-PlanPreviewScroll($parent) {
@@ -7514,7 +7535,8 @@ if ($SnapshotFile) {
    }
    return $null
   }
-  if(-not $CompactMode -and ((Related-AgentCountAtStep $previewParent[0]) -or
+  $hasPlan=@(Prop $previewParent[0] 'Steps' @()).Count -gt 0
+  if(-not $CompactMode -and ($hasPlan -or
      -not $PreviewRelatedAgentsExpanded -or $PreviewRelatedAgentCount -eq 0)){
    $parentActivity=Find-CountPreviewElement $previewSurface 'related-parent-activity'
    $progressBar=Find-CountProgressBar $previewSurface
@@ -7525,7 +7547,7 @@ if ($SnapshotFile) {
   }
   if(-not $CompactMode -and $PreviewRelatedAgentsExpanded -and $PreviewRelatedAgentCount -gt 0){
    $agentList=Find-CountPreviewElement $previewSurface 'related-agent-actions'
-   if(Related-AgentCountAtStep $previewParent[0]){
+   if($hasPlan){
     $agentScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
     if($agentScroll -isnot [Windows.Controls.ScrollViewer] -or $agentList -isnot [Windows.Controls.StackPanel] -or
        $agentList.Children.Count -ne $PreviewRelatedAgentCount){throw 'Agents in a plan must share its existing scroll viewport.'}
@@ -7536,24 +7558,30 @@ if ($SnapshotFile) {
    }
    if($PreviewRelatedAgentCount -gt 5){
      $originalOffset=$agentScroll.VerticalOffset
-     $agentScroll.ScrollToBottom();$window.UpdateLayout()
+     $agentScroll.ScrollToTop();$window.UpdateLayout()
      $viewport=$agentScroll.Template.FindName('PART_ScrollContentPresenter',$agentScroll)
      $lastAgent=$agentRows[$agentRows.Count-1]
      if($null -eq $viewport){throw 'The shared plan viewport is missing.'}
      $point=$lastAgent.TranslatePoint([Windows.Point]::new(0,0),$viewport)
+     $agentOffset=[Math]::Max(0,$point.Y+$lastAgent.ActualHeight-$viewport.ActualHeight)
+     $agentScroll.ScrollToVerticalOffset($agentOffset);$window.UpdateLayout()
+     $point=$lastAgent.TranslatePoint([Windows.Point]::new(0,0),$viewport)
      if($point.Y -lt -0.5 -or $point.Y+$lastAgent.ActualHeight -gt $viewport.ActualHeight+0.5){throw 'The last agent cannot be reached through the shared plan scrollbar.'}
+     if($agentScroll.ScrollableHeight -gt 0.5){
+      $agentScroll.ScrollToBottom();$window.UpdateLayout();$bottomOffset=$agentScroll.VerticalOffset
+      $wheel=[Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice,0,120);$wheel.RoutedEvent=[Windows.UIElement]::MouseWheelEvent
+      $agentScroll.RaiseEvent($wheel);$window.UpdateLayout()
+      if($agentScroll.VerticalOffset -ge $bottomOffset){throw 'The agent scrollbar did not respond to the mouse wheel.'}
+      $agentScroll.ScrollToBottom();$window.UpdateLayout()
+     }
      $bottomOffset=$agentScroll.VerticalOffset
-     $wheel=[Windows.Input.MouseWheelEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice,0,120);$wheel.RoutedEvent=[Windows.UIElement]::MouseWheelEvent
-     $agentScroll.RaiseEvent($wheel);$window.UpdateLayout()
-     if($agentScroll.VerticalOffset -ge $bottomOffset){throw 'The agent scrollbar did not respond to the mouse wheel.'}
-     $agentScroll.ScrollToBottom();$window.UpdateLayout();$bottomOffset=$agentScroll.VerticalOffset
      $firstAgent=@(Prop $previewParent[0] 'RelatedAgents' @())[0]
      $previousActivity=[string](Prop $firstAgent 'AgentLastActivity' '')
      $firstAgent.AgentLastActivity=$previousActivity+' updated'
      Render-CurrentTasks $script:lastTasks $script:lastAllTasks
      Render-CurrentTasks $script:lastTasks $script:lastAllTasks
      $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
-     $scrollId=if(Related-AgentCountAtStep $previewParent[0]){'plan-steps-scroll'}else{'related-agent-actions'}
+     $scrollId=if($hasPlan){'plan-steps-scroll'}else{'related-agent-actions'}
      $agentScroll=Find-CountPreviewElement $previewSurface $scrollId
      if($null -eq $agentScroll -or [Math]::Abs($agentScroll.VerticalOffset-$bottomOffset) -gt 0.5){throw 'The agent scroll position was lost when activity refreshed.'}
      Set-CompactMode $true
@@ -7583,8 +7611,8 @@ if ($SnapshotFile) {
   }
   if($PreviewAgentCountWarningIndex -ge 0){
    if($null -eq $script:diagnosticRuntime){throw 'The synthetic agent warning is unavailable.'}
-   $atPlan=Related-AgentCountAtStep $previewParent[0]
-   $scrollId=if($atPlan){'plan-steps-scroll'}else{'related-agent-actions'}
+   $atActiveStep=Related-AgentCountAtStep $previewParent[0]
+   $scrollId=if($hasPlan){'plan-steps-scroll'}else{'related-agent-actions'}
    $warningAgent=@(Prop $previewParent[0] 'RelatedAgents' @())[$PreviewAgentCountWarningIndex]
    $warningKey='codex:'+[string](Prop $warningAgent 'Id' '')
    $script:diagnosticRuntime.LoopStates[$warningKey]=[PSCustomObject]@{Warning=$true;Dismissed=$false;Threshold=5;WindowMinutes=10;VerifiedSource=$false;WarningId='preview-agent-warning'}
@@ -7596,7 +7624,7 @@ if ($SnapshotFile) {
    $agentScroll=Find-CountPreviewElement $previewSurface $scrollId
    $agentList=Find-CountPreviewElement $previewSurface 'related-agent-actions'
    if($agentScroll -isnot [Windows.Controls.ScrollViewer]){throw 'The agent viewport was not restored.'}
-   if($atPlan){
+   if($hasPlan){
     if($agentList -isnot [Windows.Controls.StackPanel]){throw 'The shared plan agent list was not restored.'}
     $agentRows=$agentList.Children
    }else{
@@ -7609,7 +7637,7 @@ if ($SnapshotFile) {
    if($null -eq $viewport -or $warningIcons.Count -ne 1){throw 'The synthetic agent warning is missing from its row.'}
    $point=$warningRow.TranslatePoint([Windows.Point]::new(0,0),$viewport)
    if($point.Y -lt -0.5 -or $point.Y+$warningRow.ActualHeight -gt $viewport.ActualHeight+0.5){throw 'The agent warning was clipped by the shared plan viewport.'}
-   if($atPlan){
+   if($atActiveStep){
     $steps=@(Prop $previewParent[0] 'Steps' @());$activeIndex=-1
     for($index=0;$index -lt $steps.Count;$index++){if([string](Prop $steps[$index] 'status' '') -eq 'active'){$activeIndex=$index;break}}
     if($activeIndex -lt 0){throw 'The synthetic active step is missing.'}
@@ -7679,6 +7707,76 @@ if ($SnapshotFile) {
     if([Math]::Abs($agentScroll.VerticalOffset-$beforeTransient) -gt 0.5){throw 'A warning resolved before layout changed the manual scroll position.'}
    }
    Write-Output ('Hosted agent warning viewport: index='+$PreviewAgentCountWarningIndex+'; visibility and manual scroll verified.')
+  }
+  if($PreviewSharedScrollUiTest){
+   function Find-ContainingPlanScroll($element){
+    $parent=$element
+    while($null -ne $parent){
+     if($parent -is [Windows.Controls.ScrollViewer] -and [Windows.Automation.AutomationProperties]::GetAutomationId($parent) -ceq 'plan-steps-scroll'){return $parent}
+     $parent=[Windows.Media.VisualTreeHelper]::GetParent($parent)
+    }
+    return $null
+   }
+   $previewParent=@($script:lastAllTasks|Where-Object {[string](Prop $_ 'Id' '') -ceq '10000000-0000-0000-0000-000000000001'})
+   if($previewParent.Count -ne 1){throw 'The shared-scroll task disappeared.'}
+   $id=[string]$previewParent[0].Id;$buttonKey='expanded|'+$id
+   $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+   $agentList=Find-CountPreviewElement $previewSurface 'related-agent-actions'
+   $button=$script:relatedAgentButtons[$buttonKey]
+   $progressBar=Find-CountProgressBar $previewSurface
+   if($planScroll -isnot [Windows.Controls.ScrollViewer] -or $agentList -isnot [Windows.Controls.StackPanel] -or
+      -not [Object]::ReferenceEquals((Find-ContainingPlanScroll $agentList),$planScroll) -or
+      $null -eq $button -or $null -ne (Find-ContainingPlanScroll $button) -or $null -eq $progressBar -or
+      $script:relatedScrollViewers.ContainsKey($id)){throw 'Paused-plan agents and steps are not in one viewport below the title count.'}
+   if($planScroll.ScrollableHeight -le 0.5 -or $planScroll.ComputedVerticalScrollBarVisibility -ne [Windows.Visibility]::Visible){throw 'The shared overflow scrollbar is not visible.'}
+   $planScroll.ScrollToTop();$window.UpdateLayout()
+   $progressBottom=$progressBar.TranslatePoint([Windows.Point]::new(0,$progressBar.ActualHeight),$previewSurface).Y
+   $agentTop=$agentList.TranslatePoint([Windows.Point]::new(0,0),$previewSurface).Y
+   if($agentTop -le $progressBottom){throw 'The agents are not below task progress.'}
+   $viewport=$planScroll.Template.FindName('PART_ScrollContentPresenter',$planScroll)
+   $firstAgent=$agentList.Children[0];$firstPoint=$firstAgent.TranslatePoint([Windows.Point]::new(0,0),$viewport)
+   if($firstPoint.Y -lt -0.5 -or $firstPoint.Y+$firstAgent.ActualHeight -gt $viewport.ActualHeight+0.5){throw 'The first paused-plan agent is unreachable.'}
+   $stepRows=@($planScroll.Content.Children|Where-Object {$_ -is [Windows.Controls.Grid]})
+   if($stepRows.Count -lt 6){throw 'The long plan fixture is incomplete.'}
+   $planScroll.ScrollToBottom();$window.UpdateLayout()
+   $lastStep=$stepRows[$stepRows.Count-1];$lastPoint=$lastStep.TranslatePoint([Windows.Point]::new(0,0),$viewport)
+   if($lastPoint.Y -lt -0.5 -or $lastPoint.Y+$lastStep.ActualHeight -gt $viewport.ActualHeight+0.5){throw 'The last paused-plan step is unreachable.'}
+   $manualOffset=[Math]::Min(44,$planScroll.ScrollableHeight)
+   $planScroll.ScrollToVerticalOffset($manualOffset);$window.UpdateLayout()
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+   $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+   if($null -eq $planScroll -or [Math]::Abs($planScroll.VerticalOffset-$manualOffset) -gt 0.5){throw 'A paused-plan refresh lost the scroll position.'}
+   $steps=@(Prop $previewParent[0] 'Steps' @());$steps[1].status='active'
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+   $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+   $agentList=Find-CountPreviewElement $previewSurface 'related-agent-actions'
+   $button=$script:relatedAgentButtons[$buttonKey]
+   if(-not (Related-AgentCountAtStep $previewParent[0]) -or $agentList -isnot [Windows.Controls.StackPanel] -or
+      -not [Object]::ReferenceEquals((Find-ContainingPlanScroll $agentList),$planScroll) -or
+      -not [Object]::ReferenceEquals((Find-ContainingPlanScroll $button),$planScroll)){throw 'The count and agents did not move into the newly active step.'}
+   $planScroll.ScrollToVerticalOffset([Math]::Min(22,$planScroll.ScrollableHeight));$window.UpdateLayout();$activeOffset=$planScroll.VerticalOffset
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+   $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+   if([Math]::Abs($planScroll.VerticalOffset-$activeOffset) -gt 0.5){throw 'An active-plan refresh lost the scroll position.'}
+   $steps[1].status='pending';Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+   $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+   $agentList=Find-CountPreviewElement $previewSurface 'related-agent-actions'
+   $button=$script:relatedAgentButtons[$buttonKey]
+   if($planScroll -isnot [Windows.Controls.ScrollViewer] -or $agentList -isnot [Windows.Controls.StackPanel] -or
+      -not [Object]::ReferenceEquals((Find-ContainingPlanScroll $agentList),$planScroll) -or $null -ne (Find-ContainingPlanScroll $button)){throw 'The paused-plan placement was not restored.'}
+   $previewParent[0].Steps=@();Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+   $noPlanScroll=Find-CountPreviewElement $previewSurface 'related-agent-actions'
+   if($noPlanScroll -isnot [Windows.Controls.ScrollViewer] -or $noPlanScroll.Height -ne 110 -or
+      $null -ne (Find-CountPreviewElement $previewSurface 'plan-steps-scroll')){throw 'The existing no-plan agent scrollbar changed.'}
+   $previewParent[0].Steps=$steps;Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+   $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll';$planScroll.ScrollToTop();$window.UpdateLayout()
+   Write-Output 'Shared scroll: paused plan, title count, both ends, refresh, active-step transition and no-plan layout verified.'
   }
   Write-Output ('Hosted agent count UI: count='+$PreviewRelatedAgentCount+'; mode='+$(if($CompactMode){'compact'}else{'expanded'})+'; label verified.')
  }

@@ -18,7 +18,7 @@ function Require([bool]$value,[string]$message){if(-not $value){throw $message}}
 function Preview-Text([string]$russian,[string]$english){return $english}
 function Tr([string]$value){return $value}
 $PreviewRelatedAgents=$true;$PreviewRelatedAgentsNamedTitle=$true;$PreviewRelatedAgentsShowcase=$false
-$PreviewPlanLongSteps=$false;$PreviewPlanNoActiveStep=$false;$PreviewRelatedAgentsLongActivity=$false;$PreviewRelatedAgentsExpanded=$false
+$PreviewPlanLongSteps=$false;$PreviewPlanNoActiveStep=$false;$PreviewSharedScrollUiTest=$false;$PreviewRelatedAgentsLongActivity=$false;$PreviewRelatedAgentsExpanded=$false
 $script:relatedAgentsExpanded=@{};$script:resolvedLanguage='en'
 foreach($PreviewRelatedAgentCount in @(0,1,2,3,24,1,0)){
  $allTasks=@([PSCustomObject]@{Id='preview-0';Title='Parent';Activity='Working';ActivityObserved=$false;Active=$true;Paused=$false;Provider='codex';ProviderName='Codex';Source='Synthetic';Status='running';Progress=50;ProgressKind='exact';ProgressBasis='task';Steps=@([PSCustomObject]@{title='Step';status='active'});PlanConfirmed=$true;Updated=[DateTime]::UtcNow;Started=[DateTime]::UtcNow;StartKey='turn'})
