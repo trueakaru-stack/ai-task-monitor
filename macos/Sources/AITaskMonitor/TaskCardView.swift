@@ -99,7 +99,7 @@ struct TaskCardView: View {
                                   leadingSpacing: PlanStepLayout.textInset - ActivityIndicator.layoutWidth)
                     .padding(.top, 4)
             }
-            if agentPlacement == .title, let agents = task.codexAgents, !agents.isEmpty {
+            if task.steps.isEmpty, agentPlacement == .title, let agents = task.codexAgents, !agents.isEmpty {
                 CodexAgentList(task: task, agents: agents, compact: false)
                     .padding(.leading, PlanStepLayout.textInset)
             }
@@ -109,6 +109,11 @@ struct TaskCardView: View {
             if !task.steps.isEmpty {
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 9) {
+                        if agentPlacement == .title, let agents = task.codexAgents, !agents.isEmpty {
+                            CodexAgentList(task: task, agents: agents, compact: false,
+                                           embeddedInPlan: true, usesTitleSpacing: true)
+                                .padding(.leading, PlanStepLayout.textInset)
+                        }
                         ForEach(task.steps) { step in
                             VStack(alignment: .leading, spacing: 0) {
                                 HStack(alignment: .firstTextBaseline, spacing: PlanStepLayout.markerGap) {
@@ -199,7 +204,7 @@ struct TaskCardView: View {
                     }
                     .background(OverlayScrollerProbe(alwaysVisible: true, usesPlanStyle: true).frame(width: 0, height: 0))
                 }
-                .frame(height: 116 + (agentPlacement.isStep ? CodexAgentList.expandedHeight(for: task.codexAgents ?? []) : 0))
+                .frame(height: 116 + (agentPlacement != .hidden ? CodexAgentList.expandedHeight(for: task.codexAgents ?? []) : 0))
                 .padding(.top, 16)
                 Text("\(task.planStatusNote ?? tr("План задачи", "Task plan")) · \(task.stepCountLabel)")
                     .font(.system(size: 11))
@@ -301,6 +306,7 @@ struct CodexAgentList: View {
     let agents: [CodexAgentDetail]
     let compact: Bool
     var embeddedInPlan = false
+    var usesTitleSpacing = false
 
     static func expandedHeight(for agents: [CodexAgentDetail]) -> CGFloat {
         let count = agents.count
@@ -321,8 +327,8 @@ struct CodexAgentList: View {
                     .frame(height: Self.expandedHeight(for: agents) - 12)
                 }
             }
-            .padding(.top, embeddedInPlan ? 9 : 12)
-            .padding(.bottom, embeddedInPlan ? 3 : 0)
+            .padding(.top, embeddedInPlan && !usesTitleSpacing ? 9 : 12)
+            .padding(.bottom, embeddedInPlan && !usesTitleSpacing ? 3 : 0)
         }
     }
 

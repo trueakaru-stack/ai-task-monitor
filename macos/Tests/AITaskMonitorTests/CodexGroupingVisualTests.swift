@@ -471,25 +471,50 @@ final class CodexGroupingVisualTests: XCTestCase {
         store.testReplacePreviewTasks([paused])
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         hosting.layoutSubtreeIfNeeded()
+        let pausedViews = scrollViews(in: hosting)
+        XCTAssertEqual(pausedViews.count, 1, "The paused plan and agents must share one scroll view")
+        let pausedScroll = try XCTUnwrap(pausedViews.first)
+        let pausedDocument = try XCTUnwrap(pausedScroll.documentView)
+        let pausedBottom = max(0, pausedDocument.bounds.height - pausedScroll.contentView.bounds.height)
+        XCTAssertGreaterThan(pausedBottom, 1, "The expanded paused task must overflow its shared viewport")
+        let pausedTopY: CGFloat = pausedDocument.isFlipped ? 0 : pausedBottom
+        let pausedBottomY: CGFloat = pausedDocument.isFlipped ? pausedBottom : 0
+        pausedScroll.contentView.scroll(to: NSPoint(x: 0, y: pausedTopY))
+        pausedScroll.reflectScrolledClipView(pausedScroll.contentView)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        hosting.layoutSubtreeIfNeeded()
         let titleAgent = try XCTUnwrap(findField("Assistant 1", in: hosting))
+        XCTAssertTrue(titleAgent.enclosingScrollView === pausedScroll)
+        let titleAgentX = titleAgent.convert(titleAgent.bounds, to: hosting).minX
         let titleActivity = try XCTUnwrap(findField("Checking the snapshot", in: hosting))
+        pausedScroll.contentView.scroll(to: NSPoint(x: 0, y: pausedBottomY))
+        pausedScroll.reflectScrolledClipView(pausedScroll.contentView)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        hosting.layoutSubtreeIfNeeded()
         let pausedStep = try XCTUnwrap(findField("First", in: hosting))
         XCTAssertEqual(pausedStep.convert(pausedStep.bounds, to: hosting).minX,
                        activeLeftInHost, accuracy: 1,
-                       "The plan's left edge stays fixed when the scrollbar disappears")
-        XCTAssertEqual(titleAgent.convert(titleAgent.bounds, to: hosting).minX,
+                        "The plan's left edge stays fixed during the pause")
+        XCTAssertEqual(titleAgentX,
                        pausedStep.convert(pausedStep.bounds, to: hosting).minX, accuracy: 1,
                        "Without an active step, agent names keep the same grid")
         XCTAssertEqual(titleActivity.convert(titleActivity.bounds, to: hosting).minX,
                        pausedStep.convert(pausedStep.bounds, to: hosting).minX, accuracy: 1)
-        let pausedScroll = try XCTUnwrap(pausedStep.enclosingScrollView)
-        let pausedDocument = try XCTUnwrap(pausedScroll.documentView)
-        XCTAssertLessThanOrEqual(pausedDocument.bounds.height, pausedScroll.contentView.bounds.height + 1,
-                                 "The short plan must fit without scrolling")
-        if let idleScroller = pausedScroll.verticalScroller {
-            XCTAssertTrue(idleScroller.isHidden || !idleScroller.isEnabled || idleScroller.knobProportion >= 1,
-                          "A fitting plan must not draw a scrollbar thumb")
-        }
+        XCTAssertTrue(pausedStep.enclosingScrollView === pausedScroll)
+        let pausedScroller = try XCTUnwrap(pausedScroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
+        XCTAssertTrue(pausedScroller.isEnabled)
+        XCTAssertLessThan(pausedScroller.knobProportion, 1)
+
+        store.testReplacePreviewTasks([paused])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        hosting.layoutSubtreeIfNeeded()
+        let pausedRefreshed = try XCTUnwrap(scrollViews(in: hosting).first)
+        XCTAssertEqual(pausedRefreshed.contentView.bounds.origin.y, pausedBottomY, accuracy: 1,
+                       "Refreshing a paused plan must preserve its scroll position")
+        store.testReplacePreviewTasks([task])
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertEqual(scrollViews(in: hosting).count, 1, "Resuming the active step must keep a shared viewport")
 
         let longScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 160, height: 120))
         longScroll.scrollerStyle = .legacy
@@ -549,6 +574,115 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertEqual(taskList.contentView.bounds.origin.y, targetY, accuracy: 1)
         XCTAssertEqual(nestedPlan.contentView.bounds.origin.y, originalPlanPosition, accuracy: 1,
                        "Scrolling the task list must not move the nested plan")
+    }
+    @MainActor
+    func testPausedPlanAndAgentsShareOneScrollableViewport() throws {
+        guard ProcessInfo.processInfo.environment["AITM_SYNTHETIC_REQUIRED"] == "1" else {
+            throw XCTSkip("Requires the isolated hosted runner")
+        }
+        let root = try claudeSyntheticDirectory(prefix: "aitm-paused-plan-scroll-")
+        let agents = (1...12).map { number in
+            CodexAgentDetail(id: "agent-\(number)", title: "Assistant \(number)",
+                             activity: "Checking item \(number)", isActive: true, isUnconfirmed: false)
+        }
+        var paused = MonitoredTask(id: "paused", provider: .codex, title: "Review events", activity: "Checking data",
+            isActive: true, progress: 33, progressKind: .exact,
+            steps: (1...9).map { number in
+                TaskStep(id: "step-\(number)", title: "Step \(number)", status: number < 4 ? .done : .pending)
+            }, updatedAt: .distantPast, codexAgentCount: agents.count, codexAgents: agents)
+        let store = TaskStore(codexReader: CodexTaskReader(codexHome: root.appendingPathComponent("missing-codex")),
+                              claudeReader: ClaudeTaskReader(eventFile: root.appendingPathComponent("missing-claude")),
+                              previewTasks: [paused])
+        store.toggleCodexGroup(paused.id)
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let size = NSSize(width: 520, height: 600)
+        let hosting = NSHostingView(rootView: SyntheticAgentTaskCard().environmentObject(store))
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        window.orderFrontRegardless()
+        func settle() {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            hosting.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+        }
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+        }
+        func findField(_ text: String, in view: NSView) -> TruncatingTextField? {
+            if let field = view as? TruncatingTextField, field.stringValue == text { return field }
+            return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
+        }
+        settle()
+        XCTAssertTrue(paused.codexAgentCountAtTitle)
+        XCTAssertGreaterThan(CGFloat(agents.count * 16 + (agents.count - 1) * 9), 180)
+        XCTAssertGreaterThan(CGFloat(paused.steps.count * 16 + (paused.steps.count - 1) * 9), 116)
+        XCTAssertEqual(scrollViews(in: hosting).count, 1)
+        let scroll = try XCTUnwrap(scrollViews(in: hosting).first)
+        let document = try XCTUnwrap(scroll.documentView)
+        let clip = scroll.contentView
+        let bottom = max(0, document.bounds.height - clip.bounds.height)
+        XCTAssertGreaterThan(bottom, 1)
+        XCTAssertNotNil(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
+        let topY: CGFloat = document.isFlipped ? 0 : bottom
+        let bottomY: CGFloat = document.isFlipped ? bottom : 0
+        clip.scroll(to: NSPoint(x: 0, y: topY))
+        scroll.reflectScrolledClipView(clip)
+        settle()
+        let firstAgent = try XCTUnwrap(findField("Assistant 1", in: hosting))
+        XCTAssertTrue(firstAgent.enclosingScrollView === scroll)
+        let agentX = firstAgent.convert(firstAgent.bounds, to: hosting).minX
+        let agentInDocument = firstAgent.convert(firstAgent.bounds, to: document)
+        let titleGap = document.isFlipped ? agentInDocument.minY - document.bounds.minY
+            : document.bounds.maxY - agentInDocument.maxY
+        XCTAssertEqual(titleGap, 12, accuracy: 2, "The title-level list keeps its 12-point top spacing")
+        clip.scroll(to: NSPoint(x: 0, y: bottomY))
+        scroll.reflectScrolledClipView(clip)
+        settle()
+        let lastStep = try XCTUnwrap(findField("Step 9", in: hosting))
+        XCTAssertTrue(lastStep.enclosingScrollView === scroll)
+        XCTAssertEqual(lastStep.convert(lastStep.bounds, to: hosting).minX, agentX, accuracy: 1)
+        XCTAssertEqual(clip.bounds.origin.y, bottomY, accuracy: 1)
+        let middleY = bottom / 2
+        func wheelPosition(_ delta: Int32) throws -> CGFloat {
+            clip.scroll(to: NSPoint(x: 0, y: middleY))
+            scroll.reflectScrolledClipView(clip)
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                              wheel1: delta, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            return clip.bounds.origin.y
+        }
+        XCTAssertLessThan((try wheelPosition(30) - middleY) * (try wheelPosition(-30) - middleY), 0)
+        clip.scroll(to: NSPoint(x: 0, y: middleY))
+        scroll.reflectScrolledClipView(clip)
+        paused.activity = "Checking the next item"
+        store.testReplacePreviewTasks([paused])
+        settle()
+        XCTAssertEqual(try XCTUnwrap(scrollViews(in: hosting).first).contentView.bounds.origin.y, middleY, accuracy: 1)
+        var active = paused
+        active.steps[3].status = .active
+        store.testReplacePreviewTasks([active])
+        settle()
+        XCTAssertFalse(active.codexAgentCountAtTitle)
+        XCTAssertEqual(scrollViews(in: hosting).count, 1)
+        XCTAssertNotNil(scrollViews(in: hosting).first?.verticalScroller as? OverlayScrollerProbe.PlanScroller)
+        store.testReplacePreviewTasks([paused])
+        settle()
+        XCTAssertTrue(paused.codexAgentCountAtTitle)
+        XCTAssertEqual(scrollViews(in: hosting).count, 1)
+        var withoutPlan = paused
+        withoutPlan.steps = []
+        withoutPlan.progress = nil
+        withoutPlan.progressKind = .none
+        store.testReplacePreviewTasks([withoutPlan])
+        settle()
+        XCTAssertEqual(scrollViews(in: hosting).count, 1)
+        XCTAssertFalse(scrollViews(in: hosting).first?.verticalScroller is OverlayScrollerProbe.PlanScroller,
+                       "Without a plan the existing agent scrollbar must remain")
     }
     #endif
 
