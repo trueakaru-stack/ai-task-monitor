@@ -373,6 +373,7 @@ jobs:
           set -euo pipefail
           AITM_FULL_SUITE_RETAIN=1 /bin/bash "$AITM_TEST_TASK_ROOT/source/.github/macos-xctest-load-guard/prove.sh"
       - name: Compile isolated window capture helper
+        id: capture_compile
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
@@ -400,7 +401,8 @@ jobs:
           task_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
           task_fixture="$(/usr/bin/mktemp -d "$AITM_TEST_TASK_ROOT/temp/aitm-feedback-XXXXXXXX")"
           test -d "$task_fixture" && test ! -L "$task_fixture"
-          test -x "$AITM_FEEDBACK_CAPTURE_BIN" && test -f "$AITM_FEEDBACK_CAPTURE_BIN" && test ! -L "$AITM_FEEDBACK_CAPTURE_BIN"
+          task_capture_available=0
+          if test -n "${AITM_FEEDBACK_CAPTURE_BIN:-}" && test -x "$AITM_FEEDBACK_CAPTURE_BIN" && test -f "$AITM_FEEDBACK_CAPTURE_BIN" && test ! -L "$AITM_FEEDBACK_CAPTURE_BIN"; then task_capture_available=1; fi
           test ! -e "$AITM_TEST_TASK_ROOT/temp/claude-channel-profile"
           /bin/mkdir -m 700 "$AITM_TEST_TASK_ROOT/temp/claude-channel-profile"
           task_fail=0
@@ -431,7 +433,7 @@ jobs:
               if ! /bin/kill -0 "$task_test_job" 2>/dev/null; then break; fi
               /bin/sleep 0.1
             done
-            if test "$task_ready" = 1; then
+            if test "$task_ready" = 1 && test "$task_capture_available" = 1; then
               IFS= read -r task_pid < "$task_pid_file"
               [[ "$task_pid" =~ ^[1-9][0-9]*$ ]]
               /bin/sleep 1.8
@@ -459,6 +461,24 @@ jobs:
           printf 'Native test-window captures: %s of 3\n' "$task_captured"
           test "$task_captured" -gt 0 || { echo 'No native test-window screenshot was captured.' >&2; task_fail=1; }
           test "$task_fail" = 0
+      - name: Verify synthetic general pasteboard and event controls
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
+          task_source="$AITM_TEST_TASK_ROOT/source/.github/macos-feedback-click-probe/Control.swift"
+          task_binary="$AITM_TEST_TASK_ROOT/temp/aitm-feedback-control"
+          task_parent="$(dirname "$AITM_TEST_CONTROL_ROOT")"
+          task_log="$task_parent/feedback-controls.log"
+          test -f "$task_source" && test ! -L "$task_source"
+          test ! -e "$task_binary" && test ! -e "$task_log"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb" "$task_run" /usr/bin/env \
+            "DIRHELPER_USER_DIR_SUFFIX=$AITM_FOUNDATION_SUFFIX" "$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc" \
+            -parse-as-library "$task_source" -o "$task_binary"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-local-socket.sb" "$task_run" /usr/bin/env \
+            "DIRHELPER_USER_DIR_SUFFIX=$AITM_FOUNDATION_SUFFIX" "$task_binary" 2>&1 | tee "$task_log"
       - name: Save synthetic click and window evidence
         if: ${{ always() && !cancelled() && env.AITM_TEST_TASK_ROOT != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -468,6 +488,7 @@ jobs:
             ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-feedback-*/feedback-repeat-*.png
             ${{ runner.temp }}/aitm-card-control.*/feedback-repeat-*.log
             ${{ runner.temp }}/aitm-card-control.*/feedback-capture-*.log
+            ${{ runner.temp }}/aitm-card-control.*/feedback-controls.log
           if-no-files-found: error
           retention-days: 7
       - name: Verify source inputs after tests
