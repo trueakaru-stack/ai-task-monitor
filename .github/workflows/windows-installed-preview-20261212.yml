@@ -1,0 +1,56 @@
+name: Installed Windows 0.2.21 preview
+on:
+  push:
+    branches: [codex/windows-shared-plan-scroll-20261212]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  installed-preview:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: '0'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      TARGET_REVISION: 62c85e22c546102499dfea3cdc6a25a80ab27cb3
+      TARGET_HASH: f4741a2ba1568d55aa320bec0996fb4df7f7b78ef1cec9d7ddf83fec836b59a0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+      - uses: actions/checkout@v4
+        with:
+          ref: 62c85e22c546102499dfea3cdc6a25a80ab27cb3
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-setup-0.2.21-verified
+          path: ${{ runner.temp }}/verified-0.2.21
+          run-id: 48988369782
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install the previously verified binary and capture its window
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:CI -cne 'true' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne '0'){throw 'Disposable Windows runner required.'}
+          $source=Join-Path $env:GITHUB_WORKSPACE 'release'
+          $actual=(git -C $source rev-parse HEAD).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne $env:TARGET_REVISION){throw 'The release source revision differs.'}
+          $installer=Join-Path $env:RUNNER_TEMP 'verified-0.2.21/AITaskMonitorSetup-0.2.21.exe'
+          if(-not [IO.File]::Exists($installer) -or (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TARGET_HASH){throw 'The already verified installer differs.'}
+          & (Join-Path $env:GITHUB_WORKSPACE 'harness/.github/installed-preview-ci/Prepare.ps1') -SourceRoot $source -InstallerPath $installer
+          $env:GITHUB_SHA=$env:TARGET_REVISION
+          & (Join-Path $source 'windows/tests/Test-UninstallPreservesData.ps1')
+          if(-not $?){throw 'The installed application verification failed.'}
+          $screens=Join-Path $env:RUNNER_TEMP ('aitm-dialogs-'+$env:TARGET_REVISION)
+          foreach($name in @('installed-empty.png','installed-window-light.png','installed-window-dark.png','installed-render-light.png','installed-render-dark.png')){
+            if(-not [IO.File]::Exists((Join-Path $screens $name))){throw ('Missing installed screenshot: '+$name)}
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-0.2.21-installed-windows
+          path: ${{ runner.temp }}/aitm-dialogs-62c85e22c546102499dfea3cdc6a25a80ab27cb3/installed-*.png
+          if-no-files-found: error
+          retention-days: 7

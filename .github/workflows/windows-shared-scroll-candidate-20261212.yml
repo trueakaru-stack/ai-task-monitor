@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   shared-scroll:
+    if: ${{ contains(github.event.head_commit.message, '[scroll-matrix]') }}
     runs-on: windows-2025
     timeout-minutes: 25
     strategy:
