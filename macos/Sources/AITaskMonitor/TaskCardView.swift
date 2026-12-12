@@ -112,6 +112,7 @@ struct TaskCardView: View {
                         if agentPlacement == .title, let agents = task.codexAgents, !agents.isEmpty {
                             CodexAgentList(task: task, agents: agents, compact: false,
                                            embeddedInPlan: true, usesTitleSpacing: true)
+                                .frame(height: CodexAgentList.titleContentHeight(for: agents), alignment: .top)
                                 .padding(.leading, PlanStepLayout.textInset)
                         }
                         ForEach(task.steps) { step in
@@ -307,6 +308,11 @@ struct CodexAgentList: View {
     let compact: Bool
     var embeddedInPlan = false
     var usesTitleSpacing = false
+
+    static func titleContentHeight(for agents: [CodexAgentDetail]) -> CGFloat {
+        let count = agents.count
+        return CGFloat(count) * 16 + CGFloat(max(0, count - 1)) * 9 + 12
+    }
 
     static func expandedHeight(for agents: [CodexAgentDetail]) -> CGFloat {
         let count = agents.count
