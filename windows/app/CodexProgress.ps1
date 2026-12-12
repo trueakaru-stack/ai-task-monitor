@@ -5146,7 +5146,12 @@ function Restore-PendingTaskScroll($view) {
  $offset=[double]$state.Offset
  if([string](Prop $state 'Kind' '') -eq 'plan' -and -not [bool](Prop $state 'Restored' $false) -and [int](Prop $state 'WarningIndex' -1) -ge 0){
   if([bool](Prop $state 'AgentPrefix' $false)){
-   $offset=[Math]::Max(0,5+(([int]$state.WarningIndex+1)*22)-$view.ViewportHeight)
+   $rows=Prop $state 'AgentRows';$index=[int]$state.WarningIndex
+   if($null -eq $rows -or $index -ge $rows.Children.Count -or -not $rows.IsArrangeValid){return}
+   $row=$rows.Children[$index]
+   if(-not $row.IsArrangeValid -or $row.ActualHeight -le 0){return}
+   try{$rowBottom=$row.TranslatePoint([Windows.Point]::new(0,$row.ActualHeight),$view.Content).Y}catch{return}
+   $offset=[Math]::Max(0,$rowBottom-$view.ViewportHeight)
   }else{
    $offset=([double]$state.ActiveIndex*22)+[Math]::Max(0,(([int]$state.WarningIndex+2)*22)-$view.ViewportHeight)
   }
@@ -5168,9 +5173,11 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
  $scroll = New-Object Windows.Controls.ScrollViewer; $scroll.Height=110+$(if($agentsAtTitle){Related-ContentHeight $task}else{0}); $scroll.Margin=New-Object Windows.Thickness(0,11,0,0); $scroll.VerticalScrollBarVisibility='Auto'; $scroll.HorizontalScrollBarVisibility="Disabled"
  [Windows.Automation.AutomationProperties]::SetAutomationId($scroll,'plan-steps-scroll')
  $rail = New-Object Windows.Controls.StackPanel
+ $agentRowsForScroll=$null
  if($agentsAtTitle){
   $agentDetails=New-Object Windows.Controls.StackPanel;$agentDetails.Margin=New-Object Windows.Thickness(($script:planMarkerColumnWidth+$script:planTextInset),5,0,0)
   Add-RelatedAgentContent $agentDetails $task $false $true
+  foreach($child in $agentDetails.Children){if([Windows.Automation.AutomationProperties]::GetAutomationId($child) -ceq 'related-agent-actions'){$agentRowsForScroll=$child;break}}
   if($agentDetails.Children.Count -gt 0){$rail.Children.Add($agentDetails)|Out-Null}
  }
  $activeIndex=-1; $pendingIndex=-1; $stepIndex=0
@@ -5262,7 +5269,7 @@ function Add-Steps($container, $steps, [bool]$hidePlanState=$false, $task=$null)
    $focusOffset=if($agentPrefix){[Math]::Max(0,5+(($warningIndex+1)*22)-$scroll.Height)}else{[double]($focusIndex*22)+[Math]::Max(0,(($warningIndex+2)*22)-$scroll.Height)}
   }
   $focusWarningKey=if($warningIndex -ge 0){[string](@($warnings | Where-Object {[int]$_.Index -eq $warningIndex})[0].Key)}else{''}
-  $scroll.Tag=[PSCustomObject]@{Kind='plan';TaskId=$taskId;StartKey=$startKey;Provider=$provider;SourcePath=$sourcePath;SourceIdentity=$sourceIdentity;ActiveIndex=$activeIndex;AgentPrefix=[bool]$agentPrefix;PlanKey=$planKey;WarningKeys=$warningKeys;FocusWarningKey=$focusWarningKey;WarningIndex=$warningIndex;Expanded=[bool]$expanded;Offset=$focusOffset;BaseOffset=$baseOffset;AutoFocus=(-not $restored -and $warningIndex -ge 0);MinimumExtent=$minimumExtent;Restored=$restored;Loaded=$false;Pending=$true}
+  $scroll.Tag=[PSCustomObject]@{Kind='plan';TaskId=$taskId;StartKey=$startKey;Provider=$provider;SourcePath=$sourcePath;SourceIdentity=$sourceIdentity;ActiveIndex=$activeIndex;AgentPrefix=[bool]$agentPrefix;AgentRows=$agentRowsForScroll;PlanKey=$planKey;WarningKeys=$warningKeys;FocusWarningKey=$focusWarningKey;WarningIndex=$warningIndex;Expanded=[bool]$expanded;Offset=$focusOffset;BaseOffset=$baseOffset;AutoFocus=(-not $restored -and $warningIndex -ge 0);MinimumExtent=$minimumExtent;Restored=$restored;Loaded=$false;Pending=$true}
   if($taskId){
    if($null -eq (Get-Variable -Scope Script -Name planScrollViewers -ErrorAction SilentlyContinue)){$script:planScrollViewers=[Collections.Hashtable]::new([StringComparer]::Ordinal)}
    $script:planScrollViewers[$taskId]=$scroll
@@ -7747,6 +7754,52 @@ if ($SnapshotFile) {
    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
    $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
    if($null -eq $planScroll -or [Math]::Abs($planScroll.VerticalOffset-$manualOffset) -gt 0.5){throw 'A paused-plan refresh lost the scroll position.'}
+   $allAgents=@(Prop $previewParent[0] 'RelatedAgents' @());$allAgentCount=[int]$previewParent[0].RelatedAgentCount
+   $reducedCount=if($allAgents.Count -ge 12){6}else{1}
+   $previewParent[0].RelatedAgents=@($allAgents|Select-Object -First $reducedCount)
+   $previewParent[0].RelatedAgentCount=$reducedCount
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+   $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+   $button=$script:relatedAgentButtons[$buttonKey]
+   $expectedCount=(Localized-TaskTitle $previewParent[0] -SuffixOnly)
+   if($null -eq $planScroll -or [Math]::Abs($planScroll.VerticalOffset-[Math]::Min($manualOffset,$planScroll.ScrollableHeight)) -gt 0.5 -or
+      $null -eq $button -or -not ([string]$button.Content.Children[0].Text).Contains($expectedCount)){throw 'Changing the agent count lost the scroll position or title count.'}
+   $previewParent[0].RelatedAgents=$allAgents;$previewParent[0].RelatedAgentCount=$allAgentCount
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+   $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+   if([Math]::Abs($planScroll.VerticalOffset-$manualOffset) -gt 0.5){throw 'Restoring the agent count lost the scroll position.'}
+   $savedStatus=(Get-Item Function:script:Related-AgentStatus).ScriptBlock
+   $statusWarningKey='codex:'+[string](Prop $allAgents[$allAgents.Count-1] 'Id' '')
+   try {
+    Set-Item Function:script:Related-AgentStatus -Value {param($task) 'Fixture status'}
+    Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+    $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+    if([Math]::Abs($planScroll.VerticalOffset-$manualOffset) -gt 0.5 -or
+       [double]$planScroll.Tag.MinimumExtent -gt $planScroll.ExtentHeight+0.5 -or [bool]$planScroll.Tag.Pending){throw 'A status label prevented restoring the paused scroll position.'}
+    if($null -eq $script:diagnosticRuntime){throw 'The status warning fixture is unavailable.'}
+    $script:diagnosticRuntime.LoopStates[$statusWarningKey]=[PSCustomObject]@{Warning=$true;Dismissed=$false;Threshold=5;WindowMinutes=10;VerifiedSource=$false;WarningId='preview-status-warning'}
+    Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+    $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+    $agentList=Find-CountPreviewElement $previewSurface 'related-agent-actions'
+    $viewport=$planScroll.Template.FindName('PART_ScrollContentPresenter',$planScroll)
+    $warningRow=$agentList.Children[$agentList.Children.Count-1]
+    $warningPoint=$warningRow.TranslatePoint([Windows.Point]::new(0,0),$viewport)
+    if($warningPoint.Y -lt -0.5 -or $warningPoint.Y+$warningRow.ActualHeight -gt $viewport.ActualHeight+0.5){throw 'A status label hid a new warning for the last agent.'}
+    $planScroll.ScrollToTop();$window.UpdateLayout()
+    Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
+    $planScroll=Find-CountPreviewElement $previewSurface 'plan-steps-scroll'
+    if($planScroll.VerticalOffset -gt 0.5){throw 'A repeated warning with a status label overrode manual scrolling.'}
+   } finally {
+    [void]$script:diagnosticRuntime.LoopStates.Remove($statusWarningKey)
+    Set-Item Function:script:Related-AgentStatus -Value $savedStatus
+   }
+   Render-CurrentTasks $script:lastTasks $script:lastAllTasks
+   $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
    $steps=@(Prop $previewParent[0] 'Steps' @());$steps[1].status='active'
    Render-CurrentTasks $script:lastTasks $script:lastAllTasks
    $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout()
