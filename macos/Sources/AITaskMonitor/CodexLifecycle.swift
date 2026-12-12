@@ -23,7 +23,8 @@ struct CodexLifecycleState {
         }
         let type = payload.string("type")
         let eventTurnID = payload.string("turn_id")
-        let date = Self.timestampBounds(record["timestamp"])?.lowerBound
+        let bounds = Self.timestampBounds(record["timestamp"])
+        let date = bounds?.lowerBound
         if let date, latestEvent.map({ date > $0 }) ?? true { latestEvent = date }
         switch type {
         case "task_started", "turn_started":
@@ -55,7 +56,7 @@ struct CodexLifecycleState {
         default:
             if !turnID.isEmpty && !eventTurnID.isEmpty && turnID != eventTurnID { return }
         }
-        if running { observeActiveTimestamp(record["timestamp"]) }
+        if running, let bounds { observeActiveBounds(bounds) }
     }
 
     // Foundation's ISO8601DateFormatter reduces parsed fractional seconds to
@@ -74,6 +75,10 @@ struct CodexLifecycleState {
     mutating func observeActiveTimestamp(_ value: Any?) {
         guard running, let bounds = Self.timestampBounds(value) else { return }
         if latestEvent.map({ bounds.lowerBound > $0 }) ?? true { latestEvent = bounds.lowerBound }
+        observeActiveBounds(bounds)
+    }
+
+    private mutating func observeActiveBounds(_ bounds: (lowerBound: Date, upperBound: Date)) {
         if lastActiveEvent.map({ bounds.lowerBound > $0 }) ?? true { lastActiveEvent = bounds.lowerBound }
         if lastActiveEventUpperBound.map({ bounds.upperBound > $0 }) ?? true {
             lastActiveEventUpperBound = bounds.upperBound
