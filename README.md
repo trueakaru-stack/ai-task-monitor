@@ -58,6 +58,28 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 ## Скриншоты / Screenshots
 
+### Windows 0.2.23
+
+#### Русский / Russian
+
+| Развёрнуто / Expanded | Компактно / Compact |
+| --- | --- |
+| ![Windows 0.2.23, светлая тема](screenshots/windows-0.2.23-ru-light-expanded.png) | ![Windows 0.2.23, компактно, светлая тема](screenshots/windows-0.2.23-ru-light-compact.png) |
+| ![Windows 0.2.23, тёмная тема](screenshots/windows-0.2.23-ru-dark-expanded.png) | ![Windows 0.2.23, компактно, тёмная тема](screenshots/windows-0.2.23-ru-dark-compact.png) |
+
+#### English / Английский
+
+| Expanded / Развёрнуто | Compact / Компактно |
+| --- | --- |
+| ![Windows 0.2.23 expanded, light](screenshots/windows-0.2.23-en-light-expanded.png) | ![Windows 0.2.23 compact, light](screenshots/windows-0.2.23-en-light-compact.png) |
+| ![Windows 0.2.23 expanded, dark](screenshots/windows-0.2.23-en-dark-expanded.png) | ![Windows 0.2.23 compact, dark](screenshots/windows-0.2.23-en-dark-compact.png) |
+
+Названия задач и действия приведены для примера. Изображения получены из WPF-превью Windows-версии.
+
+Task titles and activities are examples. The images are Windows WPF previews.
+
+[Развёрнуто, тёмная](screenshots/expanded-dark.png) · [Развёрнуто, светлая](screenshots/expanded-light.png) · [Компактно, тёмная](screenshots/compact-dark.png) · [Компактно, светлая](screenshots/compact-light.png)
+
 ### Windows 0.2.22
 
 #### Русский / Russian
@@ -127,8 +149,8 @@ Task titles and activities are examples. The images are WPF previews of the app 
 
 | Развёрнуто / Expanded | Компактно / Compact |
 | --- | --- |
-| ![Windows expanded, dark](screenshots/expanded-dark.png) | ![Windows compact, dark](screenshots/compact-dark.png) |
-| ![Windows expanded, light](screenshots/expanded-light.png) | ![Windows compact, light](screenshots/compact-light.png) |
+| ![Windows expanded, dark](screenshots/windows-0.2.19-expanded-dark.png) | ![Windows compact, dark](screenshots/windows-0.2.19-compact-dark.png) |
+| ![Windows expanded, light](screenshots/windows-0.2.19-expanded-light.png) | ![Windows compact, light](screenshots/windows-0.2.19-compact-light.png) |
 
 | Компактно: один источник, тёмная тема / Compact: single source, dark | Компактно: один источник, светлая тема / Compact: single source, light |
 | --- | --- |
