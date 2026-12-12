@@ -27,7 +27,8 @@ $fixture=@'
         $preferences=Join-Path $tmp ('installed-preferences-'+$theme+'.json')
         $diagnostic=Join-Path $tmp ('installed-diagnostic-'+$theme)
         $start=New-IsolatedStart $launcher $values
-        foreach($arg in @('-PreviewActiveTasks','2','-PreviewScenario','planned','-PreviewRelatedAgents','-PreviewRelatedAgentsShowcase','-PreviewRelatedAgentsExpanded','-ThemeOverride',$theme,'-LanguageOverride','ru','-PreviewMotion','off','-PreviewMotionDelayMilliseconds','2500','-SnapshotFile',$snapshot,'-PreferencesFile',$preferences,'-DiagnosticDirectory',$diagnostic)){[void]$start.ArgumentList.Add($arg)}
+        $demoArguments=@('-PreviewActiveTasks','2','-PreviewScenario','planned','-PreviewRelatedAgents','-PreviewRelatedAgentsShowcase','-PreviewRelatedAgentsExpanded','-ThemeOverride',$theme,'-LanguageOverride','ru','-PreviewMotion','off','-PreviewMotionDelayMilliseconds','2500','-SnapshotFile',$snapshot,'-PreferencesFile',$preferences,'-DiagnosticDirectory',$diagnostic)
+        foreach($arg in $demoArguments){[void]$start.ArgumentList.Add($arg)}
         $begin=[DateTime]::UtcNow
         $demoLauncher=[Diagnostics.Process]::Start($start)
         $demoHost=$null
@@ -37,8 +38,26 @@ $fixture=@'
             Save-DialogScreenshot $demoWindow $demoHost ('installed-window-'+$theme)
             $windowFile=Join-Path $evidence ('installed-window-'+$theme+'.png')
             Check ([IO.File]::Exists($windowFile)) 'The installed application window screenshot is missing.'
-            Check ($demoHost.WaitForExit(30000) -and $demoHost.ExitCode -eq 0 -and [IO.File]::Exists($snapshot)) 'The installed application preview did not complete.'
-            [IO.File]::Copy($snapshot,(Join-Path $evidence ('installed-render-'+$theme+'.png')),$false)
+            $finished=$demoHost.WaitForExit(30000)
+            $exitCode=if($finished){$demoHost.ExitCode}else{-999}
+            $hasSnapshot=[IO.File]::Exists($snapshot)
+            Write-Output ('Installed preview result: finished='+$finished+'; exit='+$exitCode+'; snapshot='+$hasSnapshot)
+            if($hasSnapshot){[IO.File]::Copy($snapshot,(Join-Path $evidence ('installed-render-'+$theme+'.png')),$false)}
+            if(-not $finished -or $exitCode -ne 0 -or -not $hasSnapshot){
+                if(-not $demoHost.HasExited){$demoHost.Kill();[void]$demoHost.WaitForExit(10000)}
+                $debug=New-IsolatedStart $SystemPowerShell $values
+                $debug.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+                $debug.RedirectStandardOutput=$true;$debug.RedirectStandardError=$true
+                $debugArgs=@($demoArguments.Clone());$index=[Array]::IndexOf($debugArgs,'-SnapshotFile');$debugArgs[$index+1]=Join-Path $tmp ('installed-debug-'+$theme+'.png')
+                foreach($arg in @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-Sta','-File',$appScript)+$debugArgs){[void]$debug.ArgumentList.Add($arg)}
+                $debugProcess=[Diagnostics.Process]::Start($debug)
+                try{
+                    $debugOut=$debugProcess.StandardOutput.ReadToEndAsync();$debugErr=$debugProcess.StandardError.ReadToEndAsync()
+                    if($debugProcess.WaitForExit(90000)){Write-Warning ('Installed preview diagnosis: exit='+$debugProcess.ExitCode+'; stdout='+$debugOut.Result+'; stderr='+$debugErr.Result)}
+                    else{$debugProcess.Kill();[void]$debugProcess.WaitForExit(10000);Write-Warning 'Installed preview diagnosis timed out.'}
+                }finally{$debugProcess.Dispose()}
+            }
+            Check ($finished -and $exitCode -eq 0 -and $hasSnapshot) 'The installed application preview did not complete.'
             Write-Output ('Installed exact EXE preview captured: '+$theme)
         }finally{
             if($null -ne $demoHost){if(-not $demoHost.HasExited){$demoHost.Kill();[void]$demoHost.WaitForExit(10000)};$demoHost.Dispose()}

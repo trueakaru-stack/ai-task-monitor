@@ -49,8 +49,9 @@ jobs:
             if(-not [IO.File]::Exists((Join-Path $screens $name))){throw ('Missing installed screenshot: '+$name)}
           }
       - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
         with:
           name: windows-0.2.21-installed-windows
           path: ${{ runner.temp }}/aitm-dialogs-62c85e22c546102499dfea3cdc6a25a80ab27cb3/installed-*.png
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7
