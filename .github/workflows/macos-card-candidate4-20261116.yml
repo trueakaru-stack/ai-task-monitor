@@ -311,7 +311,7 @@ jobs:
           fi
           grep -F 'Unexpected app or image path.' "$task_root/temp/image-guard-output.log"
           if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "AITM_RELEASE_ROOT=$task_root" \
-            /bin/bash "$task_helper" "$task_app" "$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.13.dmg" >"$task_root/temp/image-guard-old-version.log" 2>&1; then
+            /bin/bash "$task_helper" "$task_app" "$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.20.dmg" >"$task_root/temp/image-guard-old-version.log" 2>&1; then
             echo 'Image guard accepted the old image version.' >&2; exit 1
           fi
           grep -F 'Unexpected app or image path.' "$task_root/temp/image-guard-old-version.log"
