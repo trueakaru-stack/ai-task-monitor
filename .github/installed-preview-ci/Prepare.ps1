@@ -34,6 +34,8 @@ $fixture=@'
         $demoHost=$null
         try{
             $demoHost=Find-LaunchedMonitor $appScript $begin 60
+            $openedHandle=$demoHost.SafeHandle
+            Check (-not $openedHandle.IsInvalid -and -not $openedHandle.IsClosed) 'The installed preview process handle is unavailable.'
             $demoWindow=Find-Window $demoHost 90
             Save-DialogScreenshot $demoWindow $demoHost ('installed-window-'+$theme)
             $windowFile=Join-Path $evidence ('installed-window-'+$theme+'.png')
