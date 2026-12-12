@@ -1,7 +1,7 @@
 name: Synthetic macOS capacity regressions
 on:
   push:
-    branches: ['macos', 'codex/macos-kimi-scope-fix-20261116', 'codex/macos-activity-ci-20261123', 'codex/macos-icon-fallback-ci-20261123', 'codex/macos-compact-ci-20261124', 'codex/macos-monitor-status-20261129']
+    branches: ['macos', 'codex/macos-kimi-scope-fix-20261116', 'codex/macos-activity-ci-20261123', 'codex/macos-icon-fallback-ci-20261123', 'codex/macos-compact-ci-20261124', 'codex/macos-monitor-status-20261129', 'codex/macos-release-*']
     paths: ['.github/workflows/macos-build.yml', '.github/workflows/macos-card-candidate4-20261116.yml', '.github/macos-icon-fallback-20261123/**', '.github/macos-image-fallback-20261123/**', 'macos/**']
 permissions:
   contents: read
@@ -283,7 +283,7 @@ jobs:
           task_policy="$AITM_TEST_CONTROL_ROOT/profile-offline.sb"
           task_helper="$task_root/source/.github/macos-image-fallback-20261123/create-hybrid-ci.sh"
           task_app="$task_root/source/macos/dist/AI Task Monitor.app"
-          task_output="$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.19.dmg"
+          task_output="$task_root/source/macos/dist/AITaskMonitor-macOS-0.3.20.dmg"
           AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /bin/bash -n "$task_helper"
           if AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env "AITM_RELEASE_ROOT=$task_root" \
             /bin/bash "$task_helper" "$task_app" >"$task_root/temp/image-guard-count.log" 2>&1; then
@@ -945,8 +945,8 @@ jobs:
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env \
             "PATH=$task_path" "AITM_RELEASE_ROOT=$task_root" "CFFIXED_USER_HOME=$task_root/synthetic-home" /bin/bash ./scripts/build-app.sh
           task_app="$task_source/dist/AI Task Monitor.app"
-          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$task_app/Contents/Info.plist")" = 0.3.19
-          test "$(/usr/bin/plutil -extract AITaskMonitorReleaseVersion raw -o - "$task_app/Contents/Info.plist")" = 0.3.19
+          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$task_app/Contents/Info.plist")" = 0.3.20
+          test "$(/usr/bin/plutil -extract AITaskMonitorReleaseVersion raw -o - "$task_app/Contents/Info.plist")" = 0.3.20
           test "$(/usr/bin/plutil -extract CFBundleVersion raw -o - "$task_app/Contents/Info.plist")" = 23
           test "$(/usr/bin/plutil -extract LSMinimumSystemVersion raw -o - "$task_app/Contents/Info.plist")" = 13.0
           task_binary="$task_app/Contents/MacOS/AITaskMonitor"
@@ -995,7 +995,7 @@ jobs:
         if: ${{ !cancelled() && steps.app_candidate.outcome == 'success' && matrix.runner == 'macos-15' }}
         uses: actions/upload-artifact@v4
         with:
-          name: macos-0.3.19-diagnostic-app-${{ github.sha }}
+          name: macos-0.3.20-diagnostic-app-${{ github.sha }}
           path: ${{ runner.temp }}/aitm-card-tests.*/validated-app/*
           if-no-files-found: error
           retention-days: 7
@@ -1010,7 +1010,7 @@ jobs:
           task_run="$AITM_TEST_CONTROL_ROOT/run-isolated"
           task_path="$task_root/release-tools:$AITM_TASK_PATH"
           task_app="$task_source/dist/AI Task Monitor.app"
-          task_dmg="$task_source/dist/AITaskMonitor-macOS-0.3.19.dmg"
+          task_dmg="$task_source/dist/AITaskMonitor-macOS-0.3.20.dmg"
           test "$(git -C "$AITM_TEST_TASK_ROOT/source" rev-parse HEAD)" = "$GITHUB_SHA"
           git -C "$AITM_TEST_TASK_ROOT/source" diff --quiet HEAD -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123
           test -z "$(git -C "$AITM_TEST_TASK_ROOT/source" ls-files --others -- macos .github/macos-icon-fallback-20261123 .github/macos-image-fallback-20261123 ':(exclude)macos/.build/**' ':(exclude)macos/dist/**')"
@@ -1028,7 +1028,7 @@ jobs:
         if: ${{ !cancelled() && steps.dmg_candidate.outcome == 'success' && matrix.runner == 'macos-15' }}
         uses: actions/upload-artifact@v4
         with:
-          name: macos-0.3.19-candidate-${{ github.sha }}
+          name: macos-0.3.20-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/aitm-card-tests.*/release-artifacts/*
           if-no-files-found: error
           retention-days: 7
