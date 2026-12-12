@@ -15,8 +15,13 @@ struct CaptureWindow {
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
               env["RUNNER_OS"] == "macOS", env["AITM_MACOS_TEST_SANDBOX"] == "1",
               env["AITM_SYNTHETIC_REQUIRED"] == "1", let tempPath = env["AITM_SYNTHETIC_TEST_ROOT"],
-              let deniedPath = env["AITM_CI_DENIED_FILE"], CommandLine.arguments.count == 4,
+              let deniedPath = env["AITM_CI_DENIED_FILE"], CommandLine.arguments.count == 6,
               let pid = Int32(CommandLine.arguments[1]), pid > 1 else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let language = CommandLine.arguments[4]
+        let theme = CommandLine.arguments[5]
+        guard ["ru", "en"].contains(language), ["light", "dark"].contains(theme) else {
             throw CocoaError(.fileReadNoPermission)
         }
         let denied = deniedPath.withCString { open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) }
@@ -65,11 +70,17 @@ struct CaptureWindow {
                 mark("before SCScreenshotManager capture")
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
                 mark("after SCScreenshotManager capture")
-                guard image.width >= 300, image.height >= 150,
-                      let bytes = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                guard image.width >= 300, image.height >= 150 else { throw CocoaError(.fileWriteUnknown) }
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                guard let background = bitmap.colorAt(x: 8, y: image.height / 2)?.usingColorSpace(.sRGB) else {
                     throw CocoaError(.fileWriteUnknown)
                 }
-                let output = root.appendingPathComponent("running-app-window.png")
+                let brightness = (background.redComponent + background.greenComponent + background.blueComponent) / 3
+                guard (theme == "light" ? brightness > 0.65 : brightness < 0.35),
+                      let bytes = bitmap.representation(using: .png, properties: [:]) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                let output = root.appendingPathComponent("running-app-window-\(language)-\(theme).png")
                 let descriptor = output.path.withCString {
                     open($0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
                 }
@@ -77,7 +88,7 @@ struct CaptureWindow {
                 let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                 try handle.write(contentsOf: bytes)
                 try handle.close()
-                print("Captured the specified application window: \(image.width)x\(image.height)")
+                print("Captured the specified application window: \(image.width)x\(image.height); requested language=\(language), theme=\(theme). Theme pixel checked; text requires visual review.")
                 return
             }
             guard windows.isEmpty else { throw CocoaError(.fileReadUnknown) }

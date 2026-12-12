@@ -30,8 +30,15 @@ const home = path.join(root, 'home');
 const index = path.join(codex, 'session_index.jsonl');
 const manifest = path.join(root, 'fixture-paths.json');
 const ids = ['019127f4-35ae-7c73-9e72-a10123456789', '019127f4-35ae-7c73-9e72-a10123456780'];
-const titles = ['Проверка загрузки событий', 'Обновить настройки уведомлений'];
-const activities = ['Проверяю обработку событий', 'Проверяю работу уведомлений'];
+const language = process.argv[4];
+if (!['ru', 'en'].includes(language)) throw new Error('Expected ru or en fixture language');
+const titles = language === 'ru' ? ['Проверка загрузки событий', 'Обновить настройки уведомлений']
+  : ['Review event loading', 'Update notification settings'];
+const activities = language === 'ru' ? ['Проверяю обработку событий', 'Проверяю работу уведомлений']
+  : ['Checking event processing', 'Checking notifications'];
+const steps = language === 'ru' ? ['Изучить источник событий', 'Проверить загрузку данных',
+  'Проверить обработку событий', 'Сравнить результаты']
+  : ['Inspect the event source', 'Check data loading', 'Check event processing', 'Compare results'];
 const now = () => new Date().toISOString();
 const line = value => `${JSON.stringify(value)}\n`;
 
@@ -58,7 +65,7 @@ if (process.argv[2] === 'create') {
   const dayDirectory = path.join(monthDirectory, day);
   for (const directory of [yearDirectory, monthDirectory, dayDirectory]) fs.mkdirSync(directory, { mode: 0o700 });
   const rolloutFiles = ids.map(id => path.join(dayDirectory, `rollout-${year}-${month}-${day}T15-31-00-${id}.jsonl`));
-  writeNew(manifest, JSON.stringify(rolloutFiles));
+  writeNew(manifest, JSON.stringify({ language, rolloutFiles }));
   writeNew(index, ids.map((id, i) => line({ id, thread_name: titles[i] })).join(''));
   ids.forEach((id, i) => {
     const rows = [
@@ -68,10 +75,10 @@ if (process.argv[2] === 'create') {
     if (i === 0) rows.push({ timestamp: now(), type: 'response_item', payload: {
       type: 'function_call', name: 'update_plan', turn_id: `turn-${i}`,
       arguments: JSON.stringify({ plan: [
-        { step: 'Изучить источник событий', status: 'completed' },
-        { step: 'Проверить загрузку данных', status: 'completed' },
-        { step: 'Проверить обработку событий', status: 'in_progress' },
-        { step: 'Сравнить результаты', status: 'pending' }
+        { step: steps[0], status: 'completed' },
+        { step: steps[1], status: 'completed' },
+        { step: steps[2], status: 'in_progress' },
+        { step: steps[3], status: 'pending' }
       ] })
     }});
     writeNew(rolloutFiles[i], rows.map(line).join(''));
@@ -81,8 +88,11 @@ if (process.argv[2] === 'create') {
   if (!values.isFile() || values.isSymbolicLink() || values.nlink !== 1 || fs.realpathSync(manifest) !== manifest) {
     throw new Error('Unexpected fixture manifest');
   }
-  const rolloutFiles = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-  if (!Array.isArray(rolloutFiles) || rolloutFiles.length !== ids.length) throw new Error('Invalid fixture manifest');
+  const stored = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  const rolloutFiles = stored.rolloutFiles;
+  if (stored.language !== language || !Array.isArray(rolloutFiles) || rolloutFiles.length !== ids.length) {
+    throw new Error('Invalid fixture manifest');
+  }
   rolloutFiles.forEach((file, i) => {
     const relative = path.relative(sessions, file);
     if (!/^\d{4}\/\d{2}\/\d{2}\/rollout-\d{4}-\d{2}-\d{2}T15-31-00-[0-9a-f-]+\.jsonl$/.test(relative) ||

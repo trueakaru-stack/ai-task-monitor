@@ -3,9 +3,11 @@ set -euo pipefail
 
 # Diagnostic only: the caller supplies an already verified DMG under the
 # disposable runner root. This script never reads a real Codex profile.
-test "$#" = 2
+test "$#" = 4
 task_dmg="$1"
 task_expected_sha="$2"
+task_language="$3"
+task_theme="$4"
 test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "${RUNNER_OS:-}" = macOS
@@ -18,6 +20,8 @@ case "$task_root" in /Users/runner/work/_temp/aitm-card-tests.*) ;; *) exit 1;; 
 case "$task_control" in /Users/runner/work/_temp/aitm-card-control.*/mount) ;; *) exit 1;; esac
 case "$task_dmg" in "$task_root"/*) ;; *) exit 1;; esac
 [[ "$task_expected_sha" =~ ^[0-9a-f]{64}$ ]]
+case "$task_language" in ru|en) ;; *) exit 1;; esac
+case "$task_theme" in light|dark) ;; *) exit 1;; esac
 test -d "$task_root" && test ! -L "$task_root"
 test "$(cd -P "$task_root" && pwd -P)" = "$task_root"
 test -f "$task_dmg" && test ! -L "$task_dmg"
@@ -82,20 +86,21 @@ test -d "$task_app" && test ! -L "$task_app" && test -x "$task_binary" && test !
 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/codesign --verify --deep --strict "$task_app"
 task_scripts="$task_root/source/.github/macos-live-window-evidence-20261212"
 task_swiftc="$DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
-AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_node" "$task_scripts/fixtures.mjs" create "$task_fixture"
+AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_node" "$task_scripts/fixtures.mjs" create "$task_fixture" "$task_language"
 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_swiftc" -parse-as-library \
   "$task_scripts/CaptureWindow.swift" -o "$task_fixture/capture-window"
 AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" /usr/bin/env \
   "CODEX_HOME=$task_fixture/codex" "AI_TASK_MONITOR_SUPPORT_DIR=$task_fixture/support" \
-  "CFFIXED_USER_HOME=$task_fixture/home" "$task_binary" >"$task_fixture/application.log" 2>&1 &
+  "CFFIXED_USER_HOME=$task_fixture/home" "$task_binary" -languageMode "$task_language" -appearanceMode "$task_theme" >"$task_fixture/application.log" 2>&1 &
 task_pid=$!
 sleep 2
 test "$(/bin/ps -p "$task_pid" -o comm=)" = "$task_binary"
-AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_node" "$task_scripts/fixtures.mjs" activate "$task_fixture"
+AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_node" "$task_scripts/fixtures.mjs" activate "$task_fixture" "$task_language"
 sleep 4
 test "$(/bin/ps -p "$task_pid" -o comm=)" = "$task_binary"
-AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_fixture/capture-window" "$task_pid" "$task_fixture" "$task_binary"
-test -s "$task_fixture/running-app-window.png" && test ! -L "$task_fixture/running-app-window.png"
+AITM_TEST_SANDBOX_POLICY="$task_policy" "$task_run" "$task_fixture/capture-window" "$task_pid" "$task_fixture" "$task_binary" "$task_language" "$task_theme"
+task_capture="$task_fixture/running-app-window-$task_language-$task_theme.png"
+test -s "$task_capture" && test ! -L "$task_capture"
 printf 'Inspected image SHA-256: %s\n' "$task_expected_sha"
-printf 'Captured running-app window: %s\n' "$task_fixture/running-app-window.png"
+printf 'Captured running-app window: %s\n' "$task_capture"
 (cd "$task_control" && /usr/bin/shasum -a 256 -c controls.sha256)

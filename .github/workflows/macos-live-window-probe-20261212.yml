@@ -253,14 +253,14 @@ jobs:
         run: |
           set -euo pipefail
           /bin/bash "$AITM_TEST_TASK_ROOT/source/.github/macos-live-window-evidence-20261212/capture.sh" \
-            "$AITM_TEST_TASK_ROOT/temp/AITaskMonitor-macOS-0.3.19.dmg" d4e1f0c5d538903ddb1c853a37c2b5befe3bcf1dbf8c03633013631bb6b8c7b5
+            "$AITM_TEST_TASK_ROOT/temp/AITaskMonitor-macOS-0.3.19.dmg" d4e1f0c5d538903ddb1c853a37c2b5befe3bcf1dbf8c03633013631bb6b8c7b5 ru light
       - name: Save only the application capture and its isolated log
         if: ${{ always() && !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: macos-0319-real-app-window
           path: |
-            ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-live-app.*/running-app-window.png
+            ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-live-app.*/running-app-window-*.png
             ${{ runner.temp }}/aitm-card-tests.*/temp/aitm-live-app.*/application.log
           if-no-files-found: warn
           retention-days: 7
