@@ -672,7 +672,6 @@ final class CodexGroupingVisualTests: XCTestCase {
         XCTAssertGreaterThan(estimatedBottom, 1)
         XCTAssertNotNil(scroll.verticalScroller as? OverlayScrollerProbe.PlanScroller)
         let topY: CGFloat = document.isFlipped ? 0 : estimatedBottom
-        let bottomY: CGFloat = document.isFlipped ? estimatedBottom : 0
         clip.scroll(to: NSPoint(x: 0, y: topY))
         scroll.reflectScrolledClipView(clip)
         settle()
@@ -684,9 +683,12 @@ final class CodexGroupingVisualTests: XCTestCase {
             : document.bounds.maxY - agentInDocument.maxY
         XCTAssertEqual(titleGap, 12, accuracy: 2, "The title-level list keeps its 12-point top spacing")
         try dragToEnd(scroll, fieldName: "Step 9", label: "paused")
-        clip.scroll(to: NSPoint(x: 0, y: bottomY))
+        let postDragExtent = max(0, document.bounds.height - clip.bounds.height)
+        print("AITM post-drag before explicit scroll: initialEstimate=\(estimatedBottom) currentExtent=\(postDragExtent) offset=\(clip.bounds.origin.y) knob=\(scroll.verticalScroller?.doubleValue ?? -1)")
+        clip.scroll(to: NSPoint(x: 0, y: document.isFlipped ? postDragExtent : 0))
         scroll.reflectScrolledClipView(clip)
         settle()
+        print("AITM post-drag after explicit scroll: currentExtent=\(max(0, document.bounds.height - clip.bounds.height)) offset=\(clip.bounds.origin.y) knob=\(scroll.verticalScroller?.doubleValue ?? -1) lastPresent=\(findField("Step 9", in: hosting) != nil)")
         let lastStep = try XCTUnwrap(findField("Step 9", in: hosting))
         XCTAssertTrue(lastStep.enclosingScrollView === scroll)
         XCTAssertEqual(lastStep.convert(lastStep.bounds, to: hosting).minX, agentX, accuracy: 1)
