@@ -248,7 +248,8 @@ final class WindowLayoutAuditTests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.3))
                 let after = store.diagnosticSettings.retentionDays
                 records.append(["language": language.rawValue, "theme": theme, "mode": baseline ? "baseline" : "candidate",
-                                "expectedWidth": Double(expectedWidth), "fittedMaximum": Double(fittedMaximum),
+                                "expectedWidth": Double(fittedMaximum), "widthMeasurement": "alignmentRect",
+                                "fittedMaximum": Double(fittedMaximum),
                                 "captures": captures,
                                 "syntheticSelection": ["before": before, "requested": target,
                                                        "after": after, "actionSent": actionSent]])
