@@ -56,6 +56,8 @@ Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacySecret) 'agent-o
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacySecretMultipart) 'agent-one' 'turn-one') -ceq '') 'An empty summary part hid a newer sensitive summary.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacyNoHeading) 'agent-one' 'turn-one') -ceq '') 'A private unlabelled summary or an older commentary was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$comment,$legacyDuplicate) 'agent-one' 'turn-one') -ceq '') 'An ambiguous legacy summary or an older commentary was exposed.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$laterStart,$legacy) 'agent-one' 'turn-one' $true) -ceq '') 'A conflicting newer turn was ignored in favor of long-turn proof.'
+Require ((Codex-ParseLastAgentActivity @($legacy) 'agent-one' 'turn-one' $true) -ceq 'Examining the latest evidence') 'A verified long turn without a boundary in the tail lost its summary.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$foreignComment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'Commentary from another turn was exposed.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$terminal,$comment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'A record after the turn completed was attributed to it.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$foreignTerminal,$comment) 'agent-one' 'turn-one') -ceq 'Checking the visible result') 'A foreign terminal hid newer commentary from this turn.'
@@ -63,6 +65,8 @@ Require ((Codex-ParseLastAgentActivity @($start,$record,$foreignStart,$comment) 
 Require ((Codex-ParseLastAgentActivity @($start,$record,$ambiguousStart,$comment) 'agent-one' 'turn-one') -ceq '') 'An ambiguous start was trusted.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$ambiguousStart,$comment) 'agent-one' 'turn-one' $true) -ceq '') 'An ambiguous start was trusted with long-turn evidence.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$ownTerminal,$comment) 'agent-one' 'turn-one') -ceq 'Examining event-label wording') 'An own terminal failed to end the current turn.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$ownTerminal) 'agent-one' 'turn-one' $false $true) -ceq '') 'A terminated turn kept its last action in an active card.'
+Require ((Codex-ParseLastAgentActivity @($start,$record,$foreignTerminal) 'agent-one' 'turn-one' $false $true) -ceq 'Examining event-label wording') 'Another task terminal hid the active task action.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$ambiguousTerminal,$comment) 'agent-one' 'turn-one') -ceq '') 'An ambiguous terminal was trusted.'
 Require ((Codex-ParseLastAgentActivity @($start,$record,$invalidTerminal,$comment) 'agent-one' 'turn-one') -ceq '') 'A terminal with an invalid thread identity was trusted.'
 foreach($unsafe in @($unsafeComment,$unsafeMultipart,$unsafeAgentMessage,$unsafeItemMessage,$unsafeItemMultipart,$invalidComment,$invalidAgentMessage,$invalidItemMessage,$ambiguousComment)){
@@ -108,8 +112,25 @@ try{
  $file=Get-Item -LiteralPath $path
  $version=[PSCustomObject]@{FileLength=[long]$file.Length;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks}
  Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $version) -ceq 'Checking the visible result') 'The synthetic cached commentary was not loaded.'
+ $checkpointLength=[long]$file.Length
+ $checkpointBytes=[IO.File]::ReadAllBytes($path)
+ $anchorStart=[Math]::Max(0,$checkpointBytes.Length-256)
+ $anchor=[byte[]]::new($checkpointBytes.Length-$anchorStart)
+ [Array]::Copy($checkpointBytes,$anchorStart,$anchor,0,$anchor.Length)
+ $hash=[Security.Cryptography.SHA256]::Create()
+ try{
+  $checkpointDigest=[BitConverter]::ToString($hash.ComputeHash($anchor)).Replace('-','')
+  $checkpointTailDigest=[BitConverter]::ToString($hash.ComputeHash($checkpointBytes)).Replace('-','')
+ }finally{$hash.Dispose()}
+ $anchored=Read-ObservedCodexTail $path 'agent-one' 2097152 $true $checkpointLength $checkpointDigest
+ Require ($anchored -and $anchored.Contains('Checking the visible result')) 'A verified checkpoint tail could not be read.'
+ Require (-not (Read-ObservedCodexTail $path 'agent-one' 2097152 $true $checkpointLength ('0'*64))) 'A checkpoint with a different anchor was trusted.'
+ Require ([bool](Read-ObservedCodexTail $path 'agent-one' 2097152 $true $checkpointLength $checkpointDigest $checkpointLength $checkpointTailDigest)) 'The verified checkpoint tail digest was rejected.'
+ Require (-not (Read-ObservedCodexTail $path 'agent-one' 2097152 $true $checkpointLength $checkpointDigest $checkpointLength ('0'*64))) 'A checkpoint with a different tail digest was trusted.'
  $middle=[int][Math]::Floor($legacy.Length/2)
  [IO.File]::AppendAllText($path,$legacy.Substring(0,$middle),$utf8)
+ $anchored=Read-ObservedCodexTail $path 'agent-one' 2097152 $true $checkpointLength $checkpointDigest
+ Require ($anchored -and $anchored.Contains('Checking the visible result') -and -not $anchored.Contains('PRIVATE_REASONING')) 'A later partial append invalidated or contaminated a verified checkpoint.'
  Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $version) -ceq '') 'A short incomplete record reused an older cached commentary.'
  [IO.File]::AppendAllText($path,($legacy.Substring($middle)+"`n"),$utf8)
  Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-one' $path $identity $version) -ceq 'Examining the latest evidence') 'A stale observer version hid the newer complete heading.'
@@ -134,6 +155,40 @@ try{
  for($i=0;$i -lt 17;$i++){[IO.File]::AppendAllText($path,($padding+"`n"),$utf8)}
  [IO.File]::AppendAllText($path,($legacy+"`n"),$utf8)
  Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null) -ceq '') 'A summary was exposed without a verified turn boundary inside the bounded scan.'
+ $file=Get-Item -LiteralPath $path
+ $terminalProof=[PSCustomObject]@{Ready=$true;Lifecycle='task_complete';IdentityToken=$identity;TurnId='turn-two';FileLength=[long]$file.Length;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks}
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $terminalProof) -ceq '') 'A terminal lifecycle proof was accepted as an active turn.'
+ $checkpointLength=[long]$file.Length
+ $stream=[IO.File]::OpenRead($path)
+ try{
+  $anchor=[byte[]]::new([int][Math]::Min(256,$checkpointLength))
+  [void]$stream.Seek($checkpointLength-$anchor.Length,[IO.SeekOrigin]::Begin)
+  if($stream.Read($anchor,0,$anchor.Length) -ne $anchor.Length){throw 'Could not read synthetic checkpoint anchor.'}
+  $checkpointTail=[byte[]]::new([int][Math]::Min(2097152,$checkpointLength))
+  [void]$stream.Seek($checkpointLength-$checkpointTail.Length,[IO.SeekOrigin]::Begin)
+  $read=0;while($read -lt $checkpointTail.Length){$n=$stream.Read($checkpointTail,$read,$checkpointTail.Length-$read);if($n -le 0){throw 'Could not read synthetic checkpoint tail.'};$read+=$n}
+ }finally{$stream.Dispose()}
+ $hash=[Security.Cryptography.SHA256]::Create()
+ try{
+  $checkpointDigest=[BitConverter]::ToString($hash.ComputeHash($anchor)).Replace('-','')
+  $checkpointTailDigest=[BitConverter]::ToString($hash.ComputeHash($checkpointTail)).Replace('-','')
+ }finally{$hash.Dispose()}
+ $activeProof=[PSCustomObject]@{Ready=$true;Lifecycle='task_started';IdentityToken=$identity;TurnId='turn-two';FileLength=$checkpointLength;LastWriteUtcTicks=$file.LastWriteTimeUtc.Ticks;AnchorDigest=$checkpointDigest;TailLength=[long]$checkpointTail.Length;TailDigest=$checkpointTailDigest}
+ $activeProof.AnchorDigest='invalid'
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq '') 'A malformed checkpoint anchor was trusted.'
+ $activeProof.AnchorDigest=$checkpointDigest
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq 'Examining the latest evidence') 'A verified active checkpoint lost its action.'
+ $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::ReadWrite)
+ try{
+  [void]$stream.Seek($checkpointLength-300,[IO.SeekOrigin]::Begin);$original=$stream.ReadByte()
+  [void]$stream.Seek($checkpointLength-300,[IO.SeekOrigin]::Begin);$stream.WriteByte([byte]($original -bxor 1));$stream.Flush()
+  Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq '') 'An altered checkpoint tail outside the anchor was trusted.'
+  [void]$stream.Seek($checkpointLength-300,[IO.SeekOrigin]::Begin);$stream.WriteByte([byte]$original);$stream.Flush()
+ }finally{$stream.Dispose()}
+ [IO.File]::AppendAllText($path,'{"type":"event_msg","payload":',$utf8)
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq '') 'A checkpoint was trusted across an unverified later append.'
+ $activeProof.AnchorDigest='0'*64
+ Require ((Codex-LastAgentActivity 'agent-one' 'turn:turn-two' $path $identity $null $activeProof) -ceq '') 'A checkpoint with a mismatched anchor exposed an action.'
 }finally{
  if([IO.File]::Exists($path)){[IO.File]::Delete($path)}
  if([IO.Directory]::Exists($fixture)){[IO.Directory]::Delete($fixture)}

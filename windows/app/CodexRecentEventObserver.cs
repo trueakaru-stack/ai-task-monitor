@@ -32,8 +32,20 @@ namespace AITaskMonitor.CodexObservation
         public long StartedUtcTicks { get; internal set; }
         public long FileLength { get; internal set; }
         public long LastWriteUtcTicks { get; internal set; }
+        // SHA-256 of the last (at most) 256 bytes ending at FileLength. The
+        // result describes that complete prefix, not necessarily current EOF.
+        public string AnchorDigest { get; internal set; }
+        // SHA-256 of the last TailLength bytes of this same prefix.
+        public int TailLength { get; internal set; }
+        public string TailDigest { get; internal set; }
+        // Set for an incrementally advanced proof. These values allow the
+        // consumer to validate the same byte range before deriving activity.
+        public long FromFileLength { get; internal set; }
+        public string DeltaDigest { get; internal set; }
         public long BytesScanned { get; internal set; }
         public long CheckCount { get; internal set; }
+        internal object Issuer;
+        internal string SourceThreadId, SourcePath;
     }
 
     public sealed class LifecyclePrefixSnapshot
@@ -65,6 +77,7 @@ namespace AITaskMonitor.CodexObservation
         private const int BytesPerPass = 262144;
         private const int AnchorLength = 256;
         private readonly object gate = new object();
+        private readonly object proofIssuer = new object();
         private readonly string root;
         private readonly WaitHandle fixtureGate;
         private readonly CodexLongLifecycleReader longReader;
@@ -117,7 +130,111 @@ namespace AITaskMonitor.CodexObservation
 
         public LongLifecycleSnapshot LongLifecycle(string threadId, string path, string identity)
         {
-            return longReader.Snapshot(threadId, path, identity);
+            LongLifecycleSnapshot proof = longReader.Snapshot(threadId, path, identity);
+            if (proof.Ready)
+            {
+                proof.Issuer = proofIssuer;
+                proof.SourceThreadId = threadId;
+                proof.SourcePath = Path.GetFullPath(path);
+            }
+            return proof;
+        }
+
+        // Advance a proof for a complete prefix without requiring the writer
+        // to stop. The returned version is the sampled complete boundary, not
+        // a claim that no bytes have arrived after it.
+        public LongLifecycleSnapshot AdvanceLongSnapshot(string threadId, string path, string identity,
+                                                         LongLifecycleSnapshot proof)
+        {
+            byte[] range = null, check = null, delta = null;
+            try
+            {
+                lock (gate) { if (disposed) return new LongLifecycleSnapshot(); }
+                if (proof == null || !proof.Ready || !Object.ReferenceEquals(proof.Issuer, proofIssuer) ||
+                    !ValidId(threadId, 128, false) || !String.Equals(threadId, proof.SourceThreadId, StringComparison.Ordinal) ||
+                    String.IsNullOrEmpty(identity) || !String.Equals(identity, proof.IdentityToken, StringComparison.Ordinal) ||
+                    !ValidTurn(proof.TurnId) || proof.FileLength <= 0 || proof.LastWriteUtcTicks <= 0 ||
+                    proof.TailLength != (int)Math.Min((long)MaximumAppend, proof.FileLength) || String.IsNullOrEmpty(proof.TailDigest) ||
+                    (proof.Lifecycle != "task_started" && proof.Lifecycle != "task_complete" && proof.Lifecycle != "turn_aborted"))
+                    return new LongLifecycleSnapshot();
+                string normalized = Path.GetFullPath(path);
+                if (!normalized.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    !normalized.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(normalized, proof.SourcePath, StringComparison.OrdinalIgnoreCase))
+                    return new LongLifecycleSnapshot();
+
+                using (SafeFileHandle handle = OpenRead(normalized))
+                using (FileStream file = new FileStream(handle, FileAccess.Read, 4096, false))
+                {
+                    FileIdentity before = Identify(handle, normalized);
+                    long beforeTicks = DateTime.FromFileTimeUtc(before.WriteStamp).Ticks;
+                    if (before.Length < proof.FileLength || before.Length - proof.FileLength > MaximumAppend ||
+                        beforeTicks < proof.LastWriteUtcTicks ||
+                        (before.Length == proof.FileLength && beforeTicks != proof.LastWriteUtcTicks))
+                        return new LongLifecycleSnapshot();
+                    byte[] header = ReadHeader(file, threadId);
+                    if (!String.Equals(MakeIdentityToken(before, header), identity, StringComparison.Ordinal))
+                        return new LongLifecycleSnapshot();
+                    byte[] previousAnchor = ReadAnchor(file, proof.FileLength);
+                    if (previousAnchor.Length == 0 || previousAnchor[previousAnchor.Length - 1] != 10 ||
+                        !String.Equals(HashBytes(previousAnchor), proof.AnchorDigest, StringComparison.Ordinal))
+                        return new LongLifecycleSnapshot();
+
+                    int count = (int)(before.Length - proof.FileLength);
+                    long rangeStart = proof.FileLength - proof.TailLength;
+                    int rangeLength = proof.TailLength + count;
+                    range = new byte[rangeLength];
+                    file.Seek(rangeStart, SeekOrigin.Begin); ReadExactly(file, range);
+                    if (!String.Equals(HashBytes(range, 0, proof.TailLength), proof.TailDigest, StringComparison.Ordinal))
+                        return new LongLifecycleSnapshot();
+                    delta = new byte[count];
+                    Buffer.BlockCopy(range, proof.TailLength, delta, 0, count);
+                    if (count > 0 && delta[count - 1] != 10)
+                        return new LongLifecycleSnapshot();
+                    string lifecycle = proof.Lifecycle, turn = proof.TurnId;
+                    long started = proof.StartedUtcTicks;
+                    CodexLongLifecycleReader.ScanForward(delta, threadId, ref lifecycle, ref turn, ref started);
+                    check = new byte[rangeLength];
+                    file.Seek(rangeStart, SeekOrigin.Begin); ReadExactly(file, check);
+                    if (!Same(range, check)) return new LongLifecycleSnapshot();
+                    int tailLength = (int)Math.Min((long)MaximumAppend, before.Length);
+                    string tailDigest = HashBytes(range, rangeLength - tailLength, tailLength);
+                    byte[] currentAnchor = ReadAnchor(file, before.Length);
+                    VerifyStillSelected(handle, normalized, before);
+                    if (!Same(header, ReadHeader(file, threadId)) ||
+                        !Same(previousAnchor, ReadAnchor(file, proof.FileLength)) ||
+                        !Same(currentAnchor, ReadAnchor(file, before.Length)))
+                        return new LongLifecycleSnapshot();
+                    lock (gate) { if (disposed) return new LongLifecycleSnapshot(); }
+                    return new LongLifecycleSnapshot {
+                        Ready = true, IdentityToken = identity, Lifecycle = lifecycle, TurnId = turn,
+                        StartedUtcTicks = started, FileLength = before.Length, LastWriteUtcTicks = beforeTicks,
+                        AnchorDigest = HashBytes(currentAnchor), TailLength = tailLength, TailDigest = tailDigest,
+                        FromFileLength = proof.FileLength,
+                        DeltaDigest = HashBytes(delta), BytesScanned = count, CheckCount = 1,
+                        Issuer = proofIssuer, SourceThreadId = threadId, SourcePath = normalized
+                    };
+                }
+            }
+            catch { return new LongLifecycleSnapshot(); }
+            finally
+            {
+                if (range != null) Array.Clear(range, 0, range.Length);
+                if (check != null) Array.Clear(check, 0, check.Length);
+                if (delta != null) Array.Clear(delta, 0, delta.Length);
+            }
+        }
+
+        internal static string HashBytes(byte[] bytes)
+        {
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "");
+        }
+
+        internal static string HashBytes(byte[] bytes, int offset, int count)
+        {
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(bytes, offset, count)).Replace("-", "");
         }
 
         public LifecyclePrefixSnapshot LifecyclePrefix(string threadId, string path, string identity,
@@ -915,7 +1032,9 @@ namespace AITaskMonitor.CodexObservation
                 if (result == null) return new LongLifecycleSnapshot { BytesScanned = entry.Scanned, CheckCount = entry.Checks };
                 return new LongLifecycleSnapshot { Ready = true, IdentityToken = result.IdentityToken, Lifecycle = result.Lifecycle,
                     TurnId = result.TurnId, StartedUtcTicks = result.StartedUtcTicks, FileLength = result.FileLength,
-                    LastWriteUtcTicks = result.LastWriteUtcTicks, BytesScanned = entry.Scanned, CheckCount = entry.Checks };
+                    LastWriteUtcTicks = result.LastWriteUtcTicks, AnchorDigest = result.AnchorDigest,
+                    TailLength = result.TailLength, TailDigest = result.TailDigest,
+                    FromFileLength = -1, DeltaDigest = "", BytesScanned = entry.Scanned, CheckCount = entry.Checks };
             }
         }
 
@@ -929,20 +1048,19 @@ namespace AITaskMonitor.CodexObservation
                     if (disposed) return;
                     long now = Stopwatch.GetTimestamp();
                     long cutoff = now - IdleSeconds * Stopwatch.Frequency;
-                    foreach (string id in new List<string>(entries.Keys)) if (entries[id].Requested < cutoff) entries.Remove(id);
+                    foreach (string id in new List<string>(entries.Keys))
+                    {
+                        if (entries[id].Requested < cutoff) entries.Remove(id);
+                    }
                     if (entries.Count == 0) { worker = null; return; }
-                    List<string> ids = new List<string>(); bool keepPolling = false;
+                    List<string> ids = new List<string>();
                     foreach (KeyValuePair<string, Entry> item in entries)
                     {
-                        bool recent = now - item.Value.Requested < 4 * Stopwatch.Frequency;
-                        bool settled = item.Value.Cursor != null && item.Value.Cursor.Found && item.Value.Cursor.Verified;
-                        if (recent && settled) keepPolling = true;
                         if (item.Value.Checked == 0 || item.Value.Requested > item.Value.Checked ||
-                            (item.Value.Cursor != null && !item.Value.Cursor.Exhausted && (!item.Value.Cursor.Found || !item.Value.Cursor.Verified)) ||
-                            (recent && settled && now - item.Value.Checked >= Stopwatch.Frequency / 25))
+                            (item.Value.Cursor != null && !item.Value.Cursor.Exhausted && (!item.Value.Cursor.Found || !item.Value.Cursor.Verified)))
                             ids.Add(item.Key);
                     }
-                    if (ids.Count == 0 && !keepPolling) { worker = null; return; }
+                    if (ids.Count == 0) { worker = null; return; }
                     if (ids.Count > 0)
                     {
                         ids.Sort(StringComparer.Ordinal);
@@ -964,7 +1082,8 @@ namespace AITaskMonitor.CodexObservation
                     {
                         long retained = cursor == null ? 0 : cursor.Carry.Length;
                         foreach (Entry other in entries.Values)
-                            if (!Object.ReferenceEquals(other, current) && other.Cursor != null) retained += other.Cursor.Carry.Length;
+                            if (!Object.ReferenceEquals(other, current) && other.Cursor != null)
+                                retained += other.Cursor.Carry.Length;
                         if (retained > MaximumRetainedBytes) { cursor = null; result = null; }
                         current.Cursor = cursor;
                         current.Scanned = cursor == null ? 0 : cursor.Scanned;
@@ -1055,17 +1174,33 @@ namespace AITaskMonitor.CodexObservation
                 if (appended.Length > 0 && appended[appended.Length - 1] != 10) return null;
                 string lifecycle = cursor.Lifecycle, turn = cursor.Turn; long started = cursor.StartedTicks;
                 ScanForward(appended, entry.Id, ref lifecycle, ref turn, ref started);
+                byte[] checkAppended = new byte[(int)available]; file.Seek(cursor.End, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, checkAppended);
+                if (!CodexRecentEventObserver.Same(appended, checkAppended)) { cursor = null; return null; }
+                int tailLength = (int)Math.Min((long)MaximumAppend, before.Length);
+                byte[] proofTail = new byte[tailLength], proofTailCheck = new byte[tailLength];
+                string tailDigest;
+                try
+                {
+                    file.Seek(before.Length - tailLength, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, proofTail);
+                    file.Seek(before.Length - tailLength, SeekOrigin.Begin); CodexRecentEventObserver.ReadExactly(file, proofTailCheck);
+                    if (!CodexRecentEventObserver.Same(proofTail, proofTailCheck)) { cursor = null; return null; }
+                    tailDigest = CodexRecentEventObserver.HashBytes(proofTail);
+                }
+                finally { Array.Clear(proofTail, 0, proofTail.Length); Array.Clear(proofTailCheck, 0, proofTailCheck.Length); }
+                byte[] currentAnchor = CodexRecentEventObserver.ReadAnchor(file, before.Length);
                 CodexRecentEventObserver.FileIdentity final = CodexRecentEventObserver.VerifyStillSelected(handle, entry.Path, before);
                 if (!CodexRecentEventObserver.Same(cursor.Header, CodexRecentEventObserver.ReadHeader(file, entry.Id)) ||
                     !CodexRecentEventObserver.Same(cursor.EndAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.End)) ||
-                    !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)))
+                    !CodexRecentEventObserver.Same(cursor.PositionAnchor, CodexRecentEventObserver.ReadAnchor(file, cursor.Position)) ||
+                    !CodexRecentEventObserver.Same(currentAnchor, CodexRecentEventObserver.ReadAnchor(file, before.Length)))
                 { cursor = null; return null; }
-                if (final.Length != before.Length || final.WriteStamp != before.WriteStamp) return null;
                 cursor.Lifecycle = lifecycle; cursor.Turn = turn; cursor.StartedTicks = started;
-                cursor.End = final.Length; cursor.LastLength = final.Length; cursor.LastWrite = final.WriteStamp;
-                cursor.EndAnchor = CodexRecentEventObserver.ReadAnchor(file, final.Length);
+                cursor.End = before.Length; cursor.LastLength = final.Length; cursor.LastWrite = final.WriteStamp;
+                cursor.EndAnchor = currentAnchor;
                 return new LongLifecycleSnapshot { Ready = true, IdentityToken = identity, Lifecycle = lifecycle, TurnId = turn,
-                    StartedUtcTicks = started, FileLength = final.Length, LastWriteUtcTicks = DateTime.FromFileTimeUtc(final.WriteStamp).Ticks };
+                    StartedUtcTicks = started, FileLength = before.Length, LastWriteUtcTicks = DateTime.FromFileTimeUtc(before.WriteStamp).Ticks,
+                    AnchorDigest = CodexRecentEventObserver.HashBytes(currentAnchor), TailLength = tailLength, TailDigest = tailDigest,
+                    FromFileLength = -1, DeltaDigest = "" };
             }
         }
 
@@ -1116,7 +1251,7 @@ namespace AITaskMonitor.CodexObservation
             return false;
         }
 
-        private static void ScanForward(byte[] data, string id, ref string lifecycle, ref string turn, ref long started)
+        internal static void ScanForward(byte[] data, string id, ref string lifecycle, ref string turn, ref long started)
         {
             int start = 0;
             for (int i = 0; i < data.Length; i++)

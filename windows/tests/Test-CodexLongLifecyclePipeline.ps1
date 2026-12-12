@@ -5,19 +5,26 @@ Add-Type -TypeDefinition @'
 using System;
 using System.IO;
 using System.Text;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 public sealed class SyntheticLongAppender : IDisposable {
  private readonly string path; private readonly Task task; private volatile bool stopped;
- private int writes, failed;
+ private readonly object gate = new object(); private readonly Queue<byte[]> pending = new Queue<byte[]>();
+ private int writes, failed, queuedWrites;
  public int Writes { get { return Volatile.Read(ref writes); } }
  public bool Failed { get { return Volatile.Read(ref failed) != 0; } }
+ public int QueuedWrites { get { return Volatile.Read(ref queuedWrites); } }
+ public void Enqueue(string line) { lock(gate) { pending.Enqueue(Encoding.UTF8.GetBytes(line+"\n")); } }
  public SyntheticLongAppender(string path) { this.path=path; task=Task.Factory.StartNew(Work); }
  private void Work() {
   byte[] data=Encoding.UTF8.GetBytes("{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}\n");
   try {
    using(var file=new FileStream(path,FileMode.Append,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete)) {
-    while(!stopped) { file.Write(data,0,data.Length);file.Flush();Interlocked.Increment(ref writes);Thread.Sleep(100); }
+    while(!stopped) {
+     byte[] next; bool queued; lock(gate) { queued = pending.Count > 0; next = queued ? pending.Dequeue() : data; }
+     file.Write(next,0,next.Length);file.Flush();Interlocked.Increment(ref writes);if(queued) Interlocked.Increment(ref queuedWrites);Thread.Sleep(25);
+    }
    }
   } catch { Interlocked.Exchange(ref failed,1); }
  }
@@ -89,6 +96,47 @@ try{
    Start-Sleep -Milliseconds 80
   }while($watch.ElapsedMilliseconds -lt 30000)
   Require (-not $appender.Failed -and $appender.Writes -ge 5) 'The sustained synthetic append did not run during the search.'
+  if($null -ne $card){
+   # Exercise the transition after the first successful observation as well
+   # as the initial eventual success. The running task must not lose its
+   # displayed last action during normal concurrent appends.
+   for($sample=0;$sample -lt 8;$sample++){
+    Start-Sleep -Milliseconds 100
+    $nextSnapshot=Source-Snapshot
+    $matches=@($nextSnapshot.Tasks|Where-Object {[string]$_.Id -ceq $id -and [string]$_.StartKey -ceq 'turn:long-turn' -and $_.Active})
+    $sameTask=@($nextSnapshot.Tasks|Where-Object {[string]$_.Id -ceq $id})
+    Require ($matches.Count -eq 1 -and [string]$matches[0].TaskLastActivity -ceq 'Synthetic pipeline heading') ('The action disappeared during a concurrent refresh; sample='+$sample+'; tasks='+$sameTask.Count+'; active-turn='+$matches.Count+'; activity-present='+($sameTask.Count -eq 1 -and [bool]$sameTask[0].TaskLastActivity)+'; identity-present='+($sameTask.Count -eq 1 -and [bool]$sameTask[0].ActivityIdentity)+'.')
+   }
+   $ending=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_complete';turn_id='long-turn'}}|ConvertTo-Json -Compress
+   $queuedBefore=$appender.QueuedWrites;$appender.Enqueue($ending)
+   $endingWatch=[Diagnostics.Stopwatch]::StartNew();$ended=$false
+   do{
+    if($appender.QueuedWrites -le $queuedBefore){Start-Sleep -Milliseconds 30;continue}
+    $current=Source-Snapshot
+    if(@($current.Tasks|Where-Object {[string]$_.Id -ceq $id}).Count -eq 0){$ended=$true;break}
+    Start-Sleep -Milliseconds 80
+   }while($endingWatch.ElapsedMilliseconds -lt 10000)
+   Require ($ended) 'A completed turn remained visible during concurrent appends.'
+   for($sample=0;$sample -lt 4;$sample++){
+    Start-Sleep -Milliseconds 100
+    $current=Source-Snapshot
+    Require (@($current.Tasks|Where-Object {[string]$_.Id -ceq $id}).Count -eq 0) 'A completed turn reappeared during later appends.'
+   }
+   $newStart=@{timestamp=[DateTime]::UtcNow.ToString('o');type='event_msg';payload=@{type='task_started';turn_id='stream-next-turn'}}|ConvertTo-Json -Compress
+   $newSummary=@{type='response_item';payload=@{type='reasoning';summary=@(@{type='summary_text';text='**Synthetic next-turn action**'})}}|ConvertTo-Json -Compress -Depth 6
+   $queuedBefore=$appender.QueuedWrites;$appender.Enqueue($newStart);$appender.Enqueue($newSummary)
+   $newWatch=[Diagnostics.Stopwatch]::StartNew();$newCard=$null
+   do{
+    if($appender.QueuedWrites -lt ($queuedBefore+2)){Start-Sleep -Milliseconds 30;continue}
+    $current=Source-Snapshot
+    $matches=@($current.Tasks|Where-Object {[string]$_.Id -ceq $id -and [string]$_.StartKey -ceq 'turn:stream-next-turn' -and $_.Active})
+    if($matches.Count -eq 1 -and [string]$matches[0].TaskLastActivity -ceq 'Synthetic next-turn action'){$newCard=$matches[0];break}
+    if($matches.Count -eq 1 -and [string]$matches[0].TaskLastActivity -ceq 'Synthetic pipeline heading'){throw 'A new turn displayed the previous turn action.'}
+    Start-Sleep -Milliseconds 80
+   }while($newWatch.ElapsedMilliseconds -lt 10000)
+   $lastTask=@($current.Tasks|Where-Object {[string]$_.Id -ceq $id})
+   Require ($null -ne $newCard) ('A new turn and its action were not recovered during concurrent appends; tasks='+$lastTask.Count+'; active-turn='+$matches.Count+'; active='+($lastTask.Count -eq 1 -and [bool]$lastTask[0].Active)+'; action-present='+($lastTask.Count -eq 1 -and [bool]$lastTask[0].TaskLastActivity)+'; queued='+$appender.QueuedWrites+'.')
+  }
   $continuousMilliseconds=$watch.ElapsedMilliseconds;$continuousWrites=$appender.Writes
  }finally{$appender.Dispose()}
  if($null -eq $card){
