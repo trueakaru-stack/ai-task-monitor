@@ -1,0 +1,135 @@
+name: Stage verified macOS 0.3.20 screenshots
+
+on:
+  push:
+    branches: [codex/macos-0320-screenshot-stage-20261212]
+    paths:
+      - '.github/workflows/macos-0320-stage-screenshots.yml'
+      - '.github/scripts/macos-0320-stage-screenshots.mjs'
+      - '.github/scripts/macos-0320-stage-screenshots.test.mjs'
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  stage:
+    if: contains(github.event.head_commit.message, '[stage-macos-0320-screenshots]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: stage-macos-0320-screenshots
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_RUN: '48992810928'
+      EXPECTED_CANDIDATE: '84ca97bf7d10e69491502d246ebe0e3b74425570'
+      TARGET_BRANCH: codex/macos-0320-screenshot-stage-20261212
+    steps:
+      - name: Checkout review commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+      - name: Verify source run and screenshot artifacts
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = trueakaru-stack/ai-task-monitor
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = "refs/heads/$TARGET_BRANCH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object release-publication.json)" = c79263310126a2de736404aa0e71e44bcb8caee3
+          node --test .github/scripts/macos-0320-stage-screenshots.test.mjs
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXPECTED_RUN")"
+          jq -e --arg sha "$EXPECTED_CANDIDATE" '
+            .head_sha == $sha and .status == "completed" and .conclusion == "success" and
+            .path == ".github/workflows/macos-card-candidate4-20261116.yml" and
+            (.run_attempt | type == "number" and . >= 1)' <<< "$run" >/dev/null
+          attempt="$(jq -er '.run_attempt | tostring' <<< "$run")"
+          jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXPECTED_RUN/attempts/$attempt/jobs?per_page=100")"
+          jq -e '.jobs | length == 2 and all(.[]; .status == "completed" and .conclusion == "success")' <<< "$jobs" >/dev/null
+          check_step() {
+            jq -e --arg job "$1" --arg step "$2" '
+              [.jobs[] | select(.name == $job and .status == "completed" and .conclusion == "success") |
+               .steps[]? | select(.name == $step and .conclusion == "success")] | length == 1' <<< "$jobs" >/dev/null
+          }
+          mac15='isolated (macos-15, /Applications/Xcode_16.1.app/Contents/Developer)'
+          mac26='isolated (macos-26, /Applications/Xcode.app/Contents/Developer)'
+          check_step "$mac15" 'Save synthetic grouping preview'
+          check_step "$mac15" 'Save isolated verified app'
+          check_step "$mac15" 'Save isolated macOS candidate'
+          check_step "$mac26" 'Save synthetic grouping preview'
+          check_step "$mac26" 'Capture the isolated native window when available'
+          check_step "$mac26" 'Save isolated native window captures'
+          check_step "$mac26" 'Measure current settings alignment'
+          check_step "$mac26" 'Save settings alignment evidence'
+          artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EXPECTED_RUN/artifacts?per_page=100")"
+          artifact_id() {
+            local id
+            id="$(jq -er --arg name "$1" --arg sha "$EXPECTED_CANDIDATE" '
+              [.artifacts[] | select(.name == $name and .expired == false and
+               .workflow_run.head_sha == $sha and (.digest | type == "string" and test("^sha256:[a-f0-9]{64}$")) and
+               (.size_in_bytes | type == "number" and . > 0 and . < 100000000))] |
+              if length == 1 then .[0].id else error("Expected exactly one usable artifact") end' <<< "$artifacts")"
+            [[ "$id" =~ ^[0-9]+$ ]]
+            printf '%s' "$id"
+          }
+          printf 'preview=%s\n' "$(artifact_id codex-grouping-synthetic-preview-macos-15)" >> "$GITHUB_OUTPUT"
+          printf 'native=%s\n' "$(artifact_id macos-native-window-macos-26)" >> "$GITHUB_OUTPUT"
+          printf 'settings=%s\n' "$(artifact_id macos-settings-alignment-macos-26)" >> "$GITHUB_OUTPUT"
+          echo 'Candidate run, required job steps and artifact metadata verified.'
+      - name: Download preview artifact on runner
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.source.outputs.preview }}
+          run-id: ${{ env.EXPECTED_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/aitm-preview
+          digest-mismatch: error
+      - name: Download native window artifact on runner
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.source.outputs.native }}
+          run-id: ${{ env.EXPECTED_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/aitm-native
+          digest-mismatch: error
+      - name: Download settings artifact on runner
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.source.outputs.settings }}
+          run-id: ${{ env.EXPECTED_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/aitm-settings
+          digest-mismatch: error
+      - name: Stage only mapped PNG images
+        shell: bash
+        run: |
+          set -euo pipefail
+          node .github/scripts/macos-0320-stage-screenshots.mjs \
+            "$RUNNER_TEMP/aitm-preview" "$RUNNER_TEMP/aitm-native" "$RUNNER_TEMP/aitm-settings" \
+            "$RUNNER_TEMP/aitm-allowed-paths.txt" "$GITHUB_STEP_SUMMARY"
+          test "$(wc -l < "$RUNNER_TEMP/aitm-allowed-paths.txt" | tr -d ' ')" = 38
+          while IFS= read -r path; do
+            [[ "$path" =~ ^screenshots/macos-[a-z0-9.-]+\.png$ ]]
+            git ls-files --error-unmatch -- "$path" >/dev/null
+          done < "$RUNNER_TEMP/aitm-allowed-paths.txt"
+          git -c core.hooksPath=/dev/null add --pathspec-from-file="$RUNNER_TEMP/aitm-allowed-paths.txt"
+          git diff --cached --name-only > "$RUNNER_TEMP/aitm-staged-paths.txt"
+          while IFS= read -r path; do
+            grep -Fqx -- "$path" "$RUNNER_TEMP/aitm-allowed-paths.txt"
+          done < "$RUNNER_TEMP/aitm-staged-paths.txt"
+          git diff --quiet
+          test -z "$(git ls-files --others --exclude-standard)"
+          if git diff --cached --quiet; then
+            echo 'Verified screenshots are already identical; no commit was made.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$TARGET_BRANCH" --jq '.object.sha')" = "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Stage verified macOS 0.3.20 screenshots [skip ci]'
+          git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/$TARGET_BRANCH"
+          printf '\nScreenshot-only commit: `%s`\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
