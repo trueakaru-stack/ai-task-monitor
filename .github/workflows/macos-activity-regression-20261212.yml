@@ -346,7 +346,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          log="$AITM_TEST_TASK_ROOT/codex-activity-race.log"
-          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.CodexExecDiscoveryTests/testLongTurnKeepsVerifiedActivityWhenARecordArrivesDuringRead "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
-          if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo 'The synthetic race test was skipped.' >&2; exit 1; fi
-          grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
+          for method in testLongTurnKeepsVerifiedActivityWhenARecordArrivesDuringRead testLongTurnShowsSafeActivityAppendedDuringRead testUnindexedLongTurnKeepsVerifiedActivityDuringAppend testLongTurnKeepsActivityWhileEveryChunkReceivesCompleteAppend testLongTurnReadRejectsConcurrentBoundariesAndReplacement; do
+            log="$AITM_TEST_TASK_ROOT/codex-activity-$method.log"
+            AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$AITM_TEST_CONTROL_ROOT/run-isolated" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest "AITaskMonitorTests.CodexExecDiscoveryTests/$method" "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest" 2>&1 | tee "$log"
+            if grep -Eiq 'Test Case .* skipped|[1-9][0-9]* tests? skipped' "$log"; then echo "The synthetic race test was skipped: $method" >&2; exit 1; fi
+            grep -Eq 'Executed 1 tests?, with 0 failures' "$log"
+          done
