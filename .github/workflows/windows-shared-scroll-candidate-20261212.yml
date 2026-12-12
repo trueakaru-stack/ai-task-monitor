@@ -1,0 +1,73 @@
+name: Windows shared scroll candidate
+on:
+  push:
+    branches: [codex/windows-shared-plan-scroll-20261212]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shared-scroll:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        theme: [light, dark]
+    env:
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: '0'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify shared scroll in isolated native windows
+        shell: pwsh
+        env:
+          PREVIEW_THEME: ${{ matrix.theme }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne '0'){throw 'Disposable Windows runner required.'}
+          function Read-PersistentPath([string]$scope){
+            $key=if($scope -eq 'User'){[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment',$false)}else{[Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment',$false)}
+            try { return [string]$key.GetValue('Path',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { if($null -ne $key){$key.Dispose()} }
+          }
+          $beforeUser=Read-PersistentPath 'User'; $beforeMachine=Read-PersistentPath 'Machine'
+          try {
+            $root=Join-Path $env:RUNNER_TEMP ('aitm-scroll-candidate-'+[Guid]::NewGuid().ToString('N'))
+            foreach($name in @('profile','appdata','localappdata','temp','screenshots')){[void][IO.Directory]::CreateDirectory((Join-Path $root $name))}
+            $env:USERPROFILE=Join-Path $root 'profile'; $env:APPDATA=Join-Path $root 'appdata'; $env:LOCALAPPDATA=Join-Path $root 'localappdata'
+            $env:TEMP=Join-Path $root 'temp'; $env:TMP=$env:TEMP; $env:CODEX_HOME=Join-Path $root 'codex'
+            $powershell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            $scriptPath=Join-Path $env:GITHUB_WORKSPACE 'windows/app/CodexProgress.ps1'
+            $cases=@(
+              @{name='pause-24';count=24;open=$true;pause=$true;shared=$true;warning=-1},
+              @{name='pause-warning-first';count=24;open=$true;pause=$true;shared=$true;warning=0},
+              @{name='pause-warning-last';count=24;open=$true;pause=$true;shared=$true;warning=23},
+              @{name='pause-6';count=6;open=$true;pause=$true;shared=$true;warning=-1},
+              @{name='pause-3';count=3;open=$true;pause=$true;shared=$false;warning=-1},
+              @{name='pause-closed';count=24;open=$false;pause=$true;shared=$false;warning=-1},
+              @{name='pause-no-agents';count=0;open=$false;pause=$true;shared=$false;warning=-1},
+              @{name='active-24';count=24;open=$true;pause=$false;shared=$false;warning=-1},
+              @{name='active-warning-last';count=24;open=$true;pause=$false;shared=$false;warning=23}
+            )
+            foreach($case in $cases){
+              $stem=$case.name+'-'+$env:PREVIEW_THEME
+              $snapshot=Join-Path $root ("screenshots/$stem.png")
+              $arguments=@('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',$scriptPath,'-PreviewActiveTasks','1','-PreviewScenario','planned','-PreviewRelatedAgents','-PreviewRelatedAgentsNamedTitle','-PreviewRelatedAgentCount',[string]$case.count,'-PreviewAgentCountUiTest','-PreviewPlanLongSteps','-PreviewOffscreen','-ThemeOverride',$env:PREVIEW_THEME,'-LanguageOverride','ru','-DiagnosticDirectory',(Join-Path $root "temp/diagnostic-$stem"),'-PreferencesFile',(Join-Path $root "temp/preferences-$stem.json"),'-SnapshotFile',$snapshot)
+              if($case.open){$arguments+='-PreviewRelatedAgentsExpanded'}
+              if($case.pause){$arguments+='-PreviewPlanNoActiveStep'}
+              if($case.shared){$arguments+='-PreviewSharedScrollUiTest'}
+              if($case.warning -ge 0){$arguments+=@('-PreviewAgentCountWarningIndex',[string]$case.warning)}
+              if($case.name -eq 'pause-3'){$arguments+='-PreviewPlanStepUiTest'}
+              Write-Output ("Running $stem")
+              & $powershell @arguments
+              if($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($snapshot)){throw ("Shared-scroll case failed: $stem")}
+            }
+            Copy-Item -LiteralPath (Join-Path $root 'screenshots') -Destination (Join-Path $env:GITHUB_WORKSPACE ('scroll-candidate-'+$env:PREVIEW_THEME)) -Recurse
+          } finally {
+            if((Read-PersistentPath 'User') -cne $beforeUser -or (Read-PersistentPath 'Machine') -cne $beforeMachine){throw 'Persistent PATH changed on hosted runner.'}
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-shared-scroll-${{ matrix.theme }}
+          path: scroll-candidate-${{ matrix.theme }}/*.png
+          if-no-files-found: error
