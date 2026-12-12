@@ -189,17 +189,27 @@ final class WindowLayoutAuditTests: XCTestCase {
                 XCTAssertEqual(menus.count, 6, "The synthetic settings must expose all six journal and loop menus.")
                 guard menus.count == 6 else { continue }
                 XCTAssertEqual(menus.map(\.numberOfItems), [7, 10, 30, 100, 8, 30])
-                let fittedMaximum = menus.map { $0.fittingSize.width }.max() ?? 0
+                // AppKit's frame contains version-dependent alignment insets.
+                // Measure the widest option on equivalent native controls and
+                // compare it to each visible control's alignment rectangle.
+                let fittedMaximum = menus.map { menu -> CGFloat in
+                    let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+                    popup.controlSize = menu.controlSize
+                    popup.addItems(withTitles: menu.itemTitles)
+                    return popup.itemTitles.indices.reduce(CGFloat.zero) { maximum, index in
+                        popup.selectItem(at: index)
+                        return max(maximum, popup.fittingSize.width)
+                    }
+                }.max() ?? 0
                 XCTAssertGreaterThan(fittedMaximum, 0)
-                // On the measured macOS 15 runner the 120 pt visible control has a 130 pt NSView frame.
-                var expectedWidth: CGFloat = 130
-                #if compiler(>=6.2)
-                if #available(macOS 26.0, *) { expectedWidth = fittedMaximum }
-                #endif
                 if !baseline {
                     for menu in menus {
-                        XCTAssertEqual(menu.bounds.width, expectedWidth, accuracy: 0.5,
-                                       "The actual settings menu must match the widest fitted menu.")
+                        let parent = try XCTUnwrap(menu.superview)
+                        let alignment = parent.convert(menu.alignmentRect(forFrame: menu.frame), to: host)
+                        XCTAssertEqual(alignment.width, fittedMaximum, accuracy: 0.5,
+                                       "Each visible settings menu must match the widest fitted option.")
+                        XCTAssertEqual(alignment.maxX, host.bounds.maxX - 20, accuracy: 0.5,
+                                       "Settings menus must keep the same right inset as the left content inset.")
                     }
                 }
                 func scrollTo(_ menu: NSPopUpButton) {
@@ -238,7 +248,8 @@ final class WindowLayoutAuditTests: XCTestCase {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.3))
                 let after = store.diagnosticSettings.retentionDays
                 records.append(["language": language.rawValue, "theme": theme, "mode": baseline ? "baseline" : "candidate",
-                                "expectedWidth": Double(expectedWidth), "fittedMaximum": Double(fittedMaximum),
+                                "expectedWidth": Double(fittedMaximum), "widthMeasurement": "alignmentRect",
+                                "fittedMaximum": Double(fittedMaximum),
                                 "captures": captures,
                                 "syntheticSelection": ["before": before, "requested": target,
                                                        "after": after, "actionSent": actionSent]])
