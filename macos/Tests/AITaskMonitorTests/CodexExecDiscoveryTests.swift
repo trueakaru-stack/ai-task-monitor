@@ -2200,16 +2200,20 @@ final class CodexExecDiscoveryTests: XCTestCase {
         defer { reader.waitForAmbiguousObservationForTests() }
         var snapshot = try reader.readSnapshot()
         for _ in 0..<48 {
-            if snapshot.verifiedAgentIdentities[first]?.isRoot == true,
+            if sawParentProof, snapshot.tasks.contains(where: { $0.id == first && $0.startKey == "turn:fixture-turn" }),
+               snapshot.verifiedAgentIdentities[first]?.isRoot == true,
                snapshot.verifiedAgentIdentities[revision]?.parentID == first,
                snapshot.verifiedAgentIdentities[second]?.isRoot == true,
                snapshot.verifiedAgentIdentities[otherChild]?.parentID == second { break }
             reader.waitForAmbiguousObservationForTests()
             snapshot = try reader.readSnapshot(previouslyObserved: [first, second, revision, otherChild])
         }
+        XCTAssertTrue(sawParentProof, "The long parent must be proved before the race")
+        XCTAssertTrue(snapshot.tasks.contains { $0.id == first && $0.startKey == "turn:fixture-turn" })
         XCTAssertEqual(snapshot.verifiedAgentIdentities[revision]?.parentID, first)
         XCTAssertEqual(snapshot.verifiedAgentIdentities[otherChild]?.parentID, second)
-        guard snapshot.verifiedAgentIdentities[revision]?.parentID == first,
+        guard sawParentProof, snapshot.tasks.contains(where: { $0.id == first && $0.startKey == "turn:fixture-turn" }),
+              snapshot.verifiedAgentIdentities[revision]?.parentID == first,
               snapshot.verifiedAgentIdentities[otherChild]?.parentID == second else { return }
         sawParentProof = false
         armed = true
