@@ -58,6 +58,26 @@ The [project license](LICENSE) allows free use, including internal business use,
 
 ## Скриншоты / Screenshots
 
+### Windows 0.2.22
+
+#### Русский / Russian
+
+| Развёрнуто / Expanded | Компактно / Compact |
+| --- | --- |
+| ![Windows 0.2.22, светлая тема](screenshots/windows-0.2.22-ru-light-expanded.png) | ![Windows 0.2.22, компактно, светлая тема](screenshots/windows-0.2.22-ru-light-compact.png) |
+| ![Windows 0.2.22, тёмная тема](screenshots/windows-0.2.22-ru-dark-expanded.png) | ![Windows 0.2.22, компактно, тёмная тема](screenshots/windows-0.2.22-ru-dark-compact.png) |
+
+#### English / Английский
+
+| Expanded / Развёрнуто | Compact / Компактно |
+| --- | --- |
+| ![Windows 0.2.22 expanded, light](screenshots/windows-0.2.22-en-light-expanded.png) | ![Windows 0.2.22 compact, light](screenshots/windows-0.2.22-en-light-compact.png) |
+| ![Windows 0.2.22 expanded, dark](screenshots/windows-0.2.22-en-dark-expanded.png) | ![Windows 0.2.22 compact, dark](screenshots/windows-0.2.22-en-dark-compact.png) |
+
+Названия задач и действия приведены для примера. Изображения получены из WPF-превью Windows-версии.
+
+Task titles and activities are examples. The images are Windows WPF previews.
+
 ### Windows 0.2.21
 
 #### Русский / Russian
