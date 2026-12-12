@@ -1,7 +1,7 @@
 name: Verify macOS paused plan intrinsic sizing
 on:
   push:
-    branches: ['codex/macos-paused-intrinsic-size-20261212']
+    branches: ['codex/macos-paused-intrinsic-size-20261212', 'codex/macos-paused-baseline-20261212']
     paths: ['.github/workflows/macos-paused-scroll-evidence-20261212.yml', 'macos/**']
 permissions:
   contents: read
