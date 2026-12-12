@@ -454,6 +454,10 @@ final class NativeWindowCaptureTests: XCTestCase {
             }
             return view.subviews.lazy.compactMap { findPlanScroll(in: $0) }.first
         }
+        func findField(_ text: String, in view: NSView) -> TruncatingTextField? {
+            if let field = view as? TruncatingTextField, field.stringValue == text { return field }
+            return view.subviews.lazy.compactMap { findField(text, in: $0) }.first
+        }
         func capture(_ name: String) async throws {
             let available = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard window.windowNumber > 0, let ownWindow = available.windows.first(where: {
@@ -488,6 +492,18 @@ final class NativeWindowCaptureTests: XCTestCase {
                 try await Task.sleep(nanoseconds: 400_000_000)
                 host.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
+                if wantsBottom {
+                    let settledBottom = max(0, document.bounds.height - scroll.contentView.bounds.height)
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? settledBottom : 0))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                    try await Task.sleep(nanoseconds: 400_000_000)
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    let last = try XCTUnwrap(findField(stages[stages.count - 1], in: host))
+                    let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: host)
+                    let visible = viewport.intersection(last.convert(last.bounds, to: host)).height
+                    XCTAssertGreaterThanOrEqual(visible, last.bounds.height - 1)
+                }
                 XCTAssertTrue(scroller.isEnabled)
                 XCTAssertLessThan(scroller.knobProportion, 1)
                 XCTAssertEqual(scroller.doubleValue, wantsBottom ? 1 : 0, accuracy: 0.01)
