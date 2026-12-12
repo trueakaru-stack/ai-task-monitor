@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 import uuid
 
 
@@ -72,6 +73,77 @@ def verify_sandbox():
                 raise RuntimeError("A network operation was not denied.")
     print("Verified profile read and IPv4/IPv6 bind/connect are denied.")
 
+
+def describe_records(records, phase):
+    # Log only record/event kinds and hashes of synthetic turn identifiers.
+    # The identifiers are hashed to compare before/after without printing input.
+    descriptions = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        kind = record.get("type", "unknown")
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        event = payload.get("type") if kind == "event_msg" else None
+        if event:
+            kind = kind + "/" + str(event)
+        turn = payload.get("turn_id")
+        if isinstance(turn, str) and turn:
+            kind += "@" + hashlib.sha256(turn.encode()).hexdigest()[:8]
+        descriptions.append(str(kind))
+    print(phase + " record kinds:", ",".join(descriptions))
+
+
+def snapshot_running_rollout(sessions, fixture):
+    if not os.path.isdir(sessions) or os.path.islink(sessions):
+        print("No sessions directory existed before interruption.")
+        return None
+    candidates = []
+    for directory, directories, files in os.walk(sessions, followlinks=False):
+        directories[:] = [name for name in directories
+                          if not os.path.islink(os.path.join(directory, name))]
+        for name in files:
+            if name.startswith("rollout-") and name.endswith(".jsonl"):
+                candidates.append(os.path.join(directory, name))
+    require(len(candidates) <= 1, "Multiple running rollouts are ambiguous.")
+    if not candidates:
+        print("No rollout existed before interruption.")
+        return None
+    path = candidates[0]
+    require(os.path.commonpath((sessions, path)) == sessions, "Running rollout escaped the fixture.")
+    for _ in range(5):
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            require(stat.S_ISREG(before.st_mode) and 0 < before.st_size <= 32 * 1024 * 1024,
+                    "Running rollout has an unexpected type or size.")
+            data = stream.read(before.st_size + 1)
+            after = os.fstat(stream.fileno())
+        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) == (
+                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) and len(data) == before.st_size:
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("The running rollout did not stabilize for an exact snapshot.")
+    require(data.endswith(b"\n"), "Running rollout has an incomplete final record.")
+    lines = data.splitlines()
+    records = [json.loads(line) for line in lines]
+    metadata = records[0]
+    payload = metadata.get("payload", {})
+    require(metadata.get("type") == "session_meta" and payload.get("source") == "exec" and
+            payload.get("cli_version") == "0.177.0", "Unexpected running rollout metadata.")
+    uuid.UUID(payload["id"])
+    describe_records(records, "Running rollout")
+    snapshot = os.path.join(fixture, "official-exec-running.jsonl")
+    descriptor = os.open(snapshot, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(data)
+    require(digest(snapshot) == hashlib.sha256(data).hexdigest(), "Running rollout snapshot changed.")
+    print("Saved an exact, unmodified snapshot before interrupting the synthetic CLI.")
+    return snapshot
+
+
 def create(binary, root):
     for name in ("GITHUB_ACTIONS", "CI"):
         require(os.environ.get(name) == "true", "Hosted CI is required.")
@@ -101,6 +173,7 @@ def create(binary, root):
     require(version.stdout.strip() == "codex-cli 0.177.0", "Unexpected CLI version.")
     out_path = os.path.join(fixture, "cli-stdout.txt")
     err_path = os.path.join(fixture, "cli-stderr.txt")
+    running_snapshot = None
     with open(out_path, "xb") as stdout, open(err_path, "xb") as stderr:
         process = subprocess.Popen(
             [binary, "exec", "--skip-git-repo-check", "--sandbox", "read-only",
@@ -113,12 +186,25 @@ def create(binary, root):
             # The CLI may retry indefinitely while the test sandbox denies
             # network access. Interrupt only this disposable process group,
             # then examine its unchanged rollout after it has closed.
-            os.killpg(process.pid, signal.SIGINT)
+            snapshot_error = None
+            try:
+                running_snapshot = snapshot_running_rollout(os.path.join(codex_home, "sessions"), fixture)
+            except Exception as error:
+                snapshot_error = error
+            try:
+                os.killpg(process.pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
             try:
                 status = process.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 status = process.wait(timeout=10)
+            if snapshot_error is not None:
+                raise snapshot_error
             print("Interrupted the disposable CLI after an offline wait.")
     require(status != 0, "The offline CLI did not report the expected request failure.")
     current = os.stat(binary, follow_symlinks=False)
@@ -160,8 +246,12 @@ def create(binary, root):
                         "The rollout metadata does not identify the pinned CLI.")
                 candidates.append(path)
     require(len(candidates) == 1, "The CLI did not create exactly one exec rollout.")
+    selected = running_snapshot or candidates[0]
+    with open(candidates[0], "rb") as stream:
+        final_records = [json.loads(line) for line in stream if line.strip()]
+    describe_records(final_records, "Final rollout")
     with open(os.path.join(fixture, "fixture-path.txt"), "x", encoding="utf-8") as output:
-        output.write(candidates[0] + "\n")
+        output.write(selected + "\n")
     print("Pinned official CLI exited offline and created one exec rollout; its contents were not modified.")
     print("CLI exit status:", status)
 

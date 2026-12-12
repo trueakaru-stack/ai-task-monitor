@@ -353,7 +353,7 @@ jobs:
           task_marker_sha="$(/usr/bin/shasum -a 256 "$AITM_TEST_DENIED_FILE" | /usr/bin/awk '{print $1}')"
           AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$AITM_TEST_SUFFIX" "HOME=$task_fixture/home" "CODEX_HOME=$task_fixture/codex-home" CODEX_API_KEY=sk-synthetic-offline-fixture OPENAI_API_KEY=sk-synthetic-offline-fixture "$AITM_TEST_PYTHON_BIN" -I -S -B "$task_script" create "$task_binary" "$task_fixture"
           IFS= read -r task_rollout < "$task_fixture/fixture-path.txt"
-          case "$task_rollout" in "$task_fixture/codex-home/sessions/"*.jsonl) ;; *) echo 'Unexpected official fixture path.' >&2; exit 1;; esac
+          case "$task_rollout" in "$task_fixture/codex-home/sessions/"*.jsonl|"$task_fixture/official-exec-running.jsonl") ;; *) echo 'Unexpected official fixture path.' >&2; exit 1;; esac
           test -f "$task_rollout" && test ! -L "$task_rollout"
           task_rollout_sha="$(/usr/bin/shasum -a 256 "$task_rollout" | /usr/bin/awk '{print $1}')"
           task_log="$task_fixture/official-xctest.log"
@@ -405,7 +405,7 @@ jobs:
           test "$(/usr/bin/stat -f %u "$task_fixture")" = "$(id -u)"
           test "$(/usr/bin/stat -f %Lp "$task_fixture")" = 700
           cd "$AITM_TEST_TASK_ROOT/source/macos"
-          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$AITM_TEST_SUFFIX" "RUNNER_TEMP=$task_temp" AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_fixture" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.FeedbackAccessibilityRootProbe/testWindowAndApplicationAccessibilityRoots "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest"
+          AITM_TEST_SANDBOX_POLICY="$AITM_TEST_CONTROL_ROOT/profile-offline.sb" "$task_run" /usr/bin/env "DIRHELPER_USER_DIR_SUFFIX=$AITM_TEST_SUFFIX" "RUNNER_TEMP=$task_temp" AITM_FEEDBACK_SYNTHETIC_CI=1 "AITM_FEEDBACK_SYNTHETIC_ROOT=$task_fixture" "$DEVELOPER_DIR/usr/bin/xctest" -XCTest AITaskMonitorTests.FeedbackAccessibilityRootProbe "$AITM_TEST_BIN/AITaskMonitorPackageTests.xctest"
       - name: Require both independent test results
         if: ${{ always() && !cancelled() }}
         shell: bash
