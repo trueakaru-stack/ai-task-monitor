@@ -180,23 +180,20 @@ Task titles and activities are examples. The images are WPF previews of the app 
 
 Task titles and activities are examples. The Windows images are WPF previews of the app.
 
-### macOS 0.3.20
+### macOS 0.3.21
 
-#### Окно приложения из DMG / App window from DMG
+#### Приложение, запущенное из DMG / App running from DMG
 
-| macOS 15 · светлая | macOS 15 · тёмная |
-| --- | --- |
-| ![macOS 15, окно приложения, светлая тема](evidence/macos-0.3.20-84ca97bf/running-app-window-0.3.20-ru-light.png) | ![macOS 15, окно приложения, тёмная тема](evidence/macos-0.3.20-84ca97bf/running-app-window-0.3.20-ru-dark.png) |
+| Система и язык / System and language | Светлая / Light | Тёмная / Dark |
+| --- | --- | --- |
+| macOS 15 · Русский | ![macOS 15, русский, светлая тема](evidence/macos-0.3.21-e0a5d08c/running-app-window-0.3.21-ru-light.png) | ![macOS 15, русский, тёмная тема](evidence/macos-0.3.21-e0a5d08c/running-app-window-0.3.21-ru-dark.png) |
+| macOS 15 · English | ![macOS 15, English, light](evidence/macos-0.3.21-e0a5d08c/running-app-window-0.3.21-en-light.png) | ![macOS 15, English, dark](evidence/macos-0.3.21-e0a5d08c/running-app-window-0.3.21-en-dark.png) |
+| macOS 26 · Русский | ![macOS 26, русский, светлая тема](evidence/macos-0.3.21-e0a5d08c-macos26/running-app-window-0.3.21-ru-light.png) | ![macOS 26, русский, тёмная тема](evidence/macos-0.3.21-e0a5d08c-macos26/running-app-window-0.3.21-ru-dark.png) |
+| macOS 26 · English | ![macOS 26, English, light](evidence/macos-0.3.21-e0a5d08c-macos26/running-app-window-0.3.21-en-light.png) | ![macOS 26, English, dark](evidence/macos-0.3.21-e0a5d08c-macos26/running-app-window-0.3.21-en-dark.png) |
 
-| macOS 26 · light | macOS 26 · dark |
-| --- | --- |
-| ![macOS 26 app window, light](evidence/macos-0.3.20-84ca97bf-macos26/running-app-window-0.3.20-en-light.png) | ![macOS 26 app window, dark](evidence/macos-0.3.20-84ca97bf-macos26/running-app-window-0.3.20-en-dark.png) |
+Снимки приложения, запущенного непосредственно из смонтированного DMG на GitHub-hosted macOS 15 и 26. Задачи и действия приведены для примера.
 
-Снимки запущенного приложения из DMG на серверах macOS 15 и 26. Задачи и действия приведены для примера.
-
-Captures of the app running from the DMG on macOS 15 and 26 hosted runners. Task titles and activities are examples.
-
-[Прокрутка списка помощников в приложении / Scrolling assistants in the app](evidence/macos-0.3.20-84ca97bf-agent-probe/agents-bottom-0.3.20-ru-light.png)
+Captures of the app running directly from the mounted DMG on GitHub-hosted macOS 15 and 26. Task titles and activities are examples.
 
 #### Окна XCTest / XCTest windows
 
@@ -249,6 +246,24 @@ macOS 26: captures of XCTest windows created from app components, not screenshot
 Превью SwiftUI на macOS 15 с примерными задачами; системное оформление окна может отличаться.
 
 SwiftUI previews on macOS 15 use example tasks; the system window appearance may differ.
+
+### macOS 0.3.20
+
+#### Окно приложения из DMG / App window from DMG
+
+| macOS 15 · светлая | macOS 15 · тёмная |
+| --- | --- |
+| ![macOS 15, окно приложения, светлая тема](evidence/macos-0.3.20-84ca97bf/running-app-window-0.3.20-ru-light.png) | ![macOS 15, окно приложения, тёмная тема](evidence/macos-0.3.20-84ca97bf/running-app-window-0.3.20-ru-dark.png) |
+
+| macOS 26 · light | macOS 26 · dark |
+| --- | --- |
+| ![macOS 26 app window, light](evidence/macos-0.3.20-84ca97bf-macos26/running-app-window-0.3.20-en-light.png) | ![macOS 26 app window, dark](evidence/macos-0.3.20-84ca97bf-macos26/running-app-window-0.3.20-en-dark.png) |
+
+Снимки запущенного приложения из DMG на серверах macOS 15 и 26. Задачи и действия приведены для примера.
+
+Captures of the app running from the DMG on macOS 15 and 26 hosted runners. Task titles and activities are examples.
+
+[Прокрутка списка помощников в приложении / Scrolling assistants in the app](evidence/macos-0.3.20-84ca97bf-agent-probe/agents-bottom-0.3.20-ru-light.png)
 
 AI Task Monitor is an independent project and is not affiliated with or endorsed by OpenAI or Anthropic.
 AI Task Monitor — независимый проект, не связанный с OpenAI или Anthropic и не поддерживаемый ими.
